@@ -25,10 +25,14 @@ struct DeckImportPresenterModifier: ViewModifier {
                             set: { if !$0 && appState.activeImportPicker == .backup { appState.activeImportPicker = nil } }
                         ),
                         allowedContentTypes: [.json],
-                        allowsMultipleSelection: false
-                    ) { result in
-                        appState.handleBackupFileImportResult(result)
-                    }
+                        allowsMultipleSelection: false,
+                        onCompletion: { result in
+                            appState.handleBackupFileImportResult(result)
+                        },
+                        onCancellation: {
+                            appState.handleRootModalDismissed()
+                        }
+                    )
             }
             .background {
                 Color.clear
@@ -38,10 +42,14 @@ struct DeckImportPresenterModifier: ViewModifier {
                             set: { if !$0 && appState.activeImportPicker == .apkg { appState.activeImportPicker = nil } }
                         ),
                         allowedContentTypes: apkgImportContentTypes,
-                        allowsMultipleSelection: false
-                    ) { result in
-                        appState.handleApkgFileImportResult(result)
-                    }
+                        allowsMultipleSelection: false,
+                        onCompletion: { result in
+                            appState.handleApkgFileImportResult(result)
+                        },
+                        onCancellation: {
+                            appState.handleRootModalDismissed()
+                        }
+                    )
             }
             .alert(
                 "Import Anki deck?",

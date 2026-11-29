@@ -18,7 +18,6 @@ struct ImageLightboxView: View {
 
                     ZoomableImageScrollView(
                         image: asset.image,
-                        containerSize: geo.size,
                         onSwipeDismissChanged: { dy in
                             dragDismissOffset = dy
                         },
@@ -71,20 +70,21 @@ private final class AdaptiveZoomScrollView: UIScrollView {
         super.layoutSubviews()
         let currentSize = bounds.size
         guard currentSize.width > 0, currentSize.height > 0 else { return }
-        if lastBoundsSize != .zero,
-           abs(currentSize.width - lastBoundsSize.width) > 1 || abs(currentSize.height - lastBoundsSize.height) > 1 {
+        let sizeChanged = lastBoundsSize != .zero
+            && (abs(currentSize.width - lastBoundsSize.width) > 1
+                || abs(currentSize.height - lastBoundsSize.height) > 1)
+        lastBoundsSize = currentSize
+        if sizeChanged {
             if zoomScale != minimumZoomScale {
                 setZoomScale(minimumZoomScale, animated: false)
             }
             contentOffset = .zero
         }
-        lastBoundsSize = currentSize
     }
 }
 
 private struct ZoomableImageScrollView: UIViewRepresentable {
     let image: UIImage
-    let containerSize: CGSize
     let onSwipeDismissChanged: (CGFloat) -> Void
     let onSwipeDismissEnded: (Bool) -> Void
 

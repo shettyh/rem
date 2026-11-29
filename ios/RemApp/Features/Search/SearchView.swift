@@ -42,10 +42,19 @@ struct SearchView: View {
             }
             .onChange(of: appState.selectedTab) { _, tab in
                 if tab == .search {
-                    consumePendingSearchFocusIfNeeded()
-                    activateSearchFocus()
+                    let consumed = consumePendingSearchFocusIfNeeded()
+                    if !consumed && Self.shouldAutoFocusOnTabReturn(navPathIsEmpty: navPath.isEmpty) {
+                        activateSearchFocus()
+                    }
                 } else {
                     isSearchFocused = false
+                }
+            }
+            .onChange(of: navPath) { oldPath, newPath in
+                if let topId = newPath.last {
+                    appState.activeDeckId = topId
+                } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
+                    appState.activeDeckId = nil
                 }
             }
             .onChange(of: appState.dataVersion) { _, _ in
@@ -53,10 +62,12 @@ struct SearchView: View {
             }
             .onAppear {
                 pruneStaleNavPath()
-                consumePendingSearchFocusIfNeeded()
-                if appState.selectedTab == .search && !hasAutoFocusedOnAppear {
+                let consumed = consumePendingSearchFocusIfNeeded()
+                if !consumed && appState.selectedTab == .search && !hasAutoFocusedOnAppear {
                     hasAutoFocusedOnAppear = true
-                    activateSearchFocus()
+                    if Self.shouldAutoFocusOnTabReturn(navPathIsEmpty: navPath.isEmpty) {
+                        activateSearchFocus()
+                    }
                 }
             }
             .navigationDestination(for: String.self) { deckId in
@@ -76,23 +87,32 @@ struct SearchView: View {
         isSearchFocused = true
         Task { @MainActor in
             await Task.yield()
-            if appState.selectedTab == .search {
+            if appState.selectedTab == .search && navPath.isEmpty {
                 isSearchPresented = true
                 isSearchFocused = true
             }
         }
     }
 
-    private func consumePendingSearchFocusIfNeeded() {
+    @discardableResult
+    private func consumePendingSearchFocusIfNeeded() -> Bool {
         guard Self.shouldConsumeSearchFocus(
             selectedTab: appState.selectedTab,
             pendingToken: appState.searchFocusRequestToken,
             handledToken: handledSearchFocusToken
         ) else {
-            return
+            return false
         }
         handledSearchFocusToken = appState.searchFocusRequestToken
+        if !navPath.isEmpty {
+            navPath.removeAll()
+        }
         activateSearchFocus()
+        return true
+    }
+
+    static func shouldAutoFocusOnTabReturn(navPathIsEmpty: Bool) -> Bool {
+        navPathIsEmpty
     }
 
     static func shouldConsumeSearchFocus(

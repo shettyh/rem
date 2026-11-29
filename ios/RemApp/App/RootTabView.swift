@@ -135,11 +135,22 @@ private struct RegularSplitRootView: View {
             }
         ))
         .onAppear {
-            syncSidebarFromCurrentTabOnAppear()
+            appState.syncForRegularWidth()
             consumePendingSearchFocusIfNeeded()
         }
         .onChange(of: appState.searchFocusRequestToken) { _, _ in
             consumePendingSearchFocusIfNeeded()
+        }
+        .onChange(of: appState.isGlobalSearchPresented) { wasPresented, isPresented in
+            if wasPresented && !isPresented {
+                isSplitSearchFocused = false
+                appState.restoreTabAfterSearchDismissal()
+            }
+        }
+        .onChange(of: trimmedGlobalSearch) { _, newValue in
+            if !appState.isGlobalSearchPresented && newValue.isEmpty {
+                appState.restoreTabAfterSearchDismissal()
+            }
         }
         .onChange(of: appState.sidebarSelection) { _, newValue in
             if newValue != nil && isSearchActive {
@@ -293,29 +304,7 @@ private struct RegularSplitRootView: View {
     }
 
     private func deckExists(_ deckId: String) -> Bool {
-        if appState.isLoading { return true }
-        return appState.decks.contains(where: { $0.id == deckId })
-            || (appState.todaySummary?.decks.contains(where: { $0.id == deckId }) ?? false)
-    }
-
-    private func syncSidebarFromCurrentTabOnAppear() {
-        switch appState.selectedTab {
-        case .today:
-            appState.sidebarSelection = .today
-        case .decks:
-            if case .deck(let id) = appState.sidebarSelection, deckExists(id) {
-                break
-            }
-            appState.sidebarSelection = .allDecks
-        case .stats:
-            appState.sidebarSelection = .stats
-        case .settings:
-            appState.sidebarSelection = .settings
-        case .search:
-            if !trimmedGlobalSearch.isEmpty {
-                appState.isGlobalSearchPresented = true
-            }
-        }
+        appState.deckExists(deckId)
     }
 
     private func consumePendingSearchFocusIfNeeded() {
@@ -339,14 +328,7 @@ private struct RegularSplitRootView: View {
         appState.isGlobalSearchPresented = false
         appState.globalSearchText = ""
         isSplitSearchFocused = false
-        if appState.selectedTab == .search {
-            switch appState.sidebarSelection ?? .today {
-            case .today: appState.selectedTab = .today
-            case .allDecks, .deck: appState.selectedTab = .decks
-            case .stats: appState.selectedTab = .stats
-            case .settings: appState.selectedTab = .settings
-            }
-        }
+        appState.restoreTabAfterSearchDismissal()
     }
 }
 
@@ -387,61 +369,66 @@ private struct CompactTabRootView: View {
     @Bindable var appState: AppState
 
     var body: some View {
-        if #available(iOS 18.0, *) {
-            TabView(selection: $appState.selectedTab) {
-                Tab("Today", systemImage: "calendar", value: RemTab.today) {
+        Group {
+            if #available(iOS 18.0, *) {
+                TabView(selection: $appState.selectedTab) {
+                    Tab("Today", systemImage: "calendar", value: RemTab.today) {
+                        TodayView(appState: appState)
+                    }
+
+                    Tab("Decks", systemImage: "rectangle.stack", value: RemTab.decks) {
+                        DecksView(appState: appState)
+                    }
+
+                    Tab("Stats", systemImage: "chart.bar", value: RemTab.stats) {
+                        StatsView(appState: appState)
+                    }
+
+                    Tab("Settings", systemImage: "gearshape", value: RemTab.settings) {
+                        SettingsView(appState: appState)
+                    }
+
+                    Tab(value: RemTab.search, role: .search) {
+                        SearchView(appState: appState)
+                    }
+                }
+                .modifier(SearchTabActivationModifier())
+            } else {
+                TabView(selection: $appState.selectedTab) {
                     TodayView(appState: appState)
-                }
+                        .tabItem {
+                            Label("Today", systemImage: "calendar")
+                        }
+                        .tag(RemTab.today)
 
-                Tab("Decks", systemImage: "rectangle.stack", value: RemTab.decks) {
                     DecksView(appState: appState)
-                }
+                        .tabItem {
+                            Label("Decks", systemImage: "rectangle.stack")
+                        }
+                        .tag(RemTab.decks)
 
-                Tab("Stats", systemImage: "chart.bar", value: RemTab.stats) {
                     StatsView(appState: appState)
-                }
+                        .tabItem {
+                            Label("Stats", systemImage: "chart.bar")
+                        }
+                        .tag(RemTab.stats)
 
-                Tab("Settings", systemImage: "gearshape", value: RemTab.settings) {
                     SettingsView(appState: appState)
-                }
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .tag(RemTab.settings)
 
-                Tab(value: RemTab.search, role: .search) {
                     SearchView(appState: appState)
+                        .tabItem {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .tag(RemTab.search)
                 }
             }
-            .modifier(SearchTabActivationModifier())
-        } else {
-            TabView(selection: $appState.selectedTab) {
-                TodayView(appState: appState)
-                    .tabItem {
-                        Label("Today", systemImage: "calendar")
-                    }
-                    .tag(RemTab.today)
-
-                DecksView(appState: appState)
-                    .tabItem {
-                        Label("Decks", systemImage: "rectangle.stack")
-                    }
-                    .tag(RemTab.decks)
-
-                StatsView(appState: appState)
-                    .tabItem {
-                        Label("Stats", systemImage: "chart.bar")
-                    }
-                    .tag(RemTab.stats)
-
-                SettingsView(appState: appState)
-                    .tabItem {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .tag(RemTab.settings)
-
-                SearchView(appState: appState)
-                    .tabItem {
-                        Label("Search", systemImage: "magnifyingglass")
-                    }
-                    .tag(RemTab.search)
-            }
+        }
+        .onAppear {
+            appState.syncForCompactWidth()
         }
     }
 }

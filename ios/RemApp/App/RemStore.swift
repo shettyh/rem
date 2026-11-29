@@ -1,11 +1,76 @@
 import Foundation
 import WidgetKit
 
+enum ShareCaptureIngestionError: LocalizedError, Equatable {
+    case invalidAttachmentFilename(String)
+    case missingOrUnreadableAttachment(String)
+    case emptyAttachment(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAttachmentFilename(let name):
+            return "Invalid shared image attachment path: \(name)"
+        case .missingOrUnreadableAttachment(let name):
+            return "Shared image attachment could not be read: \(name)"
+        case .emptyAttachment(let name):
+            return "Shared image attachment is empty: \(name)"
+        }
+    }
+}
+
 /// Serial background actor wrapping Rust's `RemClient` so all SQLite and sync I/O stays off `@MainActor`.
 actor RemStore {
+    private struct WidgetSnapshotFingerprint: Equatable {
+        let schemaVersion: Int
+        let calendarDay: String
+        let totalDue: Int
+        let newDue: Int
+        let reviewDue: Int
+        let estimatedMinutes: Int
+        let reviewedToday: Int
+        let recallTodayPercent: Int?
+        let currentStreakDays: Int
+        let totalDecks: Int
+        let topDecks: [WidgetDeckSummary]
+
+        init(_ snapshot: WidgetSnapshot) {
+            self.schemaVersion = snapshot.schemaVersion
+            self.calendarDay = snapshot.calendarDay
+            self.totalDue = snapshot.totalDue
+            self.newDue = snapshot.newDue
+            self.reviewDue = snapshot.reviewDue
+            self.estimatedMinutes = snapshot.estimatedMinutes
+            self.reviewedToday = snapshot.reviewedToday
+            self.recallTodayPercent = snapshot.recallTodayPercent
+            self.currentStreakDays = snapshot.currentStreakDays
+            self.totalDecks = snapshot.totalDecks
+            self.topDecks = snapshot.topDecks
+        }
+    }
+
+    private struct DeckListSnapshotFingerprint: Equatable {
+        let schemaVersion: Int
+        let defaultDeckId: String?
+        let decks: [SharedDeckOption]
+
+        init(_ snapshot: DeckListSnapshot) {
+            self.schemaVersion = snapshot.schemaVersion
+            self.defaultDeckId = snapshot.defaultDeckId
+            self.decks = snapshot.decks
+        }
+    }
+
     private let client: RemClient
+    private let dbPath: String
+    private var lastPublishedWidgetSnapshots: [URL: (fingerprint: WidgetSnapshotFingerprint, generatedAt: Date)] = [:]
+    private var lastPublishedDeckListFingerprints: [URL: DeckListSnapshotFingerprint] = [:]
+    private var ingestedShareCaptureIds: [String]?
+
+    private static let maxTrackedIngestedCaptureIds = 500
+    private static let snapshotTimestampRefreshInterval: TimeInterval = 3 * 3600
 
     init(dbPath: String, credentialStore: FfiCredentialStore = KeychainCredentialStore()) throws {
+        self.dbPath = dbPath
         self.client = try RemClient.open(dbPath: dbPath, credentialStore: credentialStore)
     }
 
@@ -364,18 +429,21 @@ actor RemStore {
     // MARK: - App Group Widget Snapshots & Share Extension Ingestion
 
     /// Publishes lightweight atomic JSON snapshots (`widget-snapshot.json` and `decks-snapshot.json`)
-    /// into the shared App Group container and reloads WidgetKit timelines so extensions never need
-    /// to open SQLite directly or exceed iOS extension memory ceilings.
+    /// into the shared App Group container and reloads WidgetKit timelines when semantic widget fields
+    /// change (avoiding redundant reloads against WidgetKit's daily budget).
+    ///
+    /// Returns `true` when widget snapshot content changed (and timelines were reloaded if `reloadWidgets`).
+    @discardableResult
     func publishSharedSnapshots(
         summary: TodaySummaryDto,
         decks: [DeckDto],
         defaultDeckId: String?,
         container: RemSharedContainer? = RemSharedContainer.live(),
         now: Date = Date(),
-        calendar: Calendar = .current,
+        calendar: Calendar = .autoupdatingCurrent,
         reloadWidgets: Bool = true
-    ) {
-        guard let container else { return }
+    ) -> Bool {
+        guard let container else { return false }
 
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let topDecks = summary.decks
@@ -385,7 +453,7 @@ actor RemStore {
                 }
                 return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
-            .prefix(4)
+            .prefix(6)
             .map { deck in
                 WidgetDeckSummary(
                     id: deck.id,
@@ -420,16 +488,63 @@ actor RemStore {
             decks: deckOptions
         )
 
-        try? WidgetSnapshotStore.write(widgetSnapshot, to: container)
-        try? DeckListSnapshotStore.write(deckListSnapshot, to: container)
+        let containerKey = container.rootDirectory.standardizedFileURL
+        let widgetFingerprint = WidgetSnapshotFingerprint(widgetSnapshot)
+        let priorWidget: (fingerprint: WidgetSnapshotFingerprint, generatedAt: Date)? = {
+            if let cached = lastPublishedWidgetSnapshots[containerKey] {
+                return cached
+            }
+            if let onDisk = WidgetSnapshotStore.read(from: container) {
+                let entry = (WidgetSnapshotFingerprint(onDisk), onDisk.generatedDate)
+                lastPublishedWidgetSnapshots[containerKey] = entry
+                return entry
+            }
+            return nil
+        }()
 
-        if reloadWidgets {
+        let widgetSemanticChanged = priorWidget?.fingerprint != widgetFingerprint
+        let widgetNeedsTimestampRefresh: Bool = {
+            guard let prior = priorWidget else { return true }
+            return abs(now.timeIntervalSince(prior.generatedAt)) >= Self.snapshotTimestampRefreshInterval
+        }()
+
+        if widgetSemanticChanged || widgetNeedsTimestampRefresh {
+            if (try? WidgetSnapshotStore.write(widgetSnapshot, to: container)) != nil {
+                lastPublishedWidgetSnapshots[containerKey] = (widgetFingerprint, now)
+            }
+        }
+
+        let deckListFingerprint = DeckListSnapshotFingerprint(deckListSnapshot)
+        let priorDeckList: DeckListSnapshotFingerprint? = {
+            if let cached = lastPublishedDeckListFingerprints[containerKey] {
+                return cached
+            }
+            if let onDisk = DeckListSnapshotStore.read(from: container) {
+                let fp = DeckListSnapshotFingerprint(onDisk)
+                lastPublishedDeckListFingerprints[containerKey] = fp
+                return fp
+            }
+            return nil
+        }()
+
+        if priorDeckList != deckListFingerprint {
+            if (try? DeckListSnapshotStore.write(deckListSnapshot, to: container)) != nil {
+                lastPublishedDeckListFingerprints[containerKey] = deckListFingerprint
+            }
+        }
+
+        if widgetSemanticChanged && reloadWidgets {
             WidgetCenter.shared.reloadAllTimelines()
         }
+        return widgetSemanticChanged
     }
 
     /// Drains any queued captures written by `RemShareExtension` into SQLite cleanly and
     /// removes each queue entry (and its sidecar media files) only after card creation succeeds.
+    ///
+    /// - Missing/unreadable attachment files fail the capture rather than silently dropping images.
+    /// - Any assets uploaded before a failure are swept via `sweepOrphanAssets()`.
+    /// - Capture IDs are recorded persistently next to the DB to prevent duplicate cards on retry.
     func ingestPendingShareCaptures(
         from container: RemSharedContainer? = RemSharedContainer.live(),
         nowMs: Int64 = RemStore.nowMs()
@@ -444,6 +559,12 @@ actor RemStore {
         var failedCaptures = 0
 
         for capture in pending {
+            if hasIngestedCapture(id: capture.id) {
+                ShareCaptureQueue.remove(capture: capture, in: container)
+                continue
+            }
+
+            var uploadedAssets: [(hash: String, altText: String?, placement: ShareAttachmentPlacement)] = []
             do {
                 let targetDeckId = try resolveDeckId(
                     preferredId: capture.deckId,
@@ -452,13 +573,18 @@ actor RemStore {
                     nowMs: nowMs
                 )
 
-                var uploadedAssets: [(hash: String, altText: String?, placement: ShareAttachmentPlacement)] = []
                 for attachment in capture.attachments {
-                    guard let mediaURL = ShareCaptureQueue.mediaURL(for: attachment, in: container),
-                          let data = try? Data(contentsOf: mediaURL),
-                          !data.isEmpty
-                    else {
-                        continue
+                    guard let mediaURL = ShareCaptureQueue.mediaURL(for: attachment, in: container) else {
+                        throw ShareCaptureIngestionError.invalidAttachmentFilename(attachment.filename)
+                    }
+                    let data: Data
+                    do {
+                        data = try Data(contentsOf: mediaURL)
+                    } catch {
+                        throw ShareCaptureIngestionError.missingOrUnreadableAttachment(attachment.filename)
+                    }
+                    guard !data.isEmpty else {
+                        throw ShareCaptureIngestionError.emptyAttachment(attachment.filename)
                     }
                     let hash = try client.putAsset(mime: attachment.mimeType, bytes: data, nowMs: nowMs)
                     uploadedAssets.append((hash: hash, altText: attachment.altText, placement: attachment.placement))
@@ -479,10 +605,14 @@ actor RemStore {
                     tags: capture.tags,
                     nowMs: nowMs
                 )
+                recordIngestedCapture(id: capture.id)
                 createdCards += cards.count
                 ingestedCaptures += 1
                 ShareCaptureQueue.remove(capture: capture, in: container)
             } catch {
+                if !uploadedAssets.isEmpty {
+                    _ = try? client.sweepOrphanAssets()
+                }
                 failedCaptures += 1
             }
         }
@@ -492,6 +622,47 @@ actor RemStore {
             createdCards: createdCards,
             failedCaptures: failedCaptures
         )
+    }
+
+    private var ingestedCaptureLedgerURL: URL? {
+        guard !dbPath.isEmpty, dbPath != ":memory:" else { return nil }
+        return URL(fileURLWithPath: dbPath)
+            .deletingLastPathComponent()
+            .appendingPathComponent(".rem-ingested-share-ids.json", isDirectory: false)
+    }
+
+    private func ensureIngestedCaptureIdsLoaded() -> [String] {
+        if let loaded = ingestedShareCaptureIds {
+            return loaded
+        }
+        guard let url = ingestedCaptureLedgerURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String].self, from: data)
+        else {
+            ingestedShareCaptureIds = []
+            return []
+        }
+        ingestedShareCaptureIds = decoded
+        return decoded
+    }
+
+    private func hasIngestedCapture(id: String) -> Bool {
+        ensureIngestedCaptureIdsLoaded().contains(id)
+    }
+
+    private func recordIngestedCapture(id: String) {
+        var ids = ensureIngestedCaptureIdsLoaded()
+        if !ids.contains(id) {
+            ids.append(id)
+            if ids.count > Self.maxTrackedIngestedCaptureIds {
+                ids.removeFirst(ids.count - Self.maxTrackedIngestedCaptureIds)
+            }
+            ingestedShareCaptureIds = ids
+            if let url = ingestedCaptureLedgerURL,
+               let data = try? JSONEncoder().encode(ids) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func resolveDeckId(

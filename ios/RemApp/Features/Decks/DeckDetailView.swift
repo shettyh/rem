@@ -232,11 +232,6 @@ struct DeckDetailView: View {
             guard deckSummary != nil else { return }
             Task { await loadCards() }
         }
-        .onDisappear {
-            if appState.activeDeckId == deckId {
-                appState.activeDeckId = nil
-            }
-        }
         .sheet(
             isPresented: $showCustomStudy,
             onDismiss: {
@@ -253,6 +248,7 @@ struct DeckDetailView: View {
             CustomStudySheet(deckName: deckSummary?.name ?? "Deck") { spec in
                 pendingCustomStudy = spec
             }
+            .trackChildModalPresentation(in: appState)
         }
         .alert(deleteCopy.title, isPresented: $showDeleteConfirm) {
             Button(deleteCopy.confirmLabel, role: .destructive) {

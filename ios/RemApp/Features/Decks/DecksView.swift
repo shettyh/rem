@@ -14,7 +14,6 @@ struct DecksView: View {
     }
 
     @Bindable var appState: AppState
-    @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
 
     private var allDeckSummaries: [DeckSummaryDto] {
@@ -38,7 +37,7 @@ struct DecksView: View {
             roots,
             collapsed: appState.collapsedDeckPaths
         )
-        NavigationStack(path: $navPath) {
+        NavigationStack(path: $appState.compactDecksNavPath) {
             Group {
                 if allDeckSummaries.isEmpty {
                     ContentUnavailableView {
@@ -236,12 +235,22 @@ struct DecksView: View {
                 }
             }
             .navigationTitle("Decks")
+            .onChange(of: appState.compactDecksNavPath) { oldPath, newPath in
+                if let topId = newPath.last {
+                    appState.activeDeckId = topId
+                } else if !oldPath.isEmpty {
+                    appState.activeDeckId = nil
+                    if case .deck = appState.sidebarSelection {
+                        appState.sidebarSelection = .allDecks
+                    }
+                }
+            }
             .onChange(of: appState.dataVersion) { _, _ in
-                guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+                guard !appState.compactDecksNavPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
                 let validIds = Set(decks.map(\.id))
-                let pruned = navPath.filter { validIds.contains($0) }
-                if pruned.count != navPath.count {
-                    navPath = pruned
+                let pruned = appState.compactDecksNavPath.filter { validIds.contains($0) }
+                if pruned.count != appState.compactDecksNavPath.count {
+                    appState.compactDecksNavPath = pruned
                 }
             }
             .toolbar {
@@ -284,10 +293,10 @@ struct DecksView: View {
             }
             .navigationDestination(for: String.self) { deckId in
                 DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                    if let existingIndex = navPath.firstIndex(of: targetId) {
-                        navPath.removeSubrange((existingIndex + 1)..<navPath.count)
+                    if let existingIndex = appState.compactDecksNavPath.firstIndex(of: targetId) {
+                        appState.compactDecksNavPath.removeSubrange((existingIndex + 1)..<appState.compactDecksNavPath.count)
                     } else {
-                        navPath.append(targetId)
+                        appState.compactDecksNavPath.append(targetId)
                     }
                 }
             }
