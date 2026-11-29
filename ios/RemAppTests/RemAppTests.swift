@@ -5367,6 +5367,462 @@ final class RemAppTests: XCTestCase {
         exportScreenshotIfConfigured(ipadLight, filename: "stats-ipad-landscape-light.png")
         exportScreenshotIfConfigured(ipadDark, filename: "stats-ipad-landscape-dark.png")
     }
+
+    @MainActor
+    func testRemViewportMetricsAndKeyboardClassifier() {
+        // iPhone Portrait (393×852)
+        let iPhone = RemViewportMetrics(width: 393, unobstructedHeight: 852)
+        XCTAssertFalse(iPhone.isRegularWidth)
+        XCTAssertFalse(iPhone.isNarrowSlideOver)
+        XCTAssertFalse(iPhone.isShortViewport)
+        XCTAssertFalse(iPhone.isUltraShortLandscape)
+        XCTAssertEqual(iPhone.barHeight, 46)
+        XCTAssertEqual(iPhone.outerBottomPadding, 6)
+        XCTAssertEqual(iPhone.outerTopPadding, 4)
+
+        // iPhone Landscape (852×393) -> flushes to sleek 38pt docked bar with 0pt cushion
+        let iPhoneLandscape = RemViewportMetrics(width: 852, unobstructedHeight: 393)
+        XCTAssertTrue(iPhoneLandscape.isRegularWidth)
+        XCTAssertTrue(iPhoneLandscape.isShortViewport)
+        XCTAssertTrue(iPhoneLandscape.isUltraShortLandscape)
+        XCTAssertEqual(iPhoneLandscape.barHeight, 38)
+        XCTAssertEqual(iPhoneLandscape.outerBottomPadding, 0)
+        XCTAssertEqual(iPhoneLandscape.outerTopPadding, 0)
+        XCTAssertEqual(iPhoneLandscape.reservedBottomChromeHeight, 38)
+
+        // iPhone Duo wide-short (820×669) -> slim 40pt regular capsule
+        let duoWide = RemViewportMetrics(width: 820, unobstructedHeight: 669)
+        XCTAssertTrue(duoWide.isRegularWidth)
+        XCTAssertTrue(duoWide.isShortViewport)
+        XCTAssertFalse(duoWide.isUltraShortLandscape)
+        XCTAssertEqual(duoWide.barHeight, 40)
+        XCTAssertEqual(duoWide.outerBottomPadding, 4)
+        XCTAssertEqual(duoWide.capsuleMaxWidth, 660)
+
+        let duoPortrait = RemViewportMetrics(width: 820, unobstructedHeight: 960)
+        XCTAssertTrue(duoPortrait.isRegularWidth)
+        XCTAssertFalse(duoPortrait.isShortViewport)
+        XCTAssertEqual(duoPortrait.barHeight, 46)
+
+        let duoFolded = RemViewportMetrics(width: 375, unobstructedHeight: 812)
+        XCTAssertFalse(duoFolded.isRegularWidth)
+        XCTAssertFalse(duoFolded.isNarrowSlideOver)
+        XCTAssertEqual(duoFolded.barHeight, 46)
+
+        // iPad Slide Over (320×852)
+        let slideOver = RemViewportMetrics(width: 320, unobstructedHeight: 852)
+        XCTAssertFalse(slideOver.isRegularWidth)
+        XCTAssertTrue(slideOver.isNarrowSlideOver)
+        XCTAssertEqual(slideOver.barHeight, 46)
+
+        // iPad Pro (1032×1376)
+        let iPadPro = RemViewportMetrics(width: 1032, unobstructedHeight: 1376)
+        XCTAssertTrue(iPadPro.isRegularWidth)
+        XCTAssertFalse(iPadPro.isShortViewport)
+        XCTAssertEqual(iPadPro.barHeight, 46)
+        XCTAssertEqual(iPadPro.capsuleMaxWidth, 660)
+
+        // KeyboardObserver software keyboard classification
+        let phoneWindow = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let iPadWindow = CGRect(x: 0, y: 0, width: 1194, height: 834)
+
+        // Docked iPhone software keyboard
+        XCTAssertTrue(KeyboardObserver.classifySoftwareKeyboard(
+            endFrame: CGRect(x: 0, y: 550, width: 393, height: 302),
+            windowFrame: phoneWindow
+        ))
+        // Floating iPad software keyboard
+        XCTAssertTrue(KeyboardObserver.classifySoftwareKeyboard(
+            endFrame: CGRect(x: 680, y: 420, width: 320, height: 256),
+            windowFrame: iPadWindow
+        ))
+        // Collapsed hardware keyboard shortcut pill (< 100pt)
+        XCTAssertFalse(KeyboardObserver.classifySoftwareKeyboard(
+            endFrame: CGRect(x: 0, y: 779, width: 1194, height: 55),
+            windowFrame: iPadWindow
+        ))
+        // Off-screen / non-intersecting keyboard frame
+        XCTAssertFalse(KeyboardObserver.classifySoftwareKeyboard(
+            endFrame: CGRect(x: 0, y: 900, width: 393, height: 302),
+            windowFrame: phoneWindow
+        ))
+        XCTAssertFalse(KeyboardObserver.classifySoftwareKeyboard(
+            endFrame: .zero,
+            windowFrame: phoneWindow
+        ))
+    }
+
+    @MainActor
+    func testMarkdownFieldControllerUndoSafeReplaceClozeEmojiAndSavedCaret() {
+        let hostWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let tv = PlaceholderTextView(frame: CGRect(x: 0, y: 0, width: 353, height: 120))
+        tv.inputAssistantItem.leadingBarButtonGroups = []
+        tv.inputAssistantItem.trailingBarButtonGroups = []
+        hostWindow.addSubview(tv)
+        hostWindow.makeKeyAndVisible()
+        defer {
+            hostWindow.endEditing(true)
+            tv.removeFromSuperview()
+            hostWindow.isHidden = true
+        }
+
+        XCTAssertTrue(tv.inputAssistantItem.leadingBarButtonGroups.isEmpty)
+        XCTAssertTrue(tv.inputAssistantItem.trailingBarButtonGroups.isEmpty)
+
+        let controller = MarkdownFieldController()
+        controller.textView = tv
+
+        var text = "Brachial plexus"
+        let binding = Binding<String>(get: { text }, set: { text = $0 })
+        tv.text = text
+        tv.becomeFirstResponder()
+
+        // 1. Bold selection preserves native Undo / Redo
+        tv.selectedRange = NSRange(location: 0, length: 8)
+        controller.handleSelectionChanged(in: tv)
+        controller.apply(.bold, binding: binding)
+        XCTAssertEqual(text, "**Brachial** plexus")
+        XCTAssertEqual(tv.text, "**Brachial** plexus")
+        XCTAssertTrue(controller.canUndo)
+
+        controller.undo(binding: binding)
+        XCTAssertEqual(text, "Brachial plexus")
+        XCTAssertTrue(controller.canRedo)
+
+        controller.redo(binding: binding)
+        XCTAssertEqual(text, "**Brachial** plexus")
+
+        // 2. Cloze insertion with empty selection marks isProgrammaticSelection = true
+        tv.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        controller.handleSelectionChanged(in: tv)
+        controller.apply(.cloze(index: 1), binding: binding)
+        XCTAssertTrue(text.hasSuffix("{{c1::answer}}"))
+        XCTAssertTrue(controller.isProgrammaticSelection)
+
+        // 3. UTF-16 emoji surrogate pair safety
+        let emojiText = "🧠 cortex" as NSString
+        let safeMidEmoji = MarkdownFormatter.safeComposedRange(in: emojiText, for: NSRange(location: 1, length: 0))
+        XCTAssertTrue(safeMidEmoji.location == 0 || safeMidEmoji.location == 2)
+        XCTAssertEqual(safeMidEmoji.length, 0)
+
+        // 4. Saved caret insertion survives resignFirstResponder (PhotosPicker focus loss)
+        text = "Header body"
+        tv.text = text
+        tv.selectedRange = NSRange(location: 6, length: 0)
+        controller.handleSelectionChanged(in: tv)
+        tv.resignFirstResponder()
+        controller.insertTextAtSavedRange(" [img]", binding: binding)
+        XCTAssertEqual(text, "Header [img] body")
+    }
+
+    @MainActor
+    func testImageOcclusionEditorStateLifecycleMoveResizeAndCornerBadge() {
+        let initialHash = String(repeating: "a", count: 64)
+        let replacementHash = String(repeating: "b", count: 64)
+        let initialBlock = OcclusionBlock(v: 1, image: "asset:\(initialHash)", mode: .hideAll, masks: [])
+        let state = ImageOcclusionEditorState(block: initialBlock)
+
+        XCTAssertFalse(state.canUndo)
+        XCTAssertFalse(state.canRedo)
+        XCTAssertFalse(state.canGroup)
+        XCTAssertFalse(state.canUngroup)
+        XCTAssertFalse(state.canDelete)
+
+        // Tiny mask below minDrawExtent is ignored
+        XCTAssertFalse(state.addMask(normalizedRect: CGRect(x: 0.1, y: 0.1, width: 0.01, height: 0.01)))
+        XCTAssertEqual(state.maskCount, 0)
+
+        // Add rect + ellipse masks
+        XCTAssertTrue(state.addMask(normalizedRect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.2), type: .rect))
+        XCTAssertTrue(state.addMask(normalizedRect: CGRect(x: 0.5, y: 0.4, width: 0.25, height: 0.2), type: .ellipse))
+        XCTAssertEqual(state.maskCount, 2)
+        XCTAssertEqual(state.cardCount, 2)
+        XCTAssertEqual(state.selectedIndices, [1])
+        XCTAssertTrue(state.canUndo)
+
+        // Multi-select + Group -> Ungroup
+        state.toggleSelection(at: 0)
+        XCTAssertTrue(state.canGroup)
+        XCTAssertFalse(state.canUngroup)
+        state.groupSelected()
+        XCTAssertEqual(state.cardCount, 1)
+        XCTAssertFalse(state.canGroup, "Already-grouped masks should disable Group")
+        XCTAssertTrue(state.canUngroup)
+
+        state.ungroupSelected()
+        XCTAssertEqual(state.cardCount, 2)
+        XCTAssertTrue(state.canGroup)
+        XCTAssertFalse(state.canUngroup)
+
+        // Move clamping to [0, 1]
+        state.moveMask(at: 0, normalizedDelta: CGSize(width: 2.0, height: -2.0))
+        XCTAssertEqual(state.block.masks[0].x, 0.7, accuracy: 0.001)
+        XCTAssertEqual(state.block.masks[0].y, 0.0, accuracy: 0.001)
+
+        // Resize clamping to minResizeExtent (0.025)
+        state.resizeMask(at: 0, handle: .bottomRight, normalizedDelta: CGSize(width: -1.0, height: -1.0))
+        XCTAssertEqual(state.block.masks[0].w, ImageOcclusionEditorState.minResizeExtent, accuracy: 0.001)
+        XCTAssertEqual(state.block.masks[0].h, ImageOcclusionEditorState.minResizeExtent, accuracy: 0.001)
+
+        // Replace image
+        state.replaceImage(hash: replacementHash, alt: "Brachial plexus")
+        XCTAssertEqual(state.block.image, "asset:\(replacementHash)")
+        XCTAssertEqual(state.block.alt, "Brachial plexus")
+
+        // Delete + Undo + Redo + Redo-clear on new mutation
+        state.selectedIndices = [1]
+        state.deleteSelected()
+        XCTAssertEqual(state.maskCount, 1)
+        XCTAssertTrue(state.selectedIndices.isEmpty)
+
+        state.undo()
+        XCTAssertEqual(state.maskCount, 2)
+        XCTAssertTrue(state.canRedo)
+
+        state.redo()
+        XCTAssertEqual(state.maskCount, 1)
+
+        state.setMode(.hideOne)
+        XCTAssertEqual(state.block.mode, .hideOne)
+        XCTAssertFalse(state.canRedo, "New mutation must clear redoStack")
+
+        // Top-left corner badge clamping & small-mask centering
+        let canvas = CGSize(width: 320, height: 220)
+        let edgeBadge = OcclusionCornerMaskBadge.position(
+            maskOrigin: CGPoint(x: 0, y: 0),
+            maskSize: CGSize(width: 90, height: 40),
+            canvasSize: canvas
+        )
+        XCTAssertGreaterThanOrEqual(edgeBadge.x, OcclusionCornerMaskBadge.diameter / 2.0)
+        XCTAssertGreaterThanOrEqual(edgeBadge.y, OcclusionCornerMaskBadge.diameter / 2.0)
+
+        let tinyBadge = OcclusionCornerMaskBadge.position(
+            maskOrigin: CGPoint(x: 100, y: 80),
+            maskSize: CGSize(width: 12, height: 12),
+            canvasSize: canvas
+        )
+        XCTAssertEqual(tinyBadge.x, 106, accuracy: 0.5)
+        XCTAssertEqual(tinyBadge.y, 86, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testUnifiedToolbarAndQuickCaptureRenderAcrossIPhoneDuoAndIPadLightAndDark() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Anatomy", color: "#5a47e8", nowMs: now - 200)
+
+        // Generate a crisp schematic diagram PNG asset for real occlusion rendering
+        let diagramSize = CGSize(width: 640, height: 380)
+        let diagramRenderer = UIGraphicsImageRenderer(size: diagramSize)
+        let diagramUIImage = diagramRenderer.image { ctx in
+            UIColor(hex: 0xFAF9F7).setFill()
+            ctx.fill(CGRect(origin: .zero, size: diagramSize))
+            UIColor(hex: 0xD9D6D2).setStroke()
+            let strokePath = UIBezierPath()
+            strokePath.lineWidth = 3
+            strokePath.move(to: CGPoint(x: 110, y: 95))
+            strokePath.addLine(to: CGPoint(x: 240, y: 95))
+            strokePath.move(to: CGPoint(x: 110, y: 190))
+            strokePath.addLine(to: CGPoint(x: 240, y: 190))
+            strokePath.move(to: CGPoint(x: 110, y: 285))
+            strokePath.addLine(to: CGPoint(x: 240, y: 285))
+            strokePath.move(to: CGPoint(x: 410, y: 95))
+            strokePath.addLine(to: CGPoint(x: 530, y: 190))
+            strokePath.move(to: CGPoint(x: 410, y: 285))
+            strokePath.addLine(to: CGPoint(x: 530, y: 190))
+            strokePath.stroke()
+
+            let labels = ["Superior", "Middle", "Inferior"]
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 22, weight: .semibold),
+                .foregroundColor: UIColor(hex: 0x1C1917),
+            ]
+            for (idx, text) in labels.enumerated() {
+                let y = CGFloat(75 + idx * 95)
+                let box = CGRect(x: 240, y: y, width: 170, height: 44)
+                UIColor.white.setFill()
+                UIBezierPath(roundedRect: box, cornerRadius: 10).fill()
+                UIColor(hex: 0xECEAE7).setStroke()
+                UIBezierPath(roundedRect: box, cornerRadius: 10).stroke()
+                (text as NSString).draw(at: CGPoint(x: 280, y: y + 9), withAttributes: attrs)
+            }
+        }
+        let diagramData = try XCTUnwrap(diagramUIImage.pngData())
+        let diagramHash = try await store.putAsset(mime: "image/png", bytes: diagramData)
+
+        let clozeCard = try await store.createCard(
+            deckId: deck.id,
+            front: "The **brachial plexus** has three trunks: {{c1::superior (C5–C6)}}, {{c2::middle (C7)}}, and {{c3::inferior (C8–T1)}}.",
+            back: "Superior trunk injury → *Erb–Duchenne palsy* (`waiter's tip`); inferior trunk → *Klumpke palsy*.",
+            tags: ["neuro", "upper-limb"],
+            nowMs: now - 100
+        )
+
+        let occBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(diagramHash)",
+            mode: .hideAll,
+            alt: "Brachial plexus trunks",
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.37, y: 0.19, w: 0.27, h: 0.13),
+                OcclusionMask(id: 2, type: .rect, x: 0.37, y: 0.44, w: 0.27, h: 0.13),
+                OcclusionMask(id: 3, type: .ellipse, x: 0.37, y: 0.69, w: 0.27, h: 0.13),
+            ]
+        )
+        let occFront = ImageOcclusionParser.composeDocument(
+            header: "Brachial plexus trunks",
+            block: occBlock,
+            syncAltFromHeader: true
+        )
+        let occCards = try await store.createCardOrCloze(
+            deckId: deck.id,
+            front: occFront,
+            back: "C5–T1 roots converge into Superior, Middle, and Inferior trunks.",
+            tags: ["anatomy"],
+            nowMs: now - 50
+        )
+        let occCard = try XCTUnwrap(occCards.first)
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        let iPhoneSize = CGSize(width: 393, height: 852)
+        let duoWideSize = CGSize(width: 820, height: 669)
+        let iPadPageSize = CGSize(width: 740, height: 834)
+
+        // 1. QuickCaptureSheet (Card Edit Mode) across iPhone, Duo, and iPad
+        let captureIPhoneLight = await renderWithHostingController(
+            QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: clozeCard, onSaved: nil),
+            size: iPhoneSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        let captureIPhoneDark = await renderWithHostingController(
+            QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: clozeCard, onSaved: nil),
+            size: iPhoneSize,
+            interfaceStyle: .dark,
+            settleMs: 320
+        )
+        let lumPhoneLight = try inspectRenderedImage(captureIPhoneLight, expectedSize: iPhoneSize, label: "QuickCapture(iPhone,light)")
+        let lumPhoneDark = try inspectRenderedImage(captureIPhoneDark, expectedSize: iPhoneSize, label: "QuickCapture(iPhone,dark)")
+        XCTAssertGreaterThan(lumPhoneLight, lumPhoneDark + 80)
+        exportScreenshotIfConfigured(captureIPhoneLight, filename: "swiftui-capture-iphone-light.png")
+        exportScreenshotIfConfigured(captureIPhoneDark, filename: "swiftui-capture-iphone-dark.png")
+
+        let captureDuoLight = await renderWithHostingController(
+            QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: occCard, onSaved: nil),
+            size: duoWideSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        _ = try inspectRenderedImage(captureDuoLight, expectedSize: duoWideSize, label: "QuickCapture(Duo,occlusion,light)")
+        exportScreenshotIfConfigured(captureDuoLight, filename: "swiftui-capture-duo-occlusion-light.png")
+
+        let captureIPadLight = await renderWithHostingController(
+            QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: occCard, onSaved: nil),
+            size: iPadPageSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        _ = try inspectRenderedImage(captureIPadLight, expectedSize: iPadPageSize, label: "QuickCapture(iPad,occlusion,light)")
+        exportScreenshotIfConfigured(captureIPadLight, filename: "swiftui-capture-ipad-occlusion-light.png")
+
+        // 2. Live ImageOcclusionInlineCanvasView + RemUnifiedCapsuleToolbar across iPhone, Duo, iPad (Light & Dark)
+        let liveOcclusionState = ImageOcclusionEditorState(block: occBlock)
+        liveOcclusionState.selectedIndices = [0]
+
+        func occlusionCanvasHarness(metrics: RemViewportMetrics) -> some View {
+            NavigationStack {
+                ImageOcclusionInlineCanvasView(state: liveOcclusionState, store: store)
+                    .background(RemColor.bg)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") {} }
+                        ToolbarItem(placement: .principal) {
+                            Text(liveOcclusionState.compactSummaryText)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(RemColor.bgInset)
+                                .clipShape(Capsule())
+                        }
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") {}.fontWeight(.semibold) }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        RemUnifiedCapsuleToolbar(metrics: metrics) {
+                            RemToolbarIconButton(
+                                systemName: "arrow.uturn.backward",
+                                label: "Undo",
+                                isDisabled: !liveOcclusionState.canUndo,
+                                barHeight: metrics.barHeight
+                            ) {}
+                        } center: {
+                            RemToolbarSegmentedToggle(
+                                selection: Binding(get: { liveOcclusionState.shape }, set: { liveOcclusionState.shape = $0 }),
+                                options: [
+                                    RemToolbarSegmentedOption(value: .rect, systemImage: "rectangle", label: "Rect"),
+                                    RemToolbarSegmentedOption(value: .ellipse, systemImage: "circle", label: "Ellipse"),
+                                ],
+                                showTitles: false,
+                                barHeight: metrics.barHeight
+                            )
+                            RemToolbarPillButton(
+                                title: "Hide all",
+                                systemImage: "eye.slash",
+                                accessibilityLabel: "Hide all, guess one",
+                                style: .subtle,
+                                barHeight: metrics.barHeight
+                            ) {}
+                        } trailing: {
+                            RemToolbarIconButton(
+                                systemName: "ellipsis",
+                                label: "More",
+                                barHeight: metrics.barHeight
+                            ) {}
+                        }
+                    }
+            }
+            .tint(RemColor.accent)
+        }
+
+        let occIPhoneLight = await renderWithHostingController(
+            occlusionCanvasHarness(metrics: RemViewportMetrics(size: iPhoneSize)),
+            size: iPhoneSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        _ = try inspectRenderedImage(occIPhoneLight, expectedSize: iPhoneSize, label: "InlineOcclusion(iPhone,light)")
+        exportScreenshotIfConfigured(occIPhoneLight, filename: "swiftui-occlusion-iphone-light.png")
+
+        let occDuoLight = await renderWithHostingController(
+            occlusionCanvasHarness(metrics: RemViewportMetrics(size: duoWideSize)),
+            size: duoWideSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        let occDuoDark = await renderWithHostingController(
+            occlusionCanvasHarness(metrics: RemViewportMetrics(size: duoWideSize)),
+            size: duoWideSize,
+            interfaceStyle: .dark,
+            settleMs: 320
+        )
+        let lumDuoLight = try inspectRenderedImage(occDuoLight, expectedSize: duoWideSize, label: "InlineOcclusion(Duo,light)")
+        let lumDuoDark = try inspectRenderedImage(occDuoDark, expectedSize: duoWideSize, label: "InlineOcclusion(Duo,dark)")
+        XCTAssertGreaterThan(lumDuoLight, lumDuoDark + 50)
+        exportScreenshotIfConfigured(occDuoLight, filename: "swiftui-occlusion-duo-light.png")
+        exportScreenshotIfConfigured(occDuoDark, filename: "swiftui-occlusion-duo-dark.png")
+
+        let occIPadLight = await renderWithHostingController(
+            occlusionCanvasHarness(metrics: RemViewportMetrics(size: iPadPageSize)),
+            size: iPadPageSize,
+            interfaceStyle: .light,
+            settleMs: 320
+        )
+        _ = try inspectRenderedImage(occIPadLight, expectedSize: iPadPageSize, label: "InlineOcclusion(iPad,light)")
+        exportScreenshotIfConfigured(occIPadLight, filename: "swiftui-occlusion-ipad-light.png")
+    }
 }
 
 @MainActor
