@@ -123,7 +123,7 @@ struct CustomStudySheet: View {
 private struct CustomStudyPresentationSizingModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.presentationSizing(.fitted)
+            content.presentationSizing(.form)
         } else {
             content
         }

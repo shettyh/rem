@@ -2957,4 +2957,267 @@ final class RemAppTests: XCTestCase {
         _ = try inspectRenderedImage(ioLight, expectedSize: phoneSize, label: "DeckDetailIO(light)")
         exportScreenshotIfConfigured(ioLight, filename: "ios-deck-detail-io-thumbnails.png")
     }
+
+    @MainActor
+    func testSheetPresentationSizingNeverCollapses() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        XCTAssertTrue(appState.decks.isEmpty)
+
+        let driver = SheetPresentationTestDriver()
+        let hostView = SheetPresentationTestHost(
+            appState: appState,
+            driver: driver,
+            customStudyDeckName: "Spanish::Verbs"
+        )
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let hostWindow = windowScene?.windows.first(where: \.isKeyWindow)
+            ?? windowScene?.windows.first
+        let originalRoot = hostWindow?.rootViewController
+        let originalStyle = hostWindow?.overrideUserInterfaceStyle ?? .unspecified
+
+        let controller = UIHostingController(rootView: hostView)
+        controller.overrideUserInterfaceStyle = .light
+        controller.view.overrideUserInterfaceStyle = .light
+
+        let activeWindow: UIWindow
+        let ownsWindow: Bool
+        if let hostWindow {
+            activeWindow = hostWindow
+            ownsWindow = false
+            hostWindow.overrideUserInterfaceStyle = .light
+            hostWindow.rootViewController = controller
+            hostWindow.makeKeyAndVisible()
+        } else {
+            let fallback = UIWindow(frame: CGRect(x: 0, y: 0, width: 834, height: 1194))
+            fallback.overrideUserInterfaceStyle = .light
+            fallback.rootViewController = controller
+            fallback.makeKeyAndVisible()
+            activeWindow = fallback
+            ownsWindow = true
+        }
+
+        defer {
+            controller.dismiss(animated: false)
+            if ownsWindow {
+                activeWindow.isHidden = true
+                activeWindow.rootViewController = nil
+            } else {
+                activeWindow.overrideUserInterfaceStyle = originalStyle
+                activeWindow.rootViewController = originalRoot
+            }
+        }
+
+        try? await Task.sleep(for: .milliseconds(350))
+
+        let windowSize = activeWindow.bounds.size
+        let isRegularPad = activeWindow.traitCollection.horizontalSizeClass == .regular && windowSize.width >= 700
+        let minFormWidth: CGFloat = isRegularPad ? 480 : min(300, windowSize.width - 32)
+        let minFormHeight: CGFloat = isRegularPad ? 400 : min(360, windowSize.height * 0.5)
+        let minPageWidth: CGFloat = isRegularPad ? 540 : min(300, windowSize.width - 32)
+        let minPageHeight: CGFloat = isRegularPad ? 500 : min(440, windowSize.height * 0.6)
+        let prefix = ProcessInfo.processInfo.environment["REM_SHEET_SCREENSHOT_PREFIX"] ?? "sheet"
+
+        func waitForPresented(timeoutMs: Int = 3000) async -> UIViewController? {
+            let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+            while Date() < deadline {
+                if let presented = controller.presentedViewController,
+                   !presented.isBeingPresented,
+                   presented.view.bounds.width > 0,
+                   presented.view.bounds.height > 0 {
+                    return presented
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return controller.presentedViewController
+        }
+
+        func waitForDismissed(timeoutMs: Int = 3000) async {
+            let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+            while Date() < deadline {
+                if controller.presentedViewController == nil {
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+
+        func captureWindow() -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2.0
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: activeWindow.bounds.size, format: format)
+            return renderer.image { ctx in
+                let drew = activeWindow.drawHierarchy(in: activeWindow.bounds, afterScreenUpdates: true)
+                if !drew {
+                    activeWindow.layer.render(in: ctx.cgContext)
+                }
+            }
+        }
+
+        func findFirstTextField(in view: UIView) -> UITextField? {
+            if let tf = view as? UITextField { return tf }
+            for sub in view.subviews {
+                if let found = findFirstTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        func assertSheet(
+            label: String,
+            filename: String,
+            minWidth: CGFloat,
+            minHeight: CGFloat,
+            present: () -> Void,
+            verify: ((UIViewController) -> Void)? = nil,
+            dismiss: () -> Void
+        ) async throws {
+            present()
+            let maybePresented = await waitForPresented()
+            let presented = try XCTUnwrap(maybePresented, "\(label): sheet did not present")
+            try? await Task.sleep(for: .milliseconds(450))
+            activeWindow.layoutIfNeeded()
+            presented.view.layoutIfNeeded()
+
+            let size = presented.view.bounds.size
+            print("[SheetSizing] \(prefix) \(label): presented=\(Int(size.width))x\(Int(size.height)) window=\(Int(windowSize.width))x\(Int(windowSize.height))")
+            XCTAssertGreaterThanOrEqual(
+                size.width,
+                minWidth,
+                "\(label) collapsed horizontally to \(size.width)pt (expected >= \(minWidth)pt on \(windowSize))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                size.height,
+                minHeight,
+                "\(label) collapsed vertically to \(size.height)pt (expected >= \(minHeight)pt on \(windowSize))"
+            )
+            verify?(presented)
+            let snapshot = captureWindow()
+            exportScreenshotIfConfigured(snapshot, filename: "\(prefix)-\(filename)")
+
+            dismiss()
+            await waitForDismissed()
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        // 1. NewDeckSheet over empty TodayView ("No decks yet" -> "Create first deck")
+        try await assertSheet(
+            label: "NewDeckSheet",
+            filename: "new-deck-sheet.png",
+            minWidth: minFormWidth,
+            minHeight: minFormHeight,
+            present: { appState.showNewDeckSheet = true },
+            verify: { presented in
+                if let tf = findFirstTextField(in: presented.view) {
+                    XCTAssertGreaterThanOrEqual(
+                        tf.bounds.width,
+                        isRegularPad ? 300 : 180,
+                        "NewDeckSheet deck name TextField was too narrow: \(tf.bounds.width)pt"
+                    )
+                }
+            },
+            dismiss: { appState.showNewDeckSheet = false }
+        )
+
+        // End-to-end deck creation + card seed for remaining sheets
+        let createdDeck = await appState.createDeck(name: "Spanish::Verbs", color: RemColor.deckPalette[2])
+        let deck = try XCTUnwrap(createdDeck, "Creating deck end-to-end should succeed")
+        XCTAssertTrue(appState.decks.contains { $0.id == deck.id && $0.name == "Spanish::Verbs" })
+        appState.toastMessage = nil
+        _ = try await store.createCard(
+            deckId: deck.id,
+            front: "What is **hablar** in English?",
+            back: "To speak",
+            tags: ["spanish", "verbs"],
+            nowMs: RemStore.nowMs()
+        )
+        await appState.refreshAll()
+
+        // 2. DeckOptionsSheet
+        try await assertSheet(
+            label: "DeckOptionsSheet",
+            filename: "deck-options-sheet.png",
+            minWidth: minFormWidth,
+            minHeight: minFormHeight,
+            present: { appState.editingDeckRequest = DeckEditRequest(deckId: deck.id, onDeleted: nil) },
+            dismiss: { appState.editingDeckRequest = nil }
+        )
+
+        // 3. CustomStudySheet
+        try await assertSheet(
+            label: "CustomStudySheet",
+            filename: "custom-study-sheet.png",
+            minWidth: minFormWidth,
+            minHeight: minFormHeight,
+            present: { driver.showCustomStudy = true },
+            dismiss: { driver.showCustomStudy = false }
+        )
+
+        // 4. PremiumPaywallSheet
+        try await assertSheet(
+            label: "PremiumPaywallSheet",
+            filename: "premium-paywall-sheet.png",
+            minWidth: minFormWidth,
+            minHeight: minFormHeight,
+            present: { driver.showPaywall = true },
+            dismiss: { driver.showPaywall = false }
+        )
+
+        // 5. QuickCaptureSheet (.presentationSizing(.page))
+        try await assertSheet(
+            label: "QuickCaptureSheet",
+            filename: "quick-capture-sheet.png",
+            minWidth: minPageWidth,
+            minHeight: minPageHeight,
+            present: { appState.openQuickCapture(deckId: deck.id) },
+            dismiss: { appState.captureRequest = nil }
+        )
+    }
+}
+
+@MainActor
+@Observable
+private final class SheetPresentationTestDriver {
+    var showCustomStudy: Bool = false
+    var showPaywall: Bool = false
+}
+
+private struct SheetPresentationTestHost: View {
+    @Bindable var appState: AppState
+    @Bindable var driver: SheetPresentationTestDriver
+    let customStudyDeckName: String
+
+    var body: some View {
+        RootTabView(appState: appState)
+            .sheet(isPresented: $appState.showNewDeckSheet) {
+                NewDeckSheet(appState: appState)
+            }
+            .sheet(item: $appState.editingDeckRequest) { request in
+                DeckOptionsSheet(
+                    appState: appState,
+                    deckId: request.deckId,
+                    onDeleted: request.onDeleted
+                )
+            }
+            .sheet(item: $appState.captureRequest) { request in
+                QuickCaptureSheet(
+                    appState: appState,
+                    initialDeckId: request.deckId,
+                    editingCard: request.editingCard,
+                    onSaved: request.onSaved
+                )
+            }
+            .sheet(isPresented: $driver.showCustomStudy) {
+                CustomStudySheet(deckName: customStudyDeckName) { _ in }
+            }
+            .sheet(isPresented: $driver.showPaywall) {
+                PremiumPaywallSheet(appState: appState)
+            }
+    }
 }

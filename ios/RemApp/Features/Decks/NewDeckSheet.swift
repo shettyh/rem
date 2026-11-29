@@ -141,7 +141,7 @@ private struct NewDeckSheetPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .presentationSizing(.fitted)
+                .presentationSizing(.form)
                 .presentationDragIndicator(.visible)
         } else {
             content

@@ -200,7 +200,7 @@ private extension View {
     @ViewBuilder
     func remPaywallPresentationSizing() -> some View {
         if #available(iOS 18.0, *) {
-            self.presentationSizing(.fitted)
+            self.presentationSizing(.form)
         } else {
             self
                 .presentationDetents([.medium, .large])

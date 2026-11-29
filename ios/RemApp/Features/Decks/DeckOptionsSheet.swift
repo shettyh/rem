@@ -541,7 +541,7 @@ private struct DeckOptionsSheetPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .presentationSizing(.fitted)
+                .presentationSizing(.form)
         } else {
             content
         }
