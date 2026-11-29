@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 (2026-11-29)
+
+## What's Changed
+* fix(ios,web): cloze-aware card previews, IO thumbnails, and deck detail layout polish by @shettyh in https://github.com/shettyh/rem/pull/312
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.0.0...v1.0.1
+
 ## 1.0.0 (2026-11-29)
 
 ## What's Changed
