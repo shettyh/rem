@@ -466,9 +466,16 @@ pub struct StudyGradeOutcomeDto {
     pub view: StudyViewDto,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DailyActivityDto {
     pub day: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ForecastDayDto {
+    pub day: String,
+    pub timestamp_ms: i64,
     pub count: u32,
 }
 
@@ -493,6 +500,7 @@ pub struct StatsDto {
     pub good_count: u32,
     pub easy_count: u32,
     pub by_deck: Vec<DeckStatsDto>,
+    pub upcoming_7d: Vec<ForecastDayDto>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

@@ -1,7 +1,8 @@
 use rem_core::{Collection, CollectionError};
 
 use crate::types::{
-    DailyActivityDto, DeckStatsDto, DeckSummaryDto, GradeIntervalsDto, StatsDto, TodaySummaryDto,
+    DailyActivityDto, DeckStatsDto, DeckSummaryDto, ForecastDayDto, GradeIntervalsDto, StatsDto,
+    TodaySummaryDto,
 };
 
 const MS_PER_MINUTE: i64 = 60_000;
@@ -71,6 +72,15 @@ pub(crate) fn compute_stats(
                 deck_color: entry.deck_color,
                 reviews: entry.reviews,
                 recall_rate_percent: Some((entry.recall_rate * 100.0).round() as u32),
+            })
+            .collect(),
+        upcoming_7d: stats
+            .upcoming_7d
+            .into_iter()
+            .map(|day| ForecastDayDto {
+                day: day.day,
+                timestamp_ms: day.timestamp_ms,
+                count: day.count,
             })
             .collect(),
     })
