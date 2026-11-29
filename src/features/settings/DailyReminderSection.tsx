@@ -1,38 +1,22 @@
-import { useState } from 'react'
 import { useReminderOptional } from '../../data/ReminderContext'
-import {
-  getDailyReminderPrefs,
-  normalizeReminderTime,
-  setDailyReminderPrefs,
-  type DailyReminderPrefs,
-} from '../../data/reminderPrefs'
+import { normalizeReminderTime } from '../../data/reminderPrefs'
 
 /**
  * Optional local daily reminder control in Settings.
- * Persists preferences locally and delegates scheduling to ReminderProvider when mounted.
+ * Shown only when the active ReminderProvider supports native notifications.
  */
 export function DailyReminderSection() {
   const reminder = useReminderOptional()
-  const [fallbackPrefs, setFallbackPrefs] = useState<DailyReminderPrefs>(() => getDailyReminderPrefs())
-
-  const enabled = reminder ? reminder.enabled : fallbackPrefs.enabled
-  const time = reminder ? reminder.time : fallbackPrefs.time
+  if (!reminder?.supported) return null
+  const { enabled, time, lastError, setEnabled, setTime } = reminder
 
   function handleToggle(nextEnabled: boolean) {
-    if (reminder) {
-      reminder.setEnabled(nextEnabled)
-    } else {
-      setFallbackPrefs((prev) => setDailyReminderPrefs({ ...prev, enabled: nextEnabled }))
-    }
+    setEnabled(nextEnabled)
   }
 
   function handleTimeChange(nextRaw: string) {
-    const normalized = normalizeReminderTime(nextRaw)
-    if (reminder) {
-      reminder.setTime(normalized)
-    } else {
-      setFallbackPrefs((prev) => setDailyReminderPrefs({ ...prev, time: normalized }))
-    }
+    if (!nextRaw.trim()) return
+    setTime(normalizeReminderTime(nextRaw))
   }
 
   return (
@@ -70,6 +54,14 @@ export function DailyReminderSection() {
               value={time}
               onChange={(e) => handleTimeChange(e.target.value)}
             />
+          </div>
+        )}
+
+        {lastError && (
+          <div className="settings-feedback">
+            <p className="settings-error" role="alert">
+              {lastError}
+            </p>
           </div>
         )}
       </div>

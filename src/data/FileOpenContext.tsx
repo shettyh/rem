@@ -152,16 +152,24 @@ export function FileOpenProvider({
   }, [client, headId, headFileName])
 
   const finishCurrent = useCallback((id: string) => {
-    seenIdsRef.current.delete(id)
+    if (activeRef.current?.file.id === id) {
+      activeRef.current = null
+    }
     setQueue((prev) => prev.filter((item) => item.id !== id))
-    setActive(null)
+    setActive((prev) => (prev?.file.id === id ? null : prev))
   }, [])
 
   const confirmImport = useCallback(async () => {
     const current = activeRef.current
     if (!current || current.status !== 'preview' || busyRef.current) return
     busyRef.current = true
-    setActive({ file: current.file, status: 'importing', preview: current.preview })
+    const importingState: ActiveOpenedApkg = {
+      file: current.file,
+      status: 'importing',
+      preview: current.preview,
+    }
+    activeRef.current = importingState
+    setActive(importingState)
     try {
       const result = await client.importOpenedApkg(current.file.id)
       storage.notifyExternalChange?.()
@@ -170,11 +178,15 @@ export function FileOpenProvider({
       finishCurrent(current.file.id)
     } catch (err) {
       if (!mountedRef.current) return
-      setActive({
-        file: current.file,
-        status: 'error',
-        error: formatOpenError(err, `Could not import ${current.file.fileName}.`),
-      })
+      setActive((prev) =>
+        prev?.file.id === current.file.id
+          ? {
+              file: current.file,
+              status: 'error',
+              error: formatOpenError(err, `Could not import ${current.file.fileName}.`),
+            }
+          : prev,
+      )
     } finally {
       busyRef.current = false
     }
@@ -182,7 +194,7 @@ export function FileOpenProvider({
 
   const dismissActive = useCallback(async () => {
     const current = activeRef.current
-    if (!current || current.status === 'importing') return
+    if (!current || current.status === 'importing' || busyRef.current) return
     finishCurrent(current.file.id)
     try {
       await client.dismissOpenedApkg(current.file.id)

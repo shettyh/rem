@@ -32,10 +32,10 @@ export function ConfirmDialog({
     const dialog = dialogRef.current
     if (!dialog) return
     unmountingRef.current = false
-    dialog.showModal()
+    if (!dialog.open) dialog.showModal()
     return () => {
       unmountingRef.current = true
-      dialog.close()
+      if (dialog.open) dialog.close()
     }
   }, [])
 
@@ -50,7 +50,7 @@ export function ConfirmDialog({
         if (!cancelDisabled) onCancel()
       }}
       onClose={() => {
-        if (unmountingRef.current) return
+        if (unmountingRef.current || dialogRef.current?.open) return
         if (cancelDisabled) {
           dialogRef.current?.showModal()
         } else {

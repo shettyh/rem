@@ -178,3 +178,54 @@ test('shows a single-button error dialog when an OS-opened .apkg fails preview',
     .element(page.getByRole('heading', { name: 'Could not import Anki package' }))
     .not.toBeInTheDocument()
 })
+
+test('preview dialog stays open under React.StrictMode despite async dialog close event', async () => {
+  const storage = freshStorage()
+  const fileOpenClient = makeBrowserFileOpenClient({
+    coldStartFiles: [{ id: 'open-apkg-strict', fileName: 'strict-deck.apkg' }],
+    preview: async () => ({
+      added: ['Strict::Deck'],
+      replaced: [],
+      totalCards: 1,
+      mediaCount: 0,
+      reviewLogs: 1,
+      warnings: [],
+    }),
+    importFile: async () => {
+      await storage.createDeck('Strict::Deck')
+      return {
+        added: ['Strict::Deck'],
+        replaced: [],
+        importedCards: 1,
+        importedReviews: 1,
+        importedMedia: 0,
+        warnings: [],
+      }
+    },
+  })
+
+  await renderRoute({
+    storage,
+    fileOpenClient,
+    strictMode: true,
+    entry: '/',
+    path: '/',
+    element: <DeckListPage />,
+  })
+
+  await expect.element(page.getByRole('heading', { name: 'Import Anki deck?' })).toBeVisible()
+  // Allow any asynchronous <dialog> `close` event queued by StrictMode's dev cleanup to fire.
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  await expect.element(page.getByRole('heading', { name: 'Import Anki deck?' })).toBeVisible()
+  await expect
+    .element(page.getByText('Import strict-deck.apkg (1 card, 1 review log) into deck: Strict::Deck.'))
+    .toBeVisible()
+  expect(fileOpenClient.dismissOpenedApkg).not.toHaveBeenCalled()
+
+  await page.getByRole('button', { name: 'Import deck' }).click()
+  expect(fileOpenClient.importOpenedApkg).toHaveBeenCalledWith('open-apkg-strict')
+  await expect
+    .element(page.getByText('Imported Anki deck: 1 card, 1 deck, 1 review.'))
+    .toBeVisible()
+})
