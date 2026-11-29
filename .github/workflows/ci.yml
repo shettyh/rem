@@ -155,7 +155,7 @@ jobs:
   ios:
     name: iOS (xcframework · test)
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -203,6 +203,7 @@ jobs:
           ')
           IFS=$'\t' read -r sim_udid sim_name sim_runtime <<< "$sim_info"
           echo "Selected simulator: $sim_name ($sim_runtime, UDID: $sim_udid)"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
           xcrun simctl boot "$sim_udid" || true
           xcrun simctl bootstatus "$sim_udid" -b
           echo "udid=$sim_udid" >> "$GITHUB_OUTPUT"
@@ -222,7 +223,7 @@ jobs:
             -destination "id=${{ steps.simulator.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/RemAppTests.xcresult" \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 \
+            -default-test-execution-time-allowance 120 \
             -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO

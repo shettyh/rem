@@ -1753,6 +1753,7 @@ final class RemAppTests: XCTestCase {
             }
         }
 
+        controller.view.endEditing(true)
         controller.view.removeFromSuperview()
         if let fallbackWindow {
             fallbackWindow.isHidden = true
