@@ -70,6 +70,8 @@ struct RemDueWidget: Widget {
         .supportedFamilies([
             .systemSmall,
             .systemMedium,
+            .systemLarge,
+            .systemExtraLarge,
             .accessoryCircular,
             .accessoryRectangular,
             .accessoryInline,
@@ -96,6 +98,14 @@ struct RemDueWidgetView: View {
                 .containerBackground(RemSharedColor.bg, for: .widget)
         case .systemMedium:
             mediumView
+                .widgetURL(RemDeepLink.todayURL)
+                .containerBackground(RemSharedColor.bg, for: .widget)
+        case .systemLarge:
+            largeView
+                .widgetURL(RemDeepLink.todayURL)
+                .containerBackground(RemSharedColor.bg, for: .widget)
+        case .systemExtraLarge:
+            extraLargeView
                 .widgetURL(RemDeepLink.todayURL)
                 .containerBackground(RemSharedColor.bg, for: .widget)
         case .accessoryCircular:
@@ -335,6 +345,379 @@ struct RemDueWidgetView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
+    }
+
+    // MARK: - Home Screen (.systemLarge)
+
+    private var largeView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                RemSharedLogoMark(size: 20)
+                Text("rem")
+                    .font(.system(size: 14.5, weight: .semibold, design: .serif))
+                    .foregroundStyle(RemSharedColor.text)
+                if streakDays > 0 {
+                    streakPill(compact: false)
+                }
+                Spacer(minLength: 6)
+                widgetPrimaryActionLink(compact: true)
+            }
+
+            if snapshot.totalDue > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(snapshot.totalDue)")
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(RemSharedColor.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(snapshot.totalDue == 1 ? "card due" : "cards due")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(RemSharedColor.muted)
+                    }
+
+                    Text(largeSummarySubtitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(RemSharedColor.faint)
+                        .lineLimit(1)
+                }
+            } else if snapshot.isCaughtUp {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(RemSharedColor.goodBg)
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(RemSharedColor.good)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("All caught up")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(RemSharedColor.text)
+                        Text(caughtUpSubtitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(RemSharedColor.muted)
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Quiet study")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(RemSharedColor.text)
+                    Text("Open rem to add or import your first deck.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(2)
+                }
+            }
+
+            Rectangle()
+                .fill(RemSharedColor.border)
+                .frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("DECKS")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(RemSharedColor.faint)
+                    Spacer()
+                    if snapshot.totalDecks > 0 {
+                        Text("\(snapshot.totalDecks) \(snapshot.totalDecks == 1 ? "deck" : "decks")")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(RemSharedColor.faint)
+                    }
+                }
+
+                if snapshot.topDecks.isEmpty {
+                    Spacer(minLength: 4)
+                    Text(snapshot.totalDecks == 0 ? "Your decks will appear here with direct review links." : "No cards due across \(snapshot.totalDecks) decks.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(snapshot.topDecks.prefix(5)) { deck in
+                            largeDeckRow(deck, showDetailMetadata: false)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - iPad Home Screen (.systemExtraLarge)
+
+    private var extraLargeView: some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    RemSharedLogoMark(size: 22)
+                    Text("rem")
+                        .font(.system(size: 15.5, weight: .semibold, design: .serif))
+                        .foregroundStyle(RemSharedColor.text)
+                    Spacer(minLength: 6)
+                    if streakDays > 0 {
+                        streakPill(compact: false)
+                    }
+                }
+
+                Spacer(minLength: 10)
+
+                if snapshot.totalDue > 0 {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text("\(snapshot.totalDue)")
+                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(RemSharedColor.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(snapshot.totalDue == 1 ? "card due" : "cards due")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(RemSharedColor.muted)
+                    }
+
+                    Text("~\(max(1, snapshot.estimatedMinutes)) min estimated")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(RemSharedColor.faint)
+                        .padding(.top, 2)
+
+                    HStack(spacing: 8) {
+                        widgetStatTile(value: "\(snapshot.newDue)", label: "New")
+                        widgetStatTile(value: "\(snapshot.reviewDue)", label: "Review")
+                        if let recall = snapshot.recallTodayPercent, reviewedToday > 0 {
+                            widgetStatTile(value: "\(recall)%", label: "Recall")
+                        } else {
+                            widgetStatTile(value: "\(reviewedToday)", label: "Done")
+                        }
+                    }
+                    .padding(.top, 14)
+                } else if snapshot.isCaughtUp {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(RemSharedColor.goodBg)
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(RemSharedColor.good)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("All caught up")
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(RemSharedColor.text)
+                            Text(caughtUpSubtitle)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(RemSharedColor.muted)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        widgetStatTile(value: "\(reviewedToday)", label: "Reviewed")
+                        if let recall = snapshot.recallTodayPercent, reviewedToday > 0 {
+                            widgetStatTile(value: "\(recall)%", label: "Recall")
+                        }
+                        widgetStatTile(value: "\(snapshot.totalDecks)", label: "Decks")
+                    }
+                    .padding(.top, 14)
+                } else {
+                    Text("Quiet study")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(RemSharedColor.text)
+                    Text("Open rem to create or import a deck.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(2)
+                        .padding(.top, 4)
+                }
+
+                Spacer(minLength: 12)
+
+                widgetPrimaryActionLink(compact: false)
+            }
+            .frame(maxWidth: 256, maxHeight: .infinity, alignment: .leading)
+
+            Rectangle()
+                .fill(RemSharedColor.border)
+                .frame(width: 1)
+                .padding(.vertical, 4)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("DECKS")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(RemSharedColor.faint)
+                    Spacer()
+                    if snapshot.totalDecks > 0 {
+                        Text("\(snapshot.totalDecks) \(snapshot.totalDecks == 1 ? "deck" : "decks")")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(RemSharedColor.faint)
+                    }
+                }
+
+                if snapshot.topDecks.isEmpty {
+                    Spacer(minLength: 0)
+                    Text(snapshot.totalDecks == 0 ? "Your decks will appear here with direct review links." : "No cards due across \(snapshot.totalDecks) decks.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(3)
+                    Spacer(minLength: 0)
+                } else {
+                    VStack(spacing: 7) {
+                        ForEach(snapshot.topDecks.prefix(6)) { deck in
+                            largeDeckRow(deck, showDetailMetadata: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var largeSummarySubtitle: String {
+        var parts = ["~\(max(1, snapshot.estimatedMinutes)) min"]
+        if snapshot.newDue > 0 {
+            parts.append("\(snapshot.newDue) new")
+        }
+        if snapshot.reviewDue > 0 {
+            parts.append("\(snapshot.reviewDue) review")
+        }
+        if reviewedToday > 0 {
+            parts.append("\(reviewedToday) done")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var caughtUpSubtitle: String {
+        if reviewedToday > 0 {
+            if let recall = snapshot.recallTodayPercent {
+                return "\(reviewedToday) reviewed today · \(recall)% recall"
+            }
+            return "\(reviewedToday) reviewed today"
+        }
+        return "Nothing due today"
+    }
+
+    @ViewBuilder
+    private func widgetPrimaryActionLink(compact: Bool) -> some View {
+        if snapshot.totalDue > 0 {
+            Link(destination: RemDeepLink.reviewURL) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: compact ? 9.5 : 10.5, weight: .bold))
+                    Text(compact ? "Review" : "Start review")
+                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: compact ? nil : .infinity)
+                .padding(.horizontal, compact ? 12 : 16)
+                .padding(.vertical, compact ? 6 : 9)
+                .background(RemSharedColor.accent)
+                .clipShape(Capsule())
+            }
+        } else {
+            Link(destination: RemDeepLink.todayURL) {
+                Text(snapshot.totalDecks == 0 ? "Open rem" : "Open Today")
+                    .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                    .foregroundStyle(RemSharedColor.accent)
+                    .frame(maxWidth: compact ? nil : .infinity)
+                    .padding(.horizontal, compact ? 11 : 16)
+                    .padding(.vertical, compact ? 5.5 : 9)
+                    .background(RemSharedColor.accentTint)
+                    .clipShape(Capsule())
+            }
+        }
+    }
+
+    private func widgetStatTile(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(RemSharedColor.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(RemSharedColor.muted)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RemSharedColor.bgInset)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func largeDeckRow(_ deck: WidgetDeckSummary, showDetailMetadata: Bool) -> some View {
+        let destination = deck.dueCount > 0
+            ? RemDeepLink.reviewURL(deckId: deck.id)
+            : RemDeepLink.todayURL
+
+        return Link(destination: destination) {
+            HStack(spacing: 9) {
+                Circle()
+                    .fill(RemSharedColor.fromHex(deck.color))
+                    .frame(width: 8, height: 8)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(deck.name)
+                        .font(.system(size: showDetailMetadata ? 13 : 12.5, weight: .semibold))
+                        .foregroundStyle(RemSharedColor.text)
+                        .lineLimit(1)
+
+                    if showDetailMetadata {
+                        Text(deckDetailCaption(deck))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(RemSharedColor.faint)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if deck.dueCount > 0 {
+                    Text("\(deck.dueCount) due")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(RemSharedColor.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RemSharedColor.accentTint)
+                        .clipShape(Capsule())
+                } else {
+                    Text("Done")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(RemSharedColor.faint)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(RemSharedColor.faint)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, showDetailMetadata ? 7 : 6)
+            .background(RemSharedColor.bgInset)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private func deckDetailCaption(_ deck: WidgetDeckSummary) -> String {
+        if deck.newDueCount > 0 {
+            return "\(deck.newDueCount) new · \(deck.totalCards) cards"
+        }
+        return "\(deck.totalCards) \(deck.totalCards == 1 ? "card" : "cards")"
     }
 
     // MARK: - Lock Screen (.accessoryCircular)

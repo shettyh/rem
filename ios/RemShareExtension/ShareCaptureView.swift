@@ -81,6 +81,7 @@ struct ShareCaptureView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: onCancel)
                         .foregroundStyle(RemSharedColor.muted)
+                        .keyboardShortcut(.escape, modifiers: [])
                 }
                 ToolbarItem(placement: .principal) {
                     deckPickerPill
@@ -96,6 +97,7 @@ struct ShareCaptureView: View {
                         }
                     }
                     .disabled(!model.canSave)
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
@@ -159,18 +161,29 @@ struct ShareCaptureView: View {
                     .tracking(0.8)
                     .foregroundStyle(RemSharedColor.faint)
 
-                TextEditor(text: $model.front)
-                    .font(.system(size: 16))
-                    .foregroundStyle(RemSharedColor.text)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 84)
-                    .padding(10)
-                    .background(RemSharedColor.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(RemSharedColor.border, lineWidth: 1)
-                    )
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.front)
+                        .font(.system(size: 16))
+                        .foregroundStyle(RemSharedColor.text)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 84)
+                        .padding(10)
+
+                    if model.front.isEmpty {
+                        Text("What do you want to remember?")
+                            .font(.system(size: 16))
+                            .foregroundStyle(RemSharedColor.faint)
+                            .padding(.top, 18)
+                            .padding(.leading, 15)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background(RemSharedColor.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(RemSharedColor.border, lineWidth: 1)
+                )
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -179,18 +192,29 @@ struct ShareCaptureView: View {
                     .tracking(0.8)
                     .foregroundStyle(RemSharedColor.faint)
 
-                TextEditor(text: $model.back)
-                    .font(.system(size: 15))
-                    .foregroundStyle(RemSharedColor.text)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 74)
-                    .padding(10)
-                    .background(RemSharedColor.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(RemSharedColor.border, lineWidth: 1)
-                    )
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.back)
+                        .font(.system(size: 15))
+                        .foregroundStyle(RemSharedColor.text)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 74)
+                        .padding(10)
+
+                    if model.back.isEmpty {
+                        Text("Optional answer or notes…")
+                            .font(.system(size: 15))
+                            .foregroundStyle(RemSharedColor.faint)
+                            .padding(.top, 18)
+                            .padding(.leading, 15)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background(RemSharedColor.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(RemSharedColor.border, lineWidth: 1)
+                )
             }
 
             if !model.images.isEmpty {

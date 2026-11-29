@@ -447,6 +447,7 @@ struct CodeBlockView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(copied ? RemColor.good : Color.white.opacity(0.55))
                 }
+                .hoverEffect(.highlight)
             }
             .padding(.horizontal, 13)
             .padding(.top, 9)
@@ -470,14 +471,49 @@ struct CodeBlockView: View {
     }
 }
 
+private struct RemViewportHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    /// Available vertical canvas height propagated from `ReviewScreen` / sheets so embedded
+    /// media caps gracefully on both tall iPads (13") and short landscape foldables (669pt Duo).
+    var remViewportHeight: CGFloat? {
+        get { self[RemViewportHeightKey.self] }
+        set { self[RemViewportHeightKey.self] = newValue }
+    }
+}
+
 struct AssetImageView: View {
     let hash: String
     let alt: String
     let store: RemStore
     var onTap: ((CachedAssetImage) -> Void)?
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.remViewportHeight) private var viewportHeight
     @State private var loaded: CachedAssetImage?
     @State private var didAttemptLoad: Bool = false
+
+    private var adaptiveMaxHeight: CGFloat {
+        let baseMax: CGFloat = horizontalSizeClass == .regular ? 440 : 320
+        if let viewportHeight, viewportHeight > 0 {
+            return min(baseMax, max(220, floor(viewportHeight * 0.50)))
+        }
+        if let windowHeight = Self.currentWindowHeight(), windowHeight > 0 {
+            return min(baseMax, max(220, floor((windowHeight - 140) * 0.50)))
+        }
+        return baseMax
+    }
+
+    private static func currentWindowHeight() -> CGFloat? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first {
+            return window.bounds.height
+        }
+        return activeScene?.screen.bounds.height
+    }
 
     var body: some View {
         Group {
@@ -490,7 +526,7 @@ struct AssetImageView: View {
                             Image(uiImage: loaded.image)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(maxWidth: .infinity, maxHeight: 320)
+                                .frame(maxWidth: .infinity, maxHeight: adaptiveMaxHeight)
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -516,6 +552,8 @@ struct AssetImageView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .hoverEffect(.highlight)
                 .accessibilityLabel(alt.isEmpty ? "Image. Tap to zoom" : "\(alt). Tap to zoom")
             } else if didAttemptLoad {
                 HStack(spacing: 8) {

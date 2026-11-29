@@ -635,9 +635,31 @@ struct AssetOcclusionImageView: View {
     var onTapAssetImage: ((CachedAssetImage) -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.remViewportHeight) private var viewportHeight
     @State private var loaded: CachedAssetImage?
     @State private var didAttemptLoad: Bool = false
     @State private var peekAll: Bool = false
+
+    private var adaptiveMaxHeight: CGFloat {
+        let baseMax: CGFloat = horizontalSizeClass == .regular ? 460 : 340
+        if let viewportHeight, viewportHeight > 0 {
+            return min(baseMax, max(240, floor(viewportHeight * 0.50)))
+        }
+        if let windowHeight = Self.currentWindowHeight(), windowHeight > 0 {
+            let estimatedCanvas = max(240, windowHeight - 140)
+            return min(baseMax, max(240, floor(estimatedCanvas * 0.50)))
+        }
+        return baseMax
+    }
+
+    private static func currentWindowHeight() -> CGFloat? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first {
+            return window.bounds.height
+        }
+        return activeScene?.screen.bounds.height
+    }
 
     private var hasInactiveMasks: Bool {
         guard let activeIndex else { return false }
@@ -679,7 +701,7 @@ struct AssetOcclusionImageView: View {
                             .padding(8)
                     }
                 }
-                .frame(maxHeight: horizontalSizeClass == .regular ? 460 : 340)
+                .frame(maxHeight: adaptiveMaxHeight)
                 .frame(maxWidth: .infinity)
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -702,6 +724,8 @@ struct AssetOcclusionImageView: View {
                             diagramContent
                         }
                         .buttonStyle(.plain)
+                        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .hoverEffect(.highlight)
                         .accessibilityLabel(block.alt ?? "Image occlusion diagram. Tap to zoom")
                     } else {
                         diagramContent
@@ -726,6 +750,8 @@ struct AssetOcclusionImageView: View {
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .contentShape(Capsule())
+                        .hoverEffect(.highlight)
                     }
                 }
             } else if didAttemptLoad {
@@ -856,6 +882,8 @@ struct ImageOcclusionEditorSheet: View {
     let onCommit: (String, OcclusionBlock) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @FocusState private var isHeaderFocused: Bool
     @State private var header: String = ""
     @State private var block: OcclusionBlock
     @State private var tool: OcclusionShapeType = .rect
@@ -883,118 +911,171 @@ struct ImageOcclusionEditorSheet: View {
         Set(block.masks.map(\.id)).count
     }
 
+    private var statusSummaryText: String {
+        block.masks.isEmpty
+            ? "Drag on the image to draw masks. Tap a mask to select."
+            : "\(block.masks.count) masks · \(distinctCardCount) \(distinctCardCount == 1 ? "card" : "cards") · Tap masks to select or group"
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                TextField("Optional diagram title…", text: $header)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .remReadableMeasure(RemLayout.readingMeasure)
+            GeometryReader { viewport in
+                let isShortHeight = viewport.size.height < 670
+                let isWideShortBar = isShortHeight && horizontalSizeClass == .regular && viewport.size.width >= 720
+                let chromeMeasure: CGFloat = horizontalSizeClass == .regular ? 860 : RemLayout.readingMeasure
 
-                HStack(spacing: 8) {
-                    Picker("Shape", selection: $tool) {
-                        Text("Rect").tag(OcclusionShapeType.rect)
-                        Text("Ellipse").tag(OcclusionShapeType.ellipse)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 160)
+                VStack(spacing: isShortHeight ? 8 : 12) {
+                    if isWideShortBar {
+                        HStack(spacing: 10) {
+                            TextField("Optional diagram title…", text: $header)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($isHeaderFocused)
 
-                    Picker("Mode", selection: $block.mode) {
-                        Text("Hide all").tag(OcclusionMode.hideAll)
-                        Text("Hide one").tag(OcclusionMode.hideOne)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .padding(.horizontal, 16)
-                .remReadableMeasure(RemLayout.readingMeasure)
+                            Picker("Shape", selection: $tool) {
+                                Text("Rect").tag(OcclusionShapeType.rect)
+                                Text("Ellipse").tag(OcclusionShapeType.ellipse)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 150)
 
-                GeometryReader { container in
-                    Group {
-                        if let loaded {
-                            let fitted = Self.aspectFitSize(
-                                imageSize: loaded.image.size,
-                                containerSize: CGSize(
-                                    width: max(1, container.size.width - 32),
-                                    height: max(1, container.size.height)
-                                )
-                            )
-                            Image(uiImage: loaded.image)
-                                .resizable()
-                                .frame(width: fitted.width, height: fitted.height)
-                                .overlay {
-                                    GeometryReader { geo in
-                                        interactiveOverlay(in: geo.size)
-                                    }
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(RemColor.border, lineWidth: 1)
-                                )
-                        } else {
-                            ProgressView()
-                                .frame(maxWidth: .infinity, minHeight: 220)
+                            Picker("Mode", selection: $block.mode) {
+                                Text("Hide all").tag(OcclusionMode.hideAll)
+                                Text("Hide one").tag(OcclusionMode.hideOne)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 185)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .remReadableMeasure(chromeMeasure)
+                    } else {
+                        TextField("Optional diagram title…", text: $header)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($isHeaderFocused)
+                            .padding(.horizontal, 16)
+                            .padding(.top, isShortHeight ? 4 : 8)
+                            .remReadableMeasure(chromeMeasure)
+
+                        HStack(spacing: 8) {
+                            Picker("Shape", selection: $tool) {
+                                Text("Rect").tag(OcclusionShapeType.rect)
+                                Text("Ellipse").tag(OcclusionShapeType.ellipse)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 160)
+
+                            Picker("Mode", selection: $block.mode) {
+                                Text("Hide all").tag(OcclusionMode.hideAll)
+                                Text("Hide one").tag(OcclusionMode.hideOne)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .padding(.horizontal, 16)
+                        .remReadableMeasure(chromeMeasure)
                     }
-                    .frame(width: container.size.width, height: container.size.height, alignment: .center)
+
+                    GeometryReader { container in
+                        Group {
+                            if let loaded {
+                                let fitted = Self.aspectFitSize(
+                                    imageSize: loaded.image.size,
+                                    containerSize: CGSize(
+                                        width: max(1, container.size.width - 32),
+                                        height: max(1, container.size.height)
+                                    )
+                                )
+                                Image(uiImage: loaded.image)
+                                    .resizable()
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .overlay {
+                                        GeometryReader { geo in
+                                            interactiveOverlay(in: geo.size)
+                                        }
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .strokeBorder(RemColor.border, lineWidth: 1)
+                                    )
+                            } else {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity, minHeight: isShortHeight ? 160 : 220)
+                            }
+                        }
+                        .frame(width: container.size.width, height: container.size.height, alignment: .center)
+                    }
+                    .frame(maxHeight: .infinity)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            undoLast()
+                        } label: {
+                            Label("Undo", systemImage: "arrow.uturn.backward")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .hoverEffect(.highlight)
+                        .disabled(undoStack.isEmpty)
+
+                        Button {
+                            groupSelected()
+                        } label: {
+                            Label("Group", systemImage: "rectangle.on.rectangle")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .hoverEffect(.highlight)
+                        .disabled(selectedIndices.count < 2)
+
+                        Button(role: .destructive) {
+                            deleteSelected()
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .hoverEffect(.highlight)
+                        .disabled(selectedIndices.isEmpty)
+
+                        if isWideShortBar {
+                            Text(statusSummaryText)
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                                .lineLimit(1)
+                                .padding(.leading, 4)
+                        }
+
+                        Spacer()
+
+                        PhotosPicker(selection: $replacePhotoItem, matching: .images) {
+                            Image(systemName: "photo.badge.arrow.down")
+                                .font(.body)
+                        }
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("Replace diagram image")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, isWideShortBar ? 8 : 0)
+                    .remReadableMeasure(chromeMeasure)
+
+                    if !isWideShortBar {
+                        Text(statusSummaryText)
+                            .font(.caption)
+                            .foregroundStyle(RemColor.muted)
+                            .padding(.bottom, isShortHeight ? 6 : 12)
+                    }
                 }
-                .frame(maxHeight: .infinity)
-
-                HStack(spacing: 10) {
-                    Button {
-                        undoLast()
-                    } label: {
-                        Label("Undo", systemImage: "arrow.uturn.backward")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(undoStack.isEmpty)
-
-                    Button {
-                        groupSelected()
-                    } label: {
-                        Label("Group", systemImage: "rectangle.on.rectangle")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(selectedIndices.count < 2)
-
-                    Button(role: .destructive) {
-                        deleteSelected()
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(selectedIndices.isEmpty)
-
-                    Spacer()
-
-                    PhotosPicker(selection: $replacePhotoItem, matching: .images) {
-                        Image(systemName: "photo.badge.arrow.down")
-                            .font(.body)
-                    }
-                    .accessibilityLabel("Replace diagram image")
-                }
-                .padding(.horizontal, 16)
-                .remReadableMeasure(RemLayout.readingMeasure)
-
-                Text(
-                    block.masks.isEmpty
-                        ? "Drag on the image to draw masks. Tap a mask to select."
-                        : "\(block.masks.count) masks · \(distinctCardCount) \(distinctCardCount == 1 ? "card" : "cards") · Tap masks to select or group"
-                )
-                .font(.caption)
-                .foregroundStyle(RemColor.muted)
-                .padding(.bottom, 12)
             }
             .background(RemColor.bg)
+            .background {
+                occlusionKeyboardShortcuts
+            }
             .navigationTitle("Image Occlusion")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.escape, modifiers: [])
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
@@ -1003,10 +1084,12 @@ struct ImageOcclusionEditorSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(block.masks.isEmpty)
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
         .tint(RemColor.accent)
+        .modifier(OcclusionEditorPresentationSizingModifier())
         .task(id: block.image) {
             if let hash = block.assetHash {
                 self.loaded = await AssetImageCache.shared.load(hash: hash, store: store)
@@ -1016,6 +1099,25 @@ struct ImageOcclusionEditorSheet: View {
             guard let item else { return }
             Task { await replacePhoto(item) }
         }
+    }
+
+    @ViewBuilder
+    private var occlusionKeyboardShortcuts: some View {
+        Group {
+            if !isHeaderFocused {
+                if !undoStack.isEmpty {
+                    Button("Undo mask") { undoLast() }
+                        .keyboardShortcut("z", modifiers: .command)
+                }
+                if !selectedIndices.isEmpty {
+                    Button("Delete selected masks") { deleteSelected() }
+                        .keyboardShortcut(.delete, modifiers: [])
+                }
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -1188,5 +1290,15 @@ struct ImageOcclusionEditorSheet: View {
             width: max(1, floor(imageSize.width * scale)),
             height: max(1, floor(imageSize.height * scale))
         )
+    }
+}
+
+private struct OcclusionEditorPresentationSizingModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.presentationSizing(.page)
+        } else {
+            content
+        }
     }
 }
