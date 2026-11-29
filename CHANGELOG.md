@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0 (2026-11-29)
+
+## What's Changed
+* build(deps-dev): bump the vitest group with 2 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/305
+* build(deps): bump the tiptap group with 7 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/304
+* build(deps): bump tungstenite from 0.26.2 to 0.30.0 in /src-tauri by @dependabot[bot] in https://github.com/shettyh/rem/pull/303
+* build(deps): bump the rust-minor-and-patch group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/302
+* build(deps): bump the github-actions group with 2 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/301
+* build(deps-dev): bump @types/react from 19.3.0 to 19.3.3 in the react group across 1 directory by @dependabot[bot] in https://github.com/shettyh/rem/pull/300
+* fix(ios): vertically center folder and dot icons in deck rows by @shettyh in https://github.com/shettyh/rem/pull/308
+* build(deps): bump react-router-dom from 7.18.6 to 7.18.7 in the npm-minor-and-patch group by @dependabot[bot] in https://github.com/shettyh/rem/pull/306
+* feat(ios): add dedicated global Search tab with inline match highlighting by @shettyh in https://github.com/shettyh/rem/pull/309
+* docs: broaden site & skill beyond coding, add platform downloader and App Store links by @shettyh in https://github.com/shettyh/rem/pull/310
+* chore: prepare v1.0.0 release and clean up archived docs by @shettyh in https://github.com/shettyh/rem/pull/311
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v0.32.3...v1.0.0
+
 ## 0.32.3 (2026-11-28)
 
 ## What's Changed
