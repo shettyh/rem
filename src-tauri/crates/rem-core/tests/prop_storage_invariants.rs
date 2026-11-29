@@ -1,15 +1,59 @@
 use std::collections::HashSet;
 
+use chrono::{Local, TimeZone};
 use proptest::prelude::*;
 use rem_core::{
-    extract_asset_refs, CardBackup, CardPatch, CardProvenance, Collection, DeckBackup, DeckPatch,
-    DeckSettings, DraftDecision, DraftProposalOutcome, FsrsState, Grade, NewCardInput,
-    NewDraftInput, ProposalMetadata, ProposalMode, ReviewBackup, SchedulerKind,
+    extract_asset_refs, CardBackup, CardPatch, CardProvenance, Collection, DailyField,
+    DailyIncrement, DeckBackup, DeckPatch, DeckSettings, DraftDecision, DraftProposalOutcome,
+    FsrsState, Grade, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode, ReviewBackup,
+    ReviewCommit, SchedulerKind, StudyRequest, StudySession,
 };
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use tempfile::tempdir;
+use uuid::Uuid;
 
 const BASE_NOW: i64 = 1_760_000_000_000;
+
+fn local_day(ts_ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ts_ms)
+        .single()
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+fn grade_for(idx: u8) -> Grade {
+    match idx % 4 {
+        0 => Grade::Again,
+        1 => Grade::Hard,
+        2 => Grade::Good,
+        _ => Grade::Easy,
+    }
+}
+
+fn seed_uuid_daily_stat_if_absent(
+    db_path: &std::path::Path,
+    deck_id: &str,
+    day: &str,
+    new_introduced: u32,
+    reviews_done: u32,
+) {
+    let conn = Connection::open(db_path).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO daily_stats(id, deck_id, day, new_introduced, reviews_done)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            Uuid::new_v4().to_string(),
+            deck_id,
+            day,
+            new_introduced,
+            reviews_done
+        ],
+    );
+}
 
 #[derive(Debug, Clone)]
 enum StorageOp {
@@ -24,6 +68,13 @@ enum StorageOp {
     ResolveDraft(bool),
     ImportReplace(u8),
     SweepAssets,
+    CommitReview {
+        card_pick: u8,
+        grade_pick: u8,
+        use_session: bool,
+        seed_uuid_stat: bool,
+    },
+    UndoReview,
 }
 
 fn arb_op() -> impl Strategy<Value = StorageOp> {
@@ -39,6 +90,15 @@ fn arb_op() -> impl Strategy<Value = StorageOp> {
         2 => any::<bool>().prop_map(StorageOp::ResolveDraft),
         1 => (0_u8..4).prop_map(StorageOp::ImportReplace),
         2 => Just(StorageOp::SweepAssets),
+        5 => (0_u8..4, 0_u8..4, any::<bool>(), any::<bool>()).prop_map(
+            |(card_pick, grade_pick, use_session, seed_uuid_stat)| StorageOp::CommitReview {
+                card_pick,
+                grade_pick,
+                use_session,
+                seed_uuid_stat,
+            }
+        ),
+        3 => Just(StorageOp::UndoReview),
     ]
 }
 
@@ -130,19 +190,69 @@ fn assert_sqlite_invariants(db_path: &std::path::Path, col: &Collection) {
             "referenced asset {hash} was lost"
         );
     }
+
+    // 5. daily_stats counters stay non-negative and (deck_id, day) is strictly unique
+    let negative_daily_stats: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM daily_stats WHERE reviews_done < 0 OR new_introduced < 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        negative_daily_stats, 0,
+        "daily_stats counters must never be negative"
+    );
+
+    let duplicate_daily_stats: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT deck_id, day FROM daily_stats GROUP BY deck_id, day HAVING COUNT(*) > 1
+            )",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        duplicate_daily_stats, 0,
+        "daily_stats must never contain duplicate (deck_id, day) pairs"
+    );
+
+    let duplicate_outbox_ops: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT op_id FROM sync_outbox GROUP BY op_id HAVING COUNT(*) > 1
+            )",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        duplicate_outbox_ops, 0,
+        "sync_outbox must never contain duplicate op_id rows"
+    );
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
     fn storage_crud_fts_drafts_imports_and_asset_sweeps_preserve_db_invariants(
-        ops in prop::collection::vec(arb_op(), 6..=20),
+        seed_initial_uuid_stats in any::<bool>(),
+        ops in prop::collection::vec(arb_op(), 8..=24),
     ) {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("invariants.sqlite3");
         let col = Collection::open(&db_path).unwrap();
         let mut now = BASE_NOW;
+        let mut active_session: Option<StudySession> = None;
+
+        if seed_initial_uuid_stats {
+            let deck = col.create_deck(deck_name_for(0), now).unwrap();
+            let _ = col.create_card(&deck.id, "Seeded Q", "Seeded A", vec![], now);
+            let today = local_day(now);
+            seed_uuid_daily_stat_if_absent(&db_path, &deck.id, &today, 1, 2);
+        }
 
         for (step, op) in ops.into_iter().enumerate() {
             now += 10;
@@ -298,6 +408,80 @@ proptest! {
                 StorageOp::SweepAssets => {
                     let _ = col.put_asset(b"orphan-garbage", "application/octet-stream", now);
                     let _ = col.sweep_orphan_assets().unwrap();
+                }
+                StorageOp::CommitReview {
+                    card_pick,
+                    grade_pick,
+                    use_session,
+                    seed_uuid_stat,
+                } => {
+                    let decks = col.list_decks().unwrap();
+                    let all_cards: Vec<_> = decks
+                        .iter()
+                        .flat_map(|d| col.list_cards(&d.id).unwrap())
+                        .collect();
+                    if !all_cards.is_empty() {
+                        let c = &all_cards[usize::from(card_pick) % all_cards.len()];
+                        let today = local_day(now);
+                        if seed_uuid_stat {
+                            seed_uuid_daily_stat_if_absent(
+                                &db_path,
+                                &c.deck_id,
+                                &today,
+                                u32::from(grade_pick % 3),
+                                u32::from(card_pick % 3),
+                            );
+                        }
+                        let grade = grade_for(grade_pick);
+                        let mut graded_via_session = false;
+                        if use_session {
+                            if let Ok(mut session) = StudySession::start(
+                                &col,
+                                StudyRequest::deck(c.deck_id.clone()),
+                                now,
+                            ) {
+                                if session.view().current.is_some() {
+                                    session.reveal(now + 1).unwrap();
+                                    // Must NEVER fail with UNIQUE constraint failed on daily_stats.
+                                    session.grade(&col, grade, now + 2).unwrap();
+                                    active_session = Some(session);
+                                    graded_via_session = true;
+                                }
+                            }
+                        }
+                        if !graded_via_session {
+                            let field = if c.scheduling.reps == 0 {
+                                DailyField::NewIntroduced
+                            } else {
+                                DailyField::ReviewsDone
+                            };
+                            // Direct commit_review must also succeed cleanly against UUID-keyed daily_stats.
+                            col.commit_review(ReviewCommit {
+                                card_id: c.id.clone(),
+                                deck_id: c.deck_id.clone(),
+                                patch: CardPatch::default(),
+                                reviewed_at: now + 2,
+                                fsrs_grade: Some(grade),
+                                daily: Some(DailyIncrement { day: today, field }),
+                            })
+                            .unwrap();
+                        }
+                    }
+                }
+                StorageOp::UndoReview => {
+                    if let Some(session) = active_session.as_mut() {
+                        // May return Conflict/NotFound if intervening ops mutated/deleted the card,
+                        // or InvalidInput if already undone; must never produce SQLite/UNIQUE/CHECK errors.
+                        match session.undo_last_grade(&col, now) {
+                            Ok(_)
+                            | Err(
+                                rem_core::CollectionError::Conflict { .. }
+                                | rem_core::CollectionError::NotFound { .. }
+                                | rem_core::CollectionError::InvalidInput(_),
+                            ) => {}
+                            Err(other) => panic!("unexpected undo_last_grade error: {other}"),
+                        }
+                    }
                 }
             }
         }

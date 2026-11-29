@@ -234,7 +234,14 @@ fn schema_v5_migrates_cleanly_to_v6() {
             );
             CREATE TABLE assets (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);
             CREATE TABLE tombstones (id TEXT PRIMARY KEY, kind TEXT NOT NULL, deleted_at INTEGER NOT NULL, hlc TEXT NOT NULL DEFAULT '');
-            CREATE TABLE daily_stats (id TEXT PRIMARY KEY, deck_id TEXT NOT NULL, day TEXT NOT NULL, new_introduced INTEGER NOT NULL DEFAULT 0, reviews_done INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE daily_stats (
+                id TEXT PRIMARY KEY,
+                deck_id TEXT NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+                day TEXT NOT NULL,
+                new_introduced INTEGER NOT NULL DEFAULT 0 CHECK (new_introduced >= 0),
+                reviews_done INTEGER NOT NULL DEFAULT 0 CHECK (reviews_done >= 0),
+                UNIQUE (deck_id, day)
+            );
             CREATE TABLE card_drafts (id TEXT PRIMARY KEY, deck_id TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, tags_json TEXT NOT NULL, rationale TEXT, sources_json TEXT NOT NULL, proposed_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE sync_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT UNIQUE NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
