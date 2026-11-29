@@ -1,34 +1,32 @@
 # rem
 
-**Local-first spaced repetition across desktop, terminal, and iPhone — with an AI agent skill and CLI for source-grounded card capture, FSRS-7 scheduling, Markdown cards, and optional Cloud sync.**
+**Calm, local-first spaced repetition for Mac, Windows, Linux, and iPhone — compatible with Anki `.apkg` decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, optional AI agent capture, and real-time Cloud Sync.**
 
 [![CI](https://github.com/shettyh/rem/actions/workflows/ci.yml/badge.svg)](https://github.com/shettyh/rem/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/shettyh/rem)](https://github.com/shettyh/rem/releases/latest)
 [![License](https://img.shields.io/github/license/shettyh/rem?cacheSeconds=300)](LICENSE)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 
-[Website & interactive tour](https://shettyh.github.io/rem/) · [Download](https://github.com/shettyh/rem/releases/latest) · [Agent skill](skills/rem-card-capture/SKILL.md) · [CLI reference](docs/cli.md) · [iOS companion](ios/README.md) · [rem Premium](https://rem-sync.shettyh.fyi/premium)
+[Website & Download](https://shettyh.github.io/rem/) · [App Store (iPhone)](https://apps.apple.com/app/rem-spaced-repetition/id6837915213) · [GitHub Releases](https://github.com/shettyh/rem/releases/latest) · [Agent skill](skills/rem-card-capture/SKILL.md) · [CLI reference](docs/cli.md) · [rem Premium](https://rem-sync.shettyh.fyi/premium)
 
-Use **rem** to turn real engineering work, debugging sessions, specs, or any topic into durable understanding. Pair the bundled `rem` CLI with the installable [`rem-card-capture`](skills/rem-card-capture/SKILL.md) skill so any local coding or research agent can propose a few crisp, source-grounded drafts right from the context it already has — you try, edit, and approve what enters your study plan, and accepted cards use the same Rust FSRS-7 scheduler whether you review in the desktop app, terminal (`rem study`), or native iPhone companion.
+Use **rem** for anything worth remembering long-term — medicine, research papers, languages, exams, or software engineering. Bring your existing **Anki `.apkg` decks** with review history, images, audio, Cloze, and Image Occlusion intact, author rich cards on desktop or iPhone, and study 100% offline for free with adaptive **FSRS-7** scheduling.
 
-```text
-work in your agent → skill + CLI propose ≤3 grounded drafts → you try, edit & approve → FSRS-7 schedules → study on desktop, terminal, or iPhone
-```
+If you also use AI agents (Claude Code, Codex, Cursor, pi, and others), pair the bundled `rem` CLI with the installable [`rem-card-capture`](skills/rem-card-capture/SKILL.md) skill so your agent can propose a few crisp, source-cited drafts into your local **Drafts** inbox — nothing is scheduled or synced until you try, edit, and approve it.
 
-- **Agent Skill + CLI with zero plumbing** — works with Claude Code, Codex, pi, Cursor, or any CLI-capable agent over local SQLite. No MCP server, no API key lock-in, and works even while the desktop app is closed.
-- **Human-approved by default** — agent proposals land in a local-only **Drafts** inbox with rationale and source paths/URLs; nothing is scheduled, backed up, or synced until you accept it.
-- **One Rust FSRS-7 engine** — desktop, terminal (`rem study`), and iPhone all share the same Rust `StudySession`, Anki/FSRS-aligned steps, daily limits, optimistic concurrency, and history.
-- **Local by default, sync when you want** — SQLite on your device needs no account, stays exportable to JSON, and optionally syncs via hosted [rem Premium](https://rem-sync.shettyh.fyi/premium) or your own self-hosted Cloudflare Worker.
-- **See it in action** — explore the interactive Desktop, iPhone, Terminal, and Agent showcase at **[shettyh.github.io/rem](https://shettyh.github.io/rem/)**.
+- **Anki `.apkg` compatible** — import existing Anki decks directly on desktop, iPhone, or CLI with cards, review history, nested `::` subdecks, Cloze, Image Occlusion, images, and audio preserved.
+- **Built for any subject** — Cloze deletions with hints, interactive Image Occlusion (draw rectangle/ellipse masks on desktop or iPhone), LaTeX math, Japanese furigana, inline audio playback, and syntax-highlighted code.
+- **100% free offline, optional live sync** — all study features work locally without an account; optionally sync decks, progress, and media across devices via [rem Premium](https://rem-sync.shettyh.fyi/premium) or your own free self-hosted server.
+- **Optional AI Agent Skill + CLI** — turn papers, lecture notes, or coding sessions into ≤3 source-grounded drafts for human approval, or review plain-text cards from the terminal (`rem study`).
+- **See it in action** — explore the interactive tour and platform downloader at **[shettyh.github.io/rem](https://shettyh.github.io/rem/)**.
 
 > [!IMPORTANT]
-> rem ships as a native [Tauri](https://tauri.app) desktop app for macOS, Linux, and Windows, a bundled `rem` CLI, and a native SwiftUI iOS companion (`ios/`). The browser build is only the source for Tauri's webview and is not a supported version of the app.
+> rem ships as a native desktop app for macOS, Windows, and Linux (with a bundled `rem` CLI) and a native iPhone app on the [App Store](https://apps.apple.com/app/rem-spaced-repetition/id6837915213). The browser build is only the source for Tauri's webview and is not a supported version of the app.
 
-## Working with AI agents (Skill + CLI)
+## Working with AI agents (Optional Skill + CLI)
 
-Most spaced-repetition workflows break down at capture time: copying context into a separate flashcard app interrupts flow, while unguided LLMs generate bloated cards you dread reviewing.
+Most flashcard workflows break down at capture time: copying notes into another app interrupts flow, while unguided LLMs generate bloated cards you dread reviewing.
 
-Combining the **`rem` CLI** with the **`rem-card-capture` skill** turns any CLI-capable agent (Claude Code, Codex, pi, Cursor, Amp, or your own scripts) into a disciplined study partner using the codebase, diff, docs, or paper already in its context.
+Combining the **`rem` CLI** with the **`rem-card-capture` skill** turns any CLI-capable agent (Claude Code, Codex, pi, Cursor, Amp, or your own scripts) into a disciplined study partner using the papers, lecture notes, docs, or code already in its context.
 
 ### 1. Install the CLI and agent skill
 
@@ -42,13 +40,14 @@ npx skills add shettyh/rem --skill rem-card-capture --global
 
 *(On Linux or Windows, see [Installation](#installation) below. Omit `--global` to install the skill only in the current project.)*
 
-### 2. Capture naturally from real work
+### 2. Capture naturally from your reading or work
 
-Because the agent already sees your files, terminal output, and conversation, you can ask in plain language:
+Because the agent already sees your files, notes, and conversation, you can ask in plain language:
 
-- **After fixing a tricky bug:** *"Capture the locking invariant we just debugged into my `Rust internals` deck."*
-- **While reading a repo or RFC:** *"Distill the key design trade-offs from this spec into rem drafts, skipping anything already covered."*
-- **Opted-in ambient capture:** Tell your agent (or project instructions) to propose up to 3 rem drafts after substantial PRs or deep dives — the skill explicitly forbids unrequested ambient capture unless you opt in.
+- **From lecture notes or textbooks:** *"Distill the cardiac conduction concepts from these notes into my `Medicine::Cardiology` deck."*
+- **While reading a research paper:** *"Capture the key findings and statistical distinctions from this paper into rem drafts, skipping anything already covered."*
+- **After debugging or reading a spec:** *"Capture the concurrency invariant we just fixed into my `Systems::Rust` deck."*
+- **Opted-in ambient capture:** Tell your agent (or project instructions) to propose up to 3 rem drafts after substantial study or work sessions — the skill explicitly forbids unrequested ambient capture unless you opt in.
 
 ### 3. What the skill + CLI enforce behind the scenes
 
@@ -80,7 +79,7 @@ rem draft add --deck <deck-id> --producer claude-code \
   "back": "Drafts are unapproved local operational state without scheduling data; a card enters sync only after human acceptance.",
   "tags": ["rem", "sync"],
   "rationale": "Clarifies the trust boundary between agent proposals and synced study data.",
-  "sources": [{ "locator": "docs/cli.md#L77-L80", "label": "CLI reference" }]
+  "sources": [{ "locator": "docs/cli.md#L88-L92", "label": "CLI reference" }]
 }]
 JSON
 
@@ -104,54 +103,58 @@ See the full [`rem-card-capture` skill](skills/rem-card-capture/SKILL.md) and [C
 
 ## Features
 
-- **Local-first by default** — decks, cards, media assets, and review history live on your device in SQLite (WAL mode).
-- **FSRS-7 in Rust** — modern scheduling in `rem-core` with Anki/FSRS-aligned learning steps and Hard-step behavior, configurable retention, daily limits, sibling burying (`bury_related`), optional answer timer, leech handling, and per-deck parameter optimization across desktop and iOS.
-- **Anki `.apkg` import & migration** — pure-Rust importer (`anki2`, `anki21`, and zstd `anki21b`) on desktop, CLI (`rem import`), and iOS that converts HTML to clean Markdown while preserving nested `::` decks, cloze/reversed, built-in Image Occlusion, and Image Occlusion Enhanced siblings, LaTeX math, image & audio assets, and FSRS-7 review history.
-- **Fast FTS5 global search** — search cards across all decks by front, back, tags, or rationale via <kbd>Cmd+K</kbd> / <kbd>Ctrl+K</kbd> on desktop, in the iOS app, or from the CLI (`rem card search`), with automatic substring fallback for code punctuation (`::`, `->`, `Pin<P>`).
-- **Agent Skill + CLI capture** — installable [`rem-card-capture`](skills/rem-card-capture/SKILL.md) skill and versioned JSON CLI for atomic dry-run draft batches, retry-safe deduplication, and front-first approval in the desktop **Drafts** inbox or `rem draft review` TUI.
-- **Rich Markdown, Cloze, Image Occlusion, LaTeX & Audio** — WYSIWYG TipTap desktop editor, custom-SVG Image Occlusion canvas (rectangles, ellipses, grouping, Hide All / Hide One), and paper-canvas iOS editor supporting `{{c1::cloze::hint}}` deletions, LaTeX math (KaTeX on desktop, native SwiftUI math on iOS), syntax-highlighted code, offline images/GIFs, inline audio clips, nested `Parent::Child` decks, and tags.
-- **Shared study engine across every surface** — study with full rich-media fidelity on desktop and iPhone (keyboard shortcuts or haptic touch grading, live interval previews, optimistic concurrency via `local_revision`, mid-session editing, in-review suspend, and atomic grade undo), or do quick text/Markdown review in the lightweight, scope-frozen terminal companion (`rem study`).
-- **Native iOS companion** — SwiftUI iPhone app (`ios/`) backed by `rem-core` and `rem-sync` via UniFFI, featuring native `TabView`/`Form`/`List`, collapsible nested deck trees, top-right Quick Capture with Photos & cloze button, native math & audio playback, pinch-to-zoom image lightbox, full deck editing & per-deck FSRS-7 options, 7D/30D/90D Swift Charts stats, native Sign in with Apple, local daily reminders, and JSON / `.apkg` import.
-- **Actionable statistics** — review activity, recall rate, streaks, grade distribution, and per-deck breakdowns across desktop and iOS.
-- **Optional Cloud sync (v1.1)** — incremental HLC-based sync with real-time WebSocket pokes and fast gzipped snapshot bootstrap for decks, reviews, and media across desktop, CLI, and iPhone using hosted [rem Premium](https://rem-sync.shettyh.fyi/premium) (30-day no-card free trial, $5/year on desktop/web or $4.99/year on iOS) or your own free self-hosted Apache-2.0 [Cloudflare Worker](sync-server/README.md).
-- **Portable data** — import and export full-fidelity JSON backups preserving scheduling state and review history.
+- **Anki `.apkg` & `.colpkg` import** — import existing Anki decks directly on desktop, iPhone, or CLI (`rem import`), converting HTML to clean Markdown while preserving nested `::` decks, Cloze and reversed cards, built-in Image Occlusion and Image Occlusion Enhanced cards, LaTeX math, images, audio, and FSRS-7 review history.
+- **Image Occlusion** — draw rectangle and ellipse masks directly on diagrams on desktop or iPhone (*Hide All* / *Hide One* modes, interactive reveal, and zoomable lightbox), or import Anki Image Occlusion decks.
+- **Adaptive FSRS-7 & Custom Study** — modern spaced repetition scheduling with Anki-aligned learning steps, configurable retention targets, daily limits, sibling burying, leech handling, Custom Study modes for exams, and per-deck parameter optimization across desktop and iPhone.
+- **Rich cards for every subject** — WYSIWYG desktop editor and paper-canvas iPhone editor supporting Markdown, `{{c1::cloze::hint}}` deletions, LaTeX math, Japanese `{base|reading}` furigana, offline images/GIFs, inline audio clips, nested `Parent::Child` subdecks, tags, and highlighted code.
+- **Instant full-text search** — find any card across all decks by question, answer, tags, or rationale via <kbd>Cmd+K</kbd> / <kbd>Ctrl+K</kbd> on desktop, in the iPhone Decks tab, or from the CLI (`rem card search`).
+- **Native iPhone app** — available on the [App Store](https://apps.apple.com/app/rem-spaced-repetition/id6837915213) for iOS 17+, featuring 100% free offline study, direct `.apkg` import, Image Occlusion authoring, LaTeX math, audio playback, pinch-to-zoom lightbox, per-deck FSRS-7 options, 7D/30D/90D charts, native Sign in with Apple, and smart daily reminders.
+- **Optional AI Agent Skill + CLI** — installable [`rem-card-capture`](skills/rem-card-capture/SKILL.md) skill and JSON CLI for duplicate-safe draft batches, front-first approval in Desktop **Drafts** or `rem draft review`, and optional lightweight terminal study (`rem study`).
+- **Actionable statistics** — review activity, recall rate, streaks, grade distribution, and per-deck breakdowns across desktop and iPhone.
+- **Local-first by default, optional live Cloud Sync** — decks, media, and review history live locally on your device with full JSON backup export/import. Optionally enable live Cloud Sync (with 500 MB media storage) across desktop, CLI, and iPhone via hosted [rem Premium](https://rem-sync.shettyh.fyi/premium) (30-day no-card free trial, $5/year on desktop/web or $4.99/year on iOS) or your own free self-hosted Apache-2.0 [sync server](sync-server/README.md).
 - **Calm Quiet Paper design** — light and dark themes, collapsible icon-rail sidebar with deck progress rings on desktop, and distraction-free review.
 
 ## Installation
 
-### macOS (Homebrew — recommended)
+### Desktop installers (Mac, Windows, Linux) — recommended
+
+Pick your platform on the **[rem website](https://shettyh.github.io/rem/#install)** for a direct one-click download, or grab any package from [GitHub Releases](https://github.com/shettyh/rem/releases/latest):
+
+| Platform | Desktop packages (includes bundled `rem` CLI) | Standalone CLI archives |
+| --- | --- | --- |
+| macOS | Apple Silicon and Intel `.dmg` (signed & notarized) | Apple Silicon and Intel `.tar.gz` |
+| Windows | `.exe` installer and `.msi` | x86_64 `.zip` |
+| Linux | `.AppImage`, `.deb`, and `.rpm` | x86_64 `.tar.gz` |
+
+If you drag `rem.app` from the macOS `.dmg` manually, you can link the `rem` CLI onto your `PATH` in one click from **Settings → App & updates**.
+
+### iPhone (App Store)
+
+Download **rem** for iPhone (iOS 17+) directly from the **[App Store](https://apps.apple.com/app/rem-spaced-repetition/id6837915213)**. Every local study feature is 100% free offline.
+
+*(Developers who want to inspect or build the open-source SwiftUI app locally with Xcode can see [`ios/README.md`](ios/README.md).)*
+
+### Developer CLI installs (Homebrew & shell script)
+
+**macOS (Homebrew):**
 
 ```sh
 brew install --cask shettyh/tap/rem
 ```
 
-This single installation installs `/Applications/rem.app` (signed & notarized) and links the bundled `rem` CLI onto your `PATH`. In-app updates keep both the desktop app and the `rem` CLI in sync automatically.
+This installs `/Applications/rem.app` (signed & notarized) and links the bundled `rem` CLI onto your `PATH`. In-app updates keep both the desktop app and the `rem` CLI in sync automatically.
 
-### macOS and Linux installer
+**macOS and Linux (shell installer):**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shettyh/rem/main/install.sh | sh
 ```
 
-On macOS, this downloads a single `.dmg`, installs `/Applications/rem.app`, and symlinks the bundled `rem` CLI into `~/.local/bin/rem`. If you drag `rem.app` from a `.dmg` manually, you can link the CLI in one click from **Settings → App & updates**.
-
-On Linux, this installs the desktop AppImage as `rem-app` and the CLI as `rem`. The AppImage requires FUSE (`sudo apt install libfuse2` on Debian/Ubuntu).
-
-### Direct downloads
-
-Download installers for any platform from [GitHub Releases](https://github.com/shettyh/rem/releases/latest):
-
-| Platform | Desktop packages (includes bundled `rem` CLI) | Standalone CLI archives |
-| --- | --- | --- |
-| macOS | Apple Silicon and Intel DMG (signed & notarized) | Apple Silicon and Intel `.tar.gz` |
-| Linux | AppImage, `.deb`, and `.rpm` | x86_64 `.tar.gz` |
-| Windows | `.msi` and `.exe` | x86_64 `.zip` |
-
-Windows releases also include a standalone CLI zip if you want `rem.exe` directly on `PATH`.
+On macOS, this downloads the `.dmg`, installs `/Applications/rem.app`, and symlinks the bundled `rem` CLI into `~/.local/bin/rem`. On Linux, this installs the desktop AppImage as `rem-app` and the CLI as `rem` (AppImage requires FUSE: `sudo apt install libfuse2` on Debian/Ubuntu).
 
 ### Automatic updates
 
-Desktop builds automatically check GitHub Releases (`latest.json`) for signed updates, download them in the background, and prompt you in the sidebar and **Settings → App & updates** when ready to restart. You can toggle **Automatic updates** off in **Settings → App & updates** to check and install updates manually instead. Because the `rem` CLI is bundled inside the app package, updating `rem` updates both the desktop app and linked CLI together.
+macOS `.app`, Windows `.exe` (NSIS), and Linux `.AppImage` builds automatically check GitHub Releases (`latest.json`) for signed updates, download them in the background, and prompt you in the sidebar and **Settings → App & updates** when ready to restart (`.msi`, `.deb`, and `.rpm` packages update by installing the newer release). You can toggle **Automatic updates** off in **Settings → App & updates** to check and install updates manually instead. On macOS, when the `rem` CLI is linked to `/Applications/rem.app` (via Homebrew or **Settings → App & updates**), updating the desktop app keeps the CLI in sync automatically.
 
 ### Agent skill
 
@@ -161,11 +164,7 @@ After installing the `rem` CLI, install the `rem-card-capture` skill for your lo
 npx skills add shettyh/rem --skill rem-card-capture --global
 ```
 
-The [Skills CLI](https://github.com/vercel-labs/skills) detects supported agents such as Claude Code, Codex, and pi and installs the skill in their user-level directories. Omit `--global` to install it only in the current project.
-
-### iOS companion
-
-The native SwiftUI iPhone app lives in [`ios/`](ios/README.md) (local builds require Xcode 16+ with the iOS 17+ SDK; CI and TestFlight workflows run on `xcode-27` with the latest stable Xcode/iOS SDK). iOS builds and Simulator unit tests run in CI, and versioned releases automatically archive and upload to TestFlight via Xcode Cloud Signing (see [`ios/README.md`](ios/README.md) for local builds and manual TestFlight dispatch).
+The [Skills CLI](https://github.com/vercel-labs/skills) detects supported agents such as Claude Code, Codex, Cursor, and pi and installs the skill in their user-level directories. Omit `--global` to install it only in the current project.
 
 ### Code signing
 
@@ -174,7 +173,7 @@ macOS desktop releases (`.dmg`) and CLI archives are signed with an Apple Develo
 ## Getting started
 
 1. Create a deck from the **Today** screen.
-2. Add cards directly in the editor — or install the [`rem-card-capture` skill](#working-with-ai-agents-skill--cli) so your AI agents can propose source-grounded drafts into **Drafts**.
+2. Add cards directly in the editor — or install the [`rem-card-capture` skill](#working-with-ai-agents-optional-skill--cli) so your AI agents can propose source-grounded drafts into **Drafts**.
 3. Start a review (desktop, `rem study`, or iPhone) and reveal each answer with <kbd>Space</kbd> or a tap.
 4. Grade your recall with the on-screen controls or keyboard shortcuts (<kbd>1</kbd>–<kbd>4</kbd>).
 5. Optionally configure JSON backups or Cloud sync from **Settings**.
