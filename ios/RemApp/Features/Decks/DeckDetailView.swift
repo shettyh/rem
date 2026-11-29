@@ -140,7 +140,7 @@ struct DeckDetailView: View {
         }
         .navigationTitle(leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-        .searchable(text: $searchText, prompt: "Filter cards in deck")
+        .modifier(CompactDeckSearchableModifier(isEnabled: !isRegularWidth, searchText: $searchText))
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -555,15 +555,22 @@ struct DeckDetailView: View {
 
     private var regularStickyHeaderBar: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
-                deckIndicatorIcon
+            HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 8) {
+                    deckIndicatorIcon
 
-                Text(summaryMetadataText)
-                    .font(.subheadline)
-                    .foregroundStyle(RemColor.muted)
-                    .lineLimit(1)
+                    Text(summaryMetadataText)
+                        .font(.subheadline)
+                        .foregroundStyle(RemColor.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
 
                 Spacer(minLength: 12)
+
+                if !cards.isEmpty || !trimmedSearchText.isEmpty {
+                    regularInlineFilterField
+                }
 
                 if rolledUpDueCount > 0 {
                     Button {
@@ -582,11 +589,47 @@ struct DeckDetailView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
-            .remReadableMeasure(RemLayout.wideContentMeasure)
 
             Divider().overlay(RemColor.border)
         }
         .background(RemColor.chrome)
+    }
+
+    private var regularInlineFilterField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(RemColor.muted)
+                .accessibilityHidden(true)
+
+            TextField("Filter cards in deck", text: $searchText)
+                .font(.subheadline)
+                .foregroundStyle(RemColor.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(RemColor.faint)
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minWidth: 160, maxWidth: 230)
+        .background(RemColor.surface)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule().strokeBorder(RemColor.border, lineWidth: 1)
+        )
     }
 
     private func loadCards() async {
@@ -743,5 +786,18 @@ struct CardBrowserRow: View {
         }
         let days = max(1, Int(round(Double(card.due - nowMs) / 86_400_000.0)))
         return RemPillBadge(text: "\(days)d", tone: .neutral)
+    }
+}
+
+private struct CompactDeckSearchableModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var searchText: String
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.searchable(text: $searchText, prompt: "Filter cards in deck")
+        } else {
+            content
+        }
     }
 }
