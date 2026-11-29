@@ -4,8 +4,10 @@ import {
   extractOcclusionDocument,
   extractOcclusionIndices,
   extractSiblingCardIndices,
+  formatOcclusionLabel,
   hasImageOcclusion,
   nextOcclusionMaskId,
+  occlusionBadgeLabel,
   parseOcclusionBlocks,
   parseOcclusionJson,
   serializeOcclusionBlock,
@@ -95,8 +97,46 @@ describe('image occlusion markdown helpers', () => {
       ],
     }
     const withoutHeader = serializeOcclusionBlock(block)
-    expect(stripOcclusionMarkup(withoutHeader)).toBe('[Image occlusion · 2 masks]')
-    expect(cardSnippet(withoutHeader)).toEqual({ text: '[Image occlusion · 2 masks]', lang: null })
+    expect(stripOcclusionMarkup(withoutHeader)).toBe('Image occlusion · 2 masks')
+    expect(cardSnippet(withoutHeader)).toEqual({ text: 'Image occlusion · 2 masks', lang: null })
+
+    // Imported Anki IO Enhanced cards put id=1 on active and id=2 on all inactive masks;
+    // the preview should show actual total mask count rather than distinct ID count (2).
+    const ioEnhancedBlock: OcclusionBlock = {
+      v: 1,
+      image: `asset:${HASH}`,
+      mode: 'hide-all',
+      masks: [
+        { id: 1, type: 'rect', x: 0.1, y: 0.1, w: 0.15, h: 0.1 },
+        { id: 2, type: 'rect', x: 0.3, y: 0.1, w: 0.15, h: 0.1 },
+        { id: 2, type: 'rect', x: 0.5, y: 0.1, w: 0.15, h: 0.1 },
+        { id: 2, type: 'rect', x: 0.7, y: 0.1, w: 0.15, h: 0.1 },
+        { id: 2, type: 'rect', x: 0.1, y: 0.4, w: 0.15, h: 0.1 },
+      ],
+    }
+    const ioEnhancedMd = serializeOcclusionBlock(ioEnhancedBlock)
+    expect(stripOcclusionMarkup(ioEnhancedMd)).toBe('Image occlusion · 5 masks')
+    expect(formatOcclusionLabel({ alt: 'Brachial Plexus', masks: ioEnhancedBlock.masks })).toBe(
+      'Image occlusion: Brachial Plexus',
+    )
+    expect(formatOcclusionLabel({ masks: [ioEnhancedBlock.masks[0]] })).toBe(
+      'Image occlusion · 1 mask',
+    )
+
+    // Badge noise suppression: single-card IO Enhanced hides redundant "IO 1",
+    // while multi-card / multi-group native IO keeps "IO 1" / "IO 2".
+    expect(occlusionBadgeLabel(ioEnhancedMd, 1, 1)).toBeNull()
+    expect(occlusionBadgeLabel(withoutHeader, 1, 2)).toBe('IO 1')
+    expect(occlusionBadgeLabel(withoutHeader, 2, 2)).toBe('IO 2')
+    const threeGroupMd = serializeOcclusionBlock({
+      ...block,
+      masks: [
+        { id: 1, type: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.1 },
+        { id: 2, type: 'rect', x: 0.4, y: 0.1, w: 0.2, h: 0.1 },
+        { id: 3, type: 'rect', x: 0.7, y: 0.1, w: 0.2, h: 0.1 },
+      ],
+    })
+    expect(occlusionBadgeLabel(threeGroupMd, 1, 1)).toBe('IO 1')
 
     const withHeader = composeOcclusionDocument('## TCP State Machine', block)
     expect(cardSnippet(withHeader)).toEqual({ text: 'TCP State Machine', lang: null })

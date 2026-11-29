@@ -321,12 +321,86 @@ enum MarkdownBlockParser {
         }
     }
 
+    struct ClozePreviewResult: Equatable {
+        let text: String
+        let activeRanges: [Range<String.Index>]
+        let attributed: AttributedString
+    }
+
     /// Produces a clean single-paragraph plain-text snippet for compact list rows (stripping
     /// headings, bold/italic/code delimiters, image links, and code fence markers).
     static func plainTextPreview(_ markdown: String) -> String {
         let strippedOcclusion = ImageOcclusionParser.stripMarkup(markdown)
         let strippedClozeAndRuby = RubyFormatter.stripMarkup(ClozeRenderer.stripMarkup(strippedOcclusion))
-        let normalized = LatexMathFormatter.normalizeDelimiters(strippedClozeAndRuby)
+        return cleanLinesToPlainText(strippedClozeAndRuby)
+    }
+
+    /// Builds a cloze-aware preview for card list & search rows.
+    /// When `activeClozeIndex` matches one or more cloze spans in `markdown` (and the card is not
+    /// an image occlusion block), the preview windows around the first active span with clean
+    /// word-boundary ellipses when it falls past the opening prefix, and subtly highlights the
+    /// active cloze span(s) in the returned `AttributedString` alongside any `searchTerms`.
+    static func clozeAwarePreview(
+        _ markdown: String,
+        activeClozeIndex: UInt32?,
+        maxLength: Int = 110,
+        searchTerms: [String] = [],
+        clozeTextColor: Color = RemColor.searchHighlightText,
+        clozeBackground: Color = RemColor.accentTint,
+        clozeFont: Font = .subheadline.weight(.semibold)
+    ) -> ClozePreviewResult {
+        guard let activeIndex = activeClozeIndex,
+              activeIndex > 0,
+              !ImageOcclusionParser.hasOcclusion(markdown)
+        else {
+            let plain = plainTextPreview(markdown)
+            let attributed = searchTerms.isEmpty
+                ? AttributedString(plain)
+                : CardSearchResultMeta.highlighted(plain, terms: searchTerms)
+            return ClozePreviewResult(text: plain, activeRanges: [], attributed: attributed)
+        }
+
+        let markedCloze = ClozeRenderer.stripMarkupMarkingActive(markdown, activeIndex: activeIndex)
+        let cleanedMarked = cleanLinesToPlainText(RubyFormatter.stripMarkup(markedCloze))
+        let (fullPlain, fullActiveRanges) = extractActiveRanges(fromMarked: cleanedMarked)
+
+        guard let firstRange = fullActiveRanges.first else {
+            let attributed = searchTerms.isEmpty
+                ? AttributedString(fullPlain)
+                : CardSearchResultMeta.highlighted(fullPlain, terms: searchTerms)
+            return ClozePreviewResult(text: fullPlain, activeRanges: [], attributed: attributed)
+        }
+
+        let (windowText, windowActiveRanges) = windowAroundActiveCloze(
+            fullPlain,
+            activeRanges: fullActiveRanges,
+            primaryRange: firstRange,
+            maxLength: max(20, maxLength)
+        )
+
+        var attributed = AttributedString(windowText)
+        for range in windowActiveRanges {
+            guard let attrRange = Range(range, in: attributed) else { continue }
+            attributed[attrRange].foregroundColor = clozeTextColor
+            attributed[attrRange].backgroundColor = clozeBackground
+            attributed[attrRange].font = clozeFont
+        }
+        if !searchTerms.isEmpty {
+            for range in CardSearchResultMeta.highlightRanges(in: windowText, terms: searchTerms) {
+                guard let attrRange = Range(range, in: attributed) else { continue }
+                attributed[attrRange].foregroundColor = RemColor.searchHighlightText
+                attributed[attrRange].backgroundColor = RemColor.accentTint
+            }
+        }
+        return ClozePreviewResult(
+            text: windowText,
+            activeRanges: windowActiveRanges,
+            attributed: attributed
+        )
+    }
+
+    private static func cleanLinesToPlainText(_ text: String) -> String {
+        let normalized = LatexMathFormatter.normalizeDelimiters(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         var cleanedLines: [String] = []
@@ -381,6 +455,192 @@ enum MarkdownBlockParser {
             }
         }
         return cleanedLines.joined(separator: " ")
+    }
+
+    private static func extractActiveRanges(fromMarked marked: String) -> (String, [Range<String.Index>]) {
+        let startChar = ClozeRenderer.previewStartSentinel.first!
+        let endChar = ClozeRenderer.previewEndSentinel.first!
+        guard marked.contains(startChar) else {
+            return (marked.replacingOccurrences(of: ClozeRenderer.previewEndSentinel, with: ""), [])
+        }
+        var plain = ""
+        var rawOffsets: [(Int, Int)] = []
+        var openStart: Int? = nil
+        var count = 0
+
+        for ch in marked {
+            if ch == startChar {
+                if openStart == nil {
+                    openStart = count
+                }
+            } else if ch == endChar {
+                if let start = openStart {
+                    if count > start {
+                        rawOffsets.append((start, count))
+                    }
+                    openStart = nil
+                }
+            } else {
+                plain.append(ch)
+                count += 1
+            }
+        }
+        if let start = openStart, count > start {
+            rawOffsets.append((start, count))
+        }
+
+        var ranges: [Range<String.Index>] = []
+        for (startOff, endOff) in rawOffsets {
+            var lo = plain.index(plain.startIndex, offsetBy: startOff)
+            var hi = plain.index(plain.startIndex, offsetBy: endOff)
+            while lo < hi && plain[lo].isWhitespace {
+                lo = plain.index(after: lo)
+            }
+            while hi > lo && plain[plain.index(before: hi)].isWhitespace {
+                hi = plain.index(before: hi)
+            }
+            if lo < hi {
+                ranges.append(lo..<hi)
+            }
+        }
+        return (plain, ranges)
+    }
+
+    private static func windowAroundActiveCloze(
+        _ plain: String,
+        activeRanges: [Range<String.Index>],
+        primaryRange: Range<String.Index>,
+        maxLength: Int
+    ) -> (String, [Range<String.Index>]) {
+        let totalCount = plain.count
+        let spanStart = plain.distance(from: plain.startIndex, to: primaryRange.lowerBound)
+        let spanEnd = plain.distance(from: plain.startIndex, to: primaryRange.upperBound)
+
+        let earlyStartLimit = min(maxLength / 3, 36)
+        let earlyEndLimit = min(max(24, maxLength - 12), 72)
+
+        let startOffset: Int
+        let hasLeadingEllipsis: Bool
+        let endOffset: Int
+        let hasTrailingEllipsis: Bool
+
+        if spanStart <= earlyStartLimit || spanEnd <= earlyEndLimit {
+            startOffset = 0
+            hasLeadingEllipsis = false
+            if totalCount <= maxLength {
+                endOffset = totalCount
+                hasTrailingEllipsis = false
+            } else {
+                let rawEnd = max(1, maxLength - 1)
+                let minSnapEnd = min(rawEnd, spanEnd)
+                endOffset = snapBackwardToWordBoundary(in: plain, rawEnd: rawEnd, minOffset: minSnapEnd)
+                hasTrailingEllipsis = endOffset < totalCount
+            }
+        } else {
+            let spanLen = spanEnd - spanStart
+            let leadBudget = min(32, max(14, (maxLength - min(spanLen, maxLength / 2)) / 3))
+            let rawStart = max(0, spanStart - leadBudget)
+            startOffset = snapForwardToWordBoundary(in: plain, rawStart: rawStart, maxOffset: spanStart)
+            hasLeadingEllipsis = startOffset > 0
+
+            let bodyBudget = max(1, maxLength - (hasLeadingEllipsis ? 1 : 0))
+            if startOffset + bodyBudget >= totalCount {
+                endOffset = totalCount
+                hasTrailingEllipsis = false
+            } else {
+                let rawEnd = min(totalCount, startOffset + max(1, bodyBudget - 1))
+                let minSnapEnd = min(rawEnd, max(startOffset + 1, spanEnd))
+                endOffset = snapBackwardToWordBoundary(in: plain, rawEnd: rawEnd, minOffset: minSnapEnd)
+                hasTrailingEllipsis = endOffset < totalCount
+            }
+        }
+
+        let startIdx = plain.index(plain.startIndex, offsetBy: startOffset)
+        var effectiveEndOffset = endOffset
+        var endIdx = plain.index(plain.startIndex, offsetBy: effectiveEndOffset)
+        if hasTrailingEllipsis {
+            while endIdx > startIdx && plain[plain.index(before: endIdx)].isWhitespace {
+                endIdx = plain.index(before: endIdx)
+                effectiveEndOffset -= 1
+            }
+        }
+
+        let slice = String(plain[startIdx..<endIdx])
+        let leadingPrefix = hasLeadingEllipsis ? "…" : ""
+        let trailingSuffix = hasTrailingEllipsis ? "…" : ""
+        let windowText = "\(leadingPrefix)\(slice)\(trailingSuffix)"
+        let prefixShift = hasLeadingEllipsis ? 1 : 0
+
+        var mappedRanges: [Range<String.Index>] = []
+        for range in activeRanges {
+            let rStart = plain.distance(from: plain.startIndex, to: range.lowerBound)
+            let rEnd = plain.distance(from: plain.startIndex, to: range.upperBound)
+            let clampedStart = max(startOffset, rStart)
+            let clampedEnd = min(effectiveEndOffset, rEnd)
+            guard clampedStart < clampedEnd else { continue }
+            let newStart = windowText.index(windowText.startIndex, offsetBy: (clampedStart - startOffset) + prefixShift)
+            let newEnd = windowText.index(windowText.startIndex, offsetBy: (clampedEnd - startOffset) + prefixShift)
+            mappedRanges.append(newStart..<newEnd)
+        }
+
+        return (windowText, mappedRanges)
+    }
+
+    private static func snapForwardToWordBoundary(in text: String, rawStart: Int, maxOffset: Int) -> Int {
+        guard rawStart > 0 else { return 0 }
+        let total = text.count
+        var offset = min(rawStart, total)
+        var idx = text.index(text.startIndex, offsetBy: offset)
+
+        // If we are inside a word (character before rawStart is non-whitespace), advance to next word start
+        // as long as we keep enough leading context before `maxOffset`.
+        let prevChar = text[text.index(before: idx)]
+        if !prevChar.isWhitespace && !text[idx].isWhitespace {
+            let searchLimit = min(total, min(rawStart + 18, max(rawStart, maxOffset - 4)))
+            var scanOffset = offset
+            var scanIdx = idx
+            while scanOffset < searchLimit && !text[scanIdx].isWhitespace {
+                scanIdx = text.index(after: scanIdx)
+                scanOffset += 1
+            }
+            if scanOffset < searchLimit && text[scanIdx].isWhitespace {
+                offset = scanOffset
+                idx = scanIdx
+            }
+        }
+
+        // Skip leading whitespace and stray separator punctuation (e.g. "- ", ", ", ". ")
+        // right after a leading ellipsis so snippets start cleanly on a word.
+        while offset < maxOffset && offset < total {
+            let ch = text[idx]
+            if ch.isWhitespace || ch == "-" || ch == "–" || ch == "—" || ch == ":" || ch == ";" || ch == "," || ch == "." {
+                idx = text.index(after: idx)
+                offset += 1
+            } else {
+                break
+            }
+        }
+        return offset
+    }
+
+    private static func snapBackwardToWordBoundary(in text: String, rawEnd: Int, minOffset: Int) -> Int {
+        let total = text.count
+        guard rawEnd < total, rawEnd > minOffset else { return min(rawEnd, total) }
+        let endIdx = text.index(text.startIndex, offsetBy: rawEnd)
+        if text[endIdx].isWhitespace {
+            return rawEnd
+        }
+        let lowerLimit = max(minOffset, rawEnd - 14)
+        var scanOffset = rawEnd
+        var scanIdx = endIdx
+        while scanOffset > lowerLimit {
+            scanIdx = text.index(before: scanIdx)
+            scanOffset -= 1
+            if text[scanIdx].isWhitespace {
+                return scanOffset
+            }
+        }
+        return rawEnd
     }
 
     private static func parseStandaloneImage(_ line: String) -> MarkdownBlock? {

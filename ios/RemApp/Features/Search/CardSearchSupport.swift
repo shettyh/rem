@@ -11,6 +11,7 @@ struct CardSearchResultMeta: Equatable {
     let frontPreview: String
     let backPreview: String?
     let clozeBadge: String?
+    let clozeBadgeEmphasized: Bool
     let rationalePreview: String?
     let visibleTags: [String]
     let matchingTags: Set<String>
@@ -51,23 +52,58 @@ struct CardSearchResultMeta: Equatable {
     static func build(hit: CardSearchHitDto, query: String) -> CardSearchResultMeta {
         let card = hit.card
         let terms = searchTerms(from: query)
-
-        let frontPlain = MarkdownBlockParser.plainTextPreview(card.front)
-        let frontRaw = frontPlain.isEmpty ? card.front.trimmingCharacters(in: .whitespacesAndNewlines) : frontPlain
-        let frontPreview = frontRaw.isEmpty
-            ? "(empty front)"
-            : windowedSnippet(frontRaw, terms: terms, maxLength: defaultFrontSnippetLimit)
+        let isOcclusion = ImageOcclusionParser.hasOcclusion(card.front)
 
         let backPlain = MarkdownBlockParser.plainTextPreview(card.back)
         let backRaw = backPlain.isEmpty ? card.back.trimmingCharacters(in: .whitespacesAndNewlines) : backPlain
-        let backPreview: String? = backRaw.isEmpty
+
+        let frontRaw: String
+        let frontPreview: String
+        let highlightedFront: AttributedString
+        var usedBackAsFrontFallback = false
+
+        if isOcclusion {
+            let ioPreview = ImageOcclusionParser.cardPreviewText(front: card.front, back: card.back) ?? ""
+            frontRaw = ioPreview.isEmpty ? card.front.trimmingCharacters(in: .whitespacesAndNewlines) : ioPreview
+            usedBackAsFrontFallback = !backRaw.isEmpty && frontRaw == backRaw
+            frontPreview = frontRaw.isEmpty
+                ? "(empty front)"
+                : windowedSnippet(frontRaw, terms: terms, maxLength: defaultFrontSnippetLimit)
+            highlightedFront = highlighted(frontPreview, terms: terms)
+        } else if let clozeIdx = card.clozeIndex, clozeIdx > 0 {
+            let clozeResult = MarkdownBlockParser.clozeAwarePreview(
+                card.front,
+                activeClozeIndex: clozeIdx,
+                maxLength: defaultFrontSnippetLimit,
+                searchTerms: terms
+            )
+            let frontPlain = MarkdownBlockParser.plainTextPreview(card.front)
+            frontRaw = frontPlain.isEmpty ? card.front.trimmingCharacters(in: .whitespacesAndNewlines) : frontPlain
+            if !clozeResult.activeRanges.isEmpty {
+                frontPreview = clozeResult.text
+                highlightedFront = clozeResult.attributed
+            } else {
+                frontPreview = frontRaw.isEmpty
+                    ? "(empty front)"
+                    : windowedSnippet(frontRaw, terms: terms, maxLength: defaultFrontSnippetLimit)
+                highlightedFront = highlighted(frontPreview, terms: terms)
+            }
+        } else {
+            let frontPlain = MarkdownBlockParser.plainTextPreview(card.front)
+            frontRaw = frontPlain.isEmpty ? card.front.trimmingCharacters(in: .whitespacesAndNewlines) : frontPlain
+            frontPreview = frontRaw.isEmpty
+                ? "(empty front)"
+                : windowedSnippet(frontRaw, terms: terms, maxLength: defaultFrontSnippetLimit)
+            highlightedFront = highlighted(frontPreview, terms: terms)
+        }
+
+        let backPreview: String? = (backRaw.isEmpty || usedBackAsFrontFallback)
             ? nil
             : windowedSnippet(backRaw, terms: terms, maxLength: defaultBackSnippetLimit)
 
-        let clozeBadge: String? = card.clozeIndex.flatMap { idx in
-            guard idx > 0 else { return nil }
-            return ImageOcclusionParser.hasOcclusion(card.front) ? "IO \(idx)" : "c\(idx)"
-        }
+        let badge = ImageOcclusionParser.badgeDescriptor(for: card)
+        let clozeBadge = badge?.text
+        let clozeBadgeEmphasized = badge?.isEmphasized ?? false
 
         let matchingTagList = card.tags.filter { matchesAny($0, terms: terms) }
         let matchingTags = Set(matchingTagList)
@@ -93,11 +129,12 @@ struct CardSearchResultMeta: Equatable {
             frontPreview: frontPreview,
             backPreview: backPreview,
             clozeBadge: clozeBadge,
+            clozeBadgeEmphasized: clozeBadgeEmphasized,
             rationalePreview: rationalePreview,
             visibleTags: visibleTags,
             matchingTags: matchingTags,
             highlightTerms: terms,
-            highlightedFront: highlighted(frontPreview, terms: terms),
+            highlightedFront: highlightedFront,
             highlightedBack: backPreview.map { highlighted($0, terms: terms) },
             highlightedRationale: rationalePreview.map { highlighted($0, terms: terms) }
         )
@@ -377,10 +414,10 @@ struct CardSearchResultRow: View {
                     if let badge = meta.clozeBadge {
                         Text(badge)
                             .font(.caption2.weight(.bold).monospaced())
-                            .foregroundStyle(RemColor.accent)
+                            .foregroundStyle(meta.clozeBadgeEmphasized ? RemColor.accent : RemColor.muted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(RemColor.accentTint)
+                            .background(meta.clozeBadgeEmphasized ? RemColor.accentTint : RemColor.bgInset)
                             .clipShape(Capsule())
                     }
                     Text(meta.highlightedFront)

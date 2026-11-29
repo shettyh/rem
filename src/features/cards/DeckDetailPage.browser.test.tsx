@@ -2,8 +2,16 @@ import { afterEach, test, expect } from 'vitest'
 import { page } from 'vitest/browser'
 import { DeckDetailPage } from './DeckDetailPage'
 import { DeckSettingsPage } from '../decks/DeckSettingsPage'
+import { composeOcclusionDocument, serializeOcclusionBlock } from './occlusion'
 import { freshStorage } from '../../test/seed'
 import { renderRoute } from '../../test/renderRoute'
+
+const SAMPLE_DIAGRAM_SVG = new TextEncoder().encode(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120">
+    <rect width="160" height="120" fill="#eef2ff"/>
+    <circle cx="80" cy="60" r="34" fill="#c7d2fe" stroke="#4f46e5" stroke-width="4"/>
+  </svg>`,
+)
 
 afterEach(async () => {
   await page.viewport(1280, 800)
@@ -199,4 +207,92 @@ test('renders breadcrumb path and structured direct subdeck rows with Study acti
   await expect.element(page.getByText('2 subdecks')).toBeVisible()
   await expect.element(subdeckList.getByText('Unit 03')).toBeVisible()
   await expect.element(subdeckList.getByText('3.1 Intro')).not.toBeInTheDocument()
+})
+
+test('windows multi-cloze previews around each active span and renders clean image occlusion rows', async () => {
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Lower Limb Anatomy')
+  const asset = await storage.putAsset(SAMPLE_DIAGRAM_SVG, 'image/svg+xml')
+
+  await storage.createCardOrCloze(
+    deck.id,
+    'Name - Vastus Medialis. Origin - Intertrochanteric line, medial lip of linea aspera. Insertion - Quadriceps tendon to patella. Artery - {{c4::Femoral artery}}. Nerve - {{c5::Femoral nerve}}. Action - {{c7::Extends knee}}.',
+    'Anterior compartment of thigh',
+  )
+
+  // Single-card Anki IO Enhanced style note (1 active mask id=1, 4 inactive id=2, untitled front, back remarks)
+  const ioEnhancedFront = serializeOcclusionBlock({
+    v: 1,
+    image: `asset:${asset.hash}`,
+    mode: 'hide-all',
+    masks: [
+      { id: 1, type: 'rect', x: 0.1, y: 0.1, w: 0.15, h: 0.1 },
+      { id: 2, type: 'rect', x: 0.3, y: 0.1, w: 0.15, h: 0.1 },
+      { id: 2, type: 'rect', x: 0.5, y: 0.1, w: 0.15, h: 0.1 },
+      { id: 2, type: 'rect', x: 0.7, y: 0.1, w: 0.15, h: 0.1 },
+      { id: 2, type: 'rect', x: 0.1, y: 0.4, w: 0.15, h: 0.1 },
+    ],
+  })
+  const ioEnhancedCards = await storage.createCardOrCloze(
+    deck.id,
+    ioEnhancedFront,
+    'Femoral triangle boundaries',
+  )
+  // Keep only the c1 card to mirror single-card IO Enhanced notes
+  for (const extra of ioEnhancedCards.filter((c) => c.clozeIndex !== 1)) {
+    await storage.deleteCard(extra.id)
+  }
+
+  // Multi-card native IO note (2 sibling cards sharing one diagram)
+  const nativeIoFront = composeOcclusionDocument('Anterior Thigh Diagram', {
+    v: 1,
+    image: `asset:${asset.hash}`,
+    mode: 'hide-all',
+    masks: [
+      { id: 1, type: 'rect', x: 0.1, y: 0.2, w: 0.2, h: 0.15 },
+      { id: 2, type: 'ellipse', x: 0.5, y: 0.5, w: 0.25, h: 0.15 },
+    ],
+  })
+  await storage.createCardOrCloze(deck.id, nativeIoFront, 'Netter Plate 481')
+
+  await renderRoute({
+    storage,
+    path: '/decks/:deckId',
+    entry: `/decks/${deck.id}`,
+    element: <DeckDetailPage />,
+  })
+
+  // Cloze siblings each highlight their active answer instead of repeating "Name - Vastus Medialis..."
+  await expect.element(page.getByText('c4', { exact: true })).toBeVisible()
+  await expect.element(page.getByText('c5', { exact: true })).toBeVisible()
+  await expect.element(page.getByText('c7', { exact: true })).toBeVisible()
+  const highlights = [...document.querySelectorAll<HTMLElement>('.card-cloze-highlight')].map(
+    (el) => el.textContent,
+  )
+  expect(highlights).toEqual(['Femoral artery', 'Femoral nerve', 'Extends knee'])
+
+  // Single-card IO Enhanced promotes back text, shows actual 5-mask count without brackets, and hides noisy "IO 1"
+  await expect.element(page.getByText('Femoral triangle boundaries')).toBeVisible()
+  await expect.element(page.getByText('Image occlusion · 5 masks')).toBeVisible()
+  expect(document.body.textContent).not.toContain('[Image occlusion')
+
+  // Multi-card native IO keeps IO 1 and IO 2 badges
+  const badges = [...document.querySelectorAll<HTMLElement>('.card-cloze-badge')].map(
+    (el) => el.textContent,
+  )
+  expect(badges).toEqual(['c4', 'c5', 'c7', 'IO 1', 'IO 2'])
+
+  // Thumbnails load asynchronously as blob URLs
+  await expect
+    .poll(() =>
+      [...document.querySelectorAll<HTMLImageElement>('img.card-io-thumb-img')].filter((img) =>
+        img.src.startsWith('blob:'),
+      ).length,
+    )
+    .toBe(3)
+
+  // Stays overflow-free at minimum supported desktop width
+  await page.viewport(760, 720)
+  const content = document.querySelector<HTMLElement>('.content')!
+  expect(content.scrollWidth).toBe(content.clientWidth)
 })
