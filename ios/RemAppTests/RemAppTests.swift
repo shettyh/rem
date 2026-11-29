@@ -2372,6 +2372,17 @@ final class RemAppTests: XCTestCase {
         appState.triggerKeyboardSearch()
         XCTAssertEqual(appState.selectedTab, .search)
         XCTAssertEqual(appState.searchFocusRequestToken, prevToken + 1)
+        // Lazy-mounted SearchView consumes the pending focus token once on initial .onAppear.
+        XCTAssertTrue(SearchView.shouldConsumeSearchFocus(
+            selectedTab: appState.selectedTab,
+            pendingToken: appState.searchFocusRequestToken,
+            handledToken: prevToken
+        ))
+        XCTAssertFalse(SearchView.shouldConsumeSearchFocus(
+            selectedTab: appState.selectedTab,
+            pendingToken: appState.searchFocusRequestToken,
+            handledToken: appState.searchFocusRequestToken
+        ))
 
         appState.triggerKeyboardQuickCapture()
         XCTAssertNotNil(appState.captureRequest)

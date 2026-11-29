@@ -211,12 +211,8 @@ struct RemReadableListMarginsModifier: ViewModifier {
                 maxContentWidth: maxWidth,
                 minimumPadding: 0
             )
-            if extraMargin > 0 {
-                content
-                    .contentMargins(.horizontal, extraMargin, for: .scrollContent)
-            } else {
-                content
-            }
+            content
+                .contentMargins(.horizontal, extraMargin > 0 ? extraMargin : nil, for: .scrollContent)
         }
     }
 }

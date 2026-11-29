@@ -19,6 +19,7 @@ struct SearchView: View {
     @State private var navPath: [String] = []
     @State private var searchText: String = ""
     @State private var isSearchPresented: Bool = false
+    @State private var handledSearchFocusToken: Int = 0
     @State private var cardEntries: [CardSearchEntry] = []
     @State private var hasMoreCards: Bool = false
     @State private var settledSearchQuery: String = ""
@@ -220,9 +221,7 @@ struct SearchView: View {
                 }
             ))
             .onChange(of: appState.searchFocusRequestToken) { _, _ in
-                if appState.selectedTab == .search {
-                    isSearchPresented = true
-                }
+                consumePendingSearchFocusIfNeeded()
             }
             .onChange(of: trimmedSearch) { _, newValue in
                 if !navPath.isEmpty {
@@ -232,6 +231,7 @@ struct SearchView: View {
             }
             .onChange(of: appState.selectedTab) { _, tab in
                 if tab == .search {
+                    consumePendingSearchFocusIfNeeded()
                     refreshActiveSearchIfNeeded()
                 }
             }
@@ -243,6 +243,7 @@ struct SearchView: View {
             }
             .onAppear {
                 pruneStaleNavPath()
+                consumePendingSearchFocusIfNeeded()
                 refreshActiveSearchIfNeeded()
             }
             .onDisappear {
@@ -322,6 +323,26 @@ struct SearchView: View {
                 Label("Edit deck", systemImage: "slider.horizontal.3")
             }
         }
+    }
+
+    private func consumePendingSearchFocusIfNeeded() {
+        guard Self.shouldConsumeSearchFocus(
+            selectedTab: appState.selectedTab,
+            pendingToken: appState.searchFocusRequestToken,
+            handledToken: handledSearchFocusToken
+        ) else {
+            return
+        }
+        handledSearchFocusToken = appState.searchFocusRequestToken
+        isSearchPresented = true
+    }
+
+    static func shouldConsumeSearchFocus(
+        selectedTab: RemTab,
+        pendingToken: Int,
+        handledToken: Int
+    ) -> Bool {
+        selectedTab == .search && pendingToken != handledToken
     }
 
     private func pruneStaleNavPath() {
