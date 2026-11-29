@@ -89,12 +89,15 @@ private struct RegularSplitRootView: View {
                     Label("Today", systemImage: "calendar")
                         .badge(totalDueCount)
                         .tag(RemSidebarItem.today)
+                        .accessibilityIdentifier("sidebar.today")
 
                     Label("All Decks", systemImage: "rectangle.stack")
                         .tag(RemSidebarItem.allDecks)
+                        .accessibilityIdentifier("sidebar.allDecks")
 
                     Label("Stats", systemImage: "chart.bar")
                         .tag(RemSidebarItem.stats)
+                        .accessibilityIdentifier("sidebar.stats")
                 }
 
                 Section(isExpanded: $isDecksSectionExpanded) {
@@ -109,6 +112,7 @@ private struct RegularSplitRootView: View {
                             .foregroundStyle(RemColor.accent)
                     }
                     .hoverEffect(.highlight)
+                    .accessibilityIdentifier("sidebar.newDeckButton")
                 } header: {
                     Text("Decks")
                 }
@@ -116,9 +120,11 @@ private struct RegularSplitRootView: View {
                 Section {
                     Label("Settings", systemImage: "gearshape")
                         .tag(RemSidebarItem.settings)
+                        .accessibilityIdentifier("sidebar.settings")
                 }
             }
             .listStyle(.sidebar)
+            .accessibilityIdentifier("sidebar.list")
             .navigationTitle("rem")
             .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 290)
         } detail: {
@@ -255,6 +261,7 @@ private struct RegularSplitRootView: View {
             .padding(.leading, indent)
             .badge(Int(node.dueCount))
             .tag(RemSidebarItem.deck(deck.id))
+            .accessibilityIdentifier("sidebar.deck.\(node.label)")
             .contextMenu {
                 if node.dueCount > 0 {
                     Button {

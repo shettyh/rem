@@ -19,6 +19,7 @@ struct NewDeckSheet: View {
                     TextField("e.g. Spanish::Verbs, Rust…", text: $name)
                         .foregroundStyle(RemColor.text)
                         .submitLabel(.done)
+                        .accessibilityIdentifier("newDeck.nameField")
                         .onSubmit {
                             if canSave {
                                 createDeck()
@@ -98,6 +99,7 @@ struct NewDeckSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(RemColor.groupedBg)
+            .accessibilityIdentifier("newDeck.form")
             .navigationTitle("New deck")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -112,6 +114,7 @@ struct NewDeckSheet: View {
                     .fontWeight(.semibold)
                     .disabled(!canSave)
                     .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityIdentifier("newDeck.createButton")
                 }
             }
         }

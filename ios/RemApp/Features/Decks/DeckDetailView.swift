@@ -604,6 +604,7 @@ struct DeckDetailView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .accessibilityIdentifier("deckDetail.inlineFilterField")
 
             if !searchText.isEmpty {
                 Button {
@@ -767,6 +768,7 @@ struct CardBrowserRow: View {
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        .accessibilityIdentifier("deckDetail.cardRow")
     }
 
     private var statusPill: some View {

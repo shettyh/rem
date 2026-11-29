@@ -198,6 +198,21 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/rem.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/rem"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  RemAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: RemAppUITests
+    dependencies:
+      - target: RemApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shettyh.rem.uitests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RemApp
+
 schemes:
   RemApp:
     build:
@@ -206,6 +221,7 @@ schemes:
         RemWidgets: all
         RemShareExtension: all
         RemAppTests: [test]
+        RemAppUITests: [test]
     run:
       config: Debug
       storeKitConfiguration: RemAppTests/RemPremium.storekit
@@ -213,6 +229,7 @@ schemes:
       config: Debug
       targets:
         - RemAppTests
+        - RemAppUITests
     profile:
       config: Release
     analyze:

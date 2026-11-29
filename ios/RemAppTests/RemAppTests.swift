@@ -5,6 +5,7 @@ import StoreKit
 import StoreKitTest
 import SwiftUI
 import UIKit
+import Vision
 import XCTest
 @testable import rem
 
@@ -1683,29 +1684,391 @@ final class RemAppTests: XCTestCase {
         return renderer.uiImage
     }
 
+    private struct RenderViewport {
+        let name: String
+        let size: CGSize
+        let horizontalSizeClass: UIUserInterfaceSizeClass
+        let verticalSizeClass: UIUserInterfaceSizeClass
+
+        static let iphone = RenderViewport(
+            name: "iphone",
+            size: CGSize(width: 393, height: 852),
+            horizontalSizeClass: .compact,
+            verticalSizeClass: .regular
+        )
+        static let duoLandscape = RenderViewport(
+            name: "duo-landscape",
+            size: CGSize(width: 951, height: 669),
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .compact
+        )
+        static let duoPortrait = RenderViewport(
+            name: "duo-portrait",
+            size: CGSize(width: 669, height: 951),
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular
+        )
+        static let ipadLandscape = RenderViewport(
+            name: "ipad-landscape",
+            size: CGSize(width: 1194, height: 834),
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular
+        )
+        static let ipad13Landscape = RenderViewport(
+            name: "ipad-13-landscape",
+            size: CGSize(width: 1366, height: 1024),
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular
+        )
+
+        static let adaptiveMatrix: [RenderViewport] = [
+            .iphone,
+            .duoLandscape,
+            .duoPortrait,
+            .ipadLandscape,
+        ]
+    }
+
+    @MainActor
+    private struct RenderHostContext {
+        let controller: UIViewController
+        let rootView: UIView
+        let size: CGSize
+
+        var inspector: ViewTreeInspector {
+            ViewTreeInspector(root: rootView)
+        }
+
+        func settle(_ ms: UInt64 = 250) async {
+            rootView.setNeedsLayout()
+            rootView.layoutIfNeeded()
+            if ms > 0 {
+                try? await Task.sleep(for: .milliseconds(ms))
+                rootView.setNeedsLayout()
+                rootView.layoutIfNeeded()
+            }
+        }
+
+        func captureImage() -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2.0
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            return renderer.image { ctx in
+                let drew = rootView.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+                if !drew {
+                    rootView.layer.render(in: ctx.cgContext)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private struct ViewTreeInspector {
+        let root: UIView
+
+        struct AccessibilityNodeInfo {
+            let object: NSObject
+            let label: String
+            let value: String
+            let identifier: String
+            let traits: UIAccessibilityTraits
+            let frameInRoot: CGRect
+        }
+
+        func allSubviews(includeHidden: Bool = false) -> [UIView] {
+            var result: [UIView] = []
+            var queue: [UIView] = [root]
+            var index = 0
+            while index < queue.count {
+                let current = queue[index]
+                index += 1
+                if current !== root && !includeHidden && (current.isHidden || current.alpha < 0.01) {
+                    continue
+                }
+                result.append(current)
+                queue.append(contentsOf: current.subviews)
+            }
+            return result
+        }
+
+        func views<T: UIView>(ofType _: T.Type, includeHidden: Bool = false) -> [T] {
+            allSubviews(includeHidden: includeHidden).compactMap { $0 as? T }
+        }
+
+        func frameInRoot(of view: UIView) -> CGRect {
+            view.convert(view.bounds, to: root)
+        }
+
+        func convertScreenRectToRoot(_ screenRect: CGRect) -> CGRect {
+            guard !screenRect.isEmpty, !screenRect.isNull, !screenRect.isInfinite else {
+                return .zero
+            }
+            if let window = root.window {
+                return root.convert(screenRect, from: window.screen.coordinateSpace)
+            }
+            return screenRect
+        }
+
+        func accessibilityNodes() -> [AccessibilityNodeInfo] {
+            var nodes: [AccessibilityNodeInfo] = []
+            var visited = Set<ObjectIdentifier>()
+
+            func visit(_ object: NSObject) {
+                let id = ObjectIdentifier(object)
+                guard visited.insert(id).inserted else { return }
+
+                if let view = object as? UIView, view !== root {
+                    if view.isHidden || view.alpha < 0.01 {
+                        return
+                    }
+                }
+
+                let label = (object.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = (object.accessibilityValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let identifier = ((object as? UIAccessibilityIdentification)?.accessibilityIdentifier ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let frame: CGRect
+                if let view = object as? UIView {
+                    frame = frameInRoot(of: view)
+                } else {
+                    frame = convertScreenRectToRoot(object.accessibilityFrame)
+                }
+
+                if (!label.isEmpty || !identifier.isEmpty || !value.isEmpty) && frame.width > 0.5 && frame.height > 0.5 {
+                    nodes.append(AccessibilityNodeInfo(
+                        object: object,
+                        label: label,
+                        value: value,
+                        identifier: identifier,
+                        traits: object.accessibilityTraits,
+                        frameInRoot: frame
+                    ))
+                }
+
+                if let elements = object.accessibilityElements {
+                    for case let child as NSObject in elements {
+                        visit(child)
+                    }
+                }
+
+                let count = object.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for idx in 0..<count {
+                        if let child = object.accessibilityElement(at: idx) as? NSObject {
+                            visit(child)
+                        }
+                    }
+                }
+
+                if let view = object as? UIView {
+                    for subview in view.subviews {
+                        visit(subview)
+                    }
+                }
+            }
+
+            visit(root)
+            return nodes
+        }
+
+        func firstNode(matching predicate: (AccessibilityNodeInfo) -> Bool) -> AccessibilityNodeInfo? {
+            accessibilityNodes().first(where: predicate)
+        }
+
+        func nodes(labeledExact text: String) -> [AccessibilityNodeInfo] {
+            accessibilityNodes().filter { $0.label == text }
+        }
+
+        func nodes(labelContaining substring: String) -> [AccessibilityNodeInfo] {
+            accessibilityNodes().filter { $0.label.localizedCaseInsensitiveContains(substring) }
+        }
+
+        func recognizedTextBoxes(in image: UIImage) -> [(text: String, frame: CGRect)] {
+            guard let cgImage = image.cgImage else { return [] }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return []
+            }
+            let size = image.size
+            var results: [(String, CGRect)] = []
+            for obs in request.results ?? [] {
+                guard let candidate = obs.topCandidates(1).first else { continue }
+                let box = obs.boundingBox
+                // Vision boundingBox is normalized bottom-left origin; convert to UIKit top-left point coordinates.
+                let rect = CGRect(
+                    x: box.minX * size.width,
+                    y: (1.0 - box.maxY) * size.height,
+                    width: box.width * size.width,
+                    height: box.height * size.height
+                )
+                results.append((candidate.string, rect))
+            }
+            return results
+        }
+
+        func allLayers() -> [CALayer] {
+            var result: [CALayer] = []
+            var queue: [CALayer] = [root.layer]
+            var idx = 0
+            while idx < queue.count {
+                let current = queue[idx]
+                idx += 1
+                if current !== root.layer && (current.isHidden || current.opacity < 0.01) {
+                    continue
+                }
+                result.append(current)
+                if let sublayers = current.sublayers {
+                    queue.append(contentsOf: sublayers)
+                }
+            }
+            return result
+        }
+
+        func frameInRoot(of layer: CALayer) -> CGRect {
+            layer.convert(layer.bounds, to: root.layer)
+        }
+
+        /// Finds the tightest rounded/styled container CALayer enclosing `innerFrame` (e.g. a SwiftUI button or toast pill).
+        func enclosingStyledLayerFrame(
+            containing innerFrame: CGRect,
+            minHeight: CGFloat = 24,
+            maxHeight: CGFloat = 120,
+            maxWidth: CGFloat? = nil
+        ) -> CGRect? {
+            let maxW = maxWidth ?? (root.bounds.width - 1.0)
+            var best: CGRect?
+            var bestArea = CGFloat.greatestFiniteMagnitude
+            for layer in allLayers() {
+                guard layer !== root.layer else { continue }
+                let f = frameInRoot(of: layer)
+                guard f.height >= minHeight, f.height <= maxHeight, f.width > 10, f.width <= maxW else { continue }
+                guard layer.cornerRadius >= 4 || layer.borderWidth > 0 || layer.backgroundColor != nil else { continue }
+                if f.insetBy(dx: -4, dy: -4).contains(innerFrame) {
+                    let area = f.width * f.height
+                    if area < bestArea {
+                        bestArea = area
+                        best = f
+                    }
+                }
+            }
+            return best
+        }
+
+        func findKeyCommands(from controller: UIViewController) -> [(UIResponder, UIKeyCommand)] {
+            var found: [(UIResponder, UIKeyCommand)] = []
+            var visited = Set<ObjectIdentifier>()
+            func visitResponder(_ r: UIResponder) {
+                guard visited.insert(ObjectIdentifier(r)).inserted else { return }
+                for cmd in r.keyCommands ?? [] {
+                    found.append((r, cmd))
+                }
+                if let vc = r as? UIViewController {
+                    for child in vc.children { visitResponder(child) }
+                    if let v = vc.viewIfLoaded { visitResponder(v) }
+                } else if let v = r as? UIView {
+                    for sub in v.subviews { visitResponder(sub) }
+                }
+            }
+            visitResponder(controller)
+            return found
+        }
+
+        func firstTextBox(
+            in boxes: [(text: String, frame: CGRect)],
+            matching predicate: (String) -> Bool
+        ) -> (text: String, frame: CGRect)? {
+            boxes.first { predicate($0.text) }
+        }
+
+        func firstTextBox(
+            in boxes: [(text: String, frame: CGRect)],
+            containing substring: String
+        ) -> (text: String, frame: CGRect)? {
+            boxes.first { $0.text.localizedCaseInsensitiveContains(substring) }
+        }
+
+        func triggerKeyCommand(input: String, from controller: UIViewController) -> Bool {
+            _ = controller.becomeFirstResponder()
+            for (responder, cmd) in findKeyCommands(from: controller) {
+                if cmd.input == input, let action = cmd.action {
+                    if let target = responder.target(forAction: action, withSender: cmd) as? NSObject {
+                        _ = target.perform(action, with: cmd)
+                        return true
+                    }
+                    if responder.responds(to: action) {
+                        _ = responder.perform(action, with: cmd)
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    private static func defaultHorizontalSizeClass(for size: CGSize) -> UIUserInterfaceSizeClass {
+        size.width >= 660 ? .regular : .compact
+    }
+
+    private static func defaultVerticalSizeClass(for size: CGSize) -> UIUserInterfaceSizeClass {
+        size.height >= 700 ? .regular : .compact
+    }
+
+    private static func swiftUISizeClass(_ sizeClass: UIUserInterfaceSizeClass) -> UserInterfaceSizeClass {
+        sizeClass == .regular ? .regular : .compact
+    }
+
+    @MainActor
+    private func renderWithHostingController<V: View>(
+        _ view: V,
+        viewport: RenderViewport,
+        interfaceStyle: UIUserInterfaceStyle,
+        settleMs: UInt64 = 200
+    ) async -> UIImage {
+        await renderWithHostingController(
+            view,
+            size: viewport.size,
+            interfaceStyle: interfaceStyle,
+            horizontalSizeClass: viewport.horizontalSizeClass,
+            verticalSizeClass: viewport.verticalSizeClass,
+            settleMs: settleMs
+        )
+    }
+
     @MainActor
     private func renderWithHostingController<V: View>(
         _ view: V,
         size: CGSize,
         interfaceStyle: UIUserInterfaceStyle,
+        horizontalSizeClass: UIUserInterfaceSizeClass? = nil,
+        verticalSizeClass: UIUserInterfaceSizeClass? = nil,
         settleMs: UInt64 = 200
     ) async -> UIImage {
+        let resolvedHorizontal = horizontalSizeClass ?? Self.defaultHorizontalSizeClass(for: size)
+        let resolvedVertical = verticalSizeClass ?? Self.defaultVerticalSizeClass(for: size)
         let colorScheme: ColorScheme = interfaceStyle == .dark ? .dark : .light
-        let isRegularWidth = size.width >= 680
-        let horizontalClass: UserInterfaceSizeClass = isRegularWidth ? .regular : .compact
-        let uiHorizontalClass: UIUserInterfaceSizeClass = isRegularWidth ? .regular : .compact
-
         let styledView = view
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .environment(\.colorScheme, colorScheme)
-            .environment(\.horizontalSizeClass, horizontalClass)
+            .environment(\.horizontalSizeClass, Self.swiftUISizeClass(resolvedHorizontal))
+            .environment(\.verticalSizeClass, Self.swiftUISizeClass(resolvedVertical))
         let controller = UIHostingController(rootView: styledView)
         controller.safeAreaRegions = []
-        controller.traitOverrides.horizontalSizeClass = uiHorizontalClass
-        controller.traitOverrides.userInterfaceStyle = interfaceStyle
         controller.overrideUserInterfaceStyle = interfaceStyle
+        controller.traitOverrides.horizontalSizeClass = resolvedHorizontal
+        controller.traitOverrides.verticalSizeClass = resolvedVertical
+        controller.traitOverrides.userInterfaceStyle = interfaceStyle
         controller.view.overrideUserInterfaceStyle = interfaceStyle
         controller.view.insetsLayoutMarginsFromSafeArea = false
+        controller.view.traitOverrides.horizontalSizeClass = resolvedHorizontal
+        controller.view.traitOverrides.verticalSizeClass = resolvedVertical
+        controller.view.traitOverrides.userInterfaceStyle = interfaceStyle
         controller.view.frame = CGRect(origin: .zero, size: size)
         controller.view.backgroundColor = interfaceStyle == .dark ? .black : .white
 
@@ -1722,30 +2085,17 @@ final class RemAppTests: XCTestCase {
         } else {
             let w = UIWindow(frame: CGRect(origin: .zero, size: size))
             w.overrideUserInterfaceStyle = interfaceStyle
+            w.traitOverrides.horizontalSizeClass = resolvedHorizontal
+            w.traitOverrides.verticalSizeClass = resolvedVertical
+            w.traitOverrides.userInterfaceStyle = interfaceStyle
             w.rootViewController = controller
             w.isHidden = false
             fallbackWindow = w
         }
 
-        controller.view.setNeedsLayout()
-        controller.view.layoutIfNeeded()
-
-        if settleMs > 0 {
-            try? await Task.sleep(for: .milliseconds(settleMs))
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-        }
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2.0
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        let image = renderer.image { ctx in
-            let drew = controller.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
-            if !drew {
-                controller.view.layer.render(in: ctx.cgContext)
-            }
-        }
+        let context = RenderHostContext(controller: controller, rootView: controller.view, size: size)
+        await context.settle(settleMs)
+        let image = context.captureImage()
 
         controller.view.endEditing(true)
         controller.view.removeFromSuperview()
@@ -1754,6 +2104,93 @@ final class RemAppTests: XCTestCase {
             fallbackWindow.rootViewController = nil
         }
         await Task.yield()
+        return image
+    }
+
+    @MainActor
+    private func renderAndInspectWithHostingController<V: View>(
+        _ view: V,
+        viewport: RenderViewport,
+        interfaceStyle: UIUserInterfaceStyle,
+        settleMs: UInt64 = 250,
+        inspect: (RenderHostContext, UIImage) async throws -> Void
+    ) async throws -> UIImage {
+        try await renderAndInspectWithHostingController(
+            view,
+            size: viewport.size,
+            interfaceStyle: interfaceStyle,
+            horizontalSizeClass: viewport.horizontalSizeClass,
+            verticalSizeClass: viewport.verticalSizeClass,
+            settleMs: settleMs,
+            inspect: inspect
+        )
+    }
+
+    @MainActor
+    private func renderAndInspectWithHostingController<V: View>(
+        _ view: V,
+        size: CGSize,
+        interfaceStyle: UIUserInterfaceStyle,
+        horizontalSizeClass: UIUserInterfaceSizeClass? = nil,
+        verticalSizeClass: UIUserInterfaceSizeClass? = nil,
+        settleMs: UInt64 = 250,
+        inspect: (RenderHostContext, UIImage) async throws -> Void
+    ) async throws -> UIImage {
+        let resolvedHorizontal = horizontalSizeClass ?? Self.defaultHorizontalSizeClass(for: size)
+        let resolvedVertical = verticalSizeClass ?? Self.defaultVerticalSizeClass(for: size)
+        let colorScheme: ColorScheme = interfaceStyle == .dark ? .dark : .light
+        let styledView = view
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.horizontalSizeClass, Self.swiftUISizeClass(resolvedHorizontal))
+            .environment(\.verticalSizeClass, Self.swiftUISizeClass(resolvedVertical))
+        let controller = UIHostingController(rootView: styledView)
+        controller.safeAreaRegions = []
+        controller.overrideUserInterfaceStyle = interfaceStyle
+        controller.traitOverrides.horizontalSizeClass = resolvedHorizontal
+        controller.traitOverrides.verticalSizeClass = resolvedVertical
+        controller.traitOverrides.userInterfaceStyle = interfaceStyle
+        controller.view.overrideUserInterfaceStyle = interfaceStyle
+        controller.view.traitOverrides.horizontalSizeClass = resolvedHorizontal
+        controller.view.traitOverrides.verticalSizeClass = resolvedVertical
+        controller.view.traitOverrides.userInterfaceStyle = interfaceStyle
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        controller.view.backgroundColor = interfaceStyle == .dark ? .black : .white
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let hostWindow = windowScene?.windows.first(where: \.isKeyWindow)
+            ?? windowScene?.windows.first
+
+        let fallbackWindow: UIWindow?
+        if let hostWindow {
+            fallbackWindow = nil
+            hostWindow.addSubview(controller.view)
+        } else {
+            let w = UIWindow(frame: CGRect(origin: .zero, size: size))
+            w.overrideUserInterfaceStyle = interfaceStyle
+            w.traitOverrides.horizontalSizeClass = resolvedHorizontal
+            w.traitOverrides.verticalSizeClass = resolvedVertical
+            w.traitOverrides.userInterfaceStyle = interfaceStyle
+            w.rootViewController = controller
+            w.isHidden = false
+            fallbackWindow = w
+        }
+
+        defer {
+            controller.view.endEditing(true)
+            controller.view.removeFromSuperview()
+            if let fallbackWindow {
+                fallbackWindow.isHidden = true
+                fallbackWindow.rootViewController = nil
+            }
+        }
+
+        let context = RenderHostContext(controller: controller, rootView: controller.view, size: size)
+        await context.settle(settleMs)
+        let image = context.captureImage()
+        try await inspect(context, image)
         return image
     }
 
@@ -1814,7 +2251,9 @@ final class RemAppTests: XCTestCase {
               !dirPath.isEmpty,
               let png = image.pngData()
         else { return }
-        let url = URL(fileURLWithPath: dirPath, isDirectory: true).appendingPathComponent(filename)
+        let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let url = dirURL.appendingPathComponent(filename)
         try? png.write(to: url, options: .atomic)
     }
 
@@ -3724,6 +4163,1239 @@ final class RemAppTests: XCTestCase {
         // 3. SearchView guards tab-return autofocus when a deck detail is pushed on navPath.
         XCTAssertTrue(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: true))
         XCTAssertFalse(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: false))
+    }
+
+    // MARK: - Adaptive 3-Viewport Matrix & Layout-Invariant Guardrails
+
+    @MainActor
+    func testRenderWithHostingControllerAppliesExplicitAndInferredSizeClasses() async throws {
+        // Verify both UIKit traitOverrides and SwiftUI @Environment size classes honor explicit
+        // viewport traits regardless of whether tests execute on iPhone, iPhone Duo, or iPad.
+        for viewport in RenderViewport.adaptiveMatrix {
+            let probe = SizeClassProbeState()
+            _ = try await renderAndInspectWithHostingController(
+                SizeClassProbeView(state: probe),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 120
+            ) { context, image in
+                _ = try self.inspectRenderedImage(
+                    image,
+                    expectedSize: viewport.size,
+                    label: "SizeClassProbe(\(viewport.name))"
+                )
+                XCTAssertEqual(
+                    context.rootView.traitCollection.horizontalSizeClass,
+                    viewport.horizontalSizeClass,
+                    "\(viewport.name): UIKit horizontalSizeClass mismatch"
+                )
+                XCTAssertEqual(
+                    context.rootView.traitCollection.verticalSizeClass,
+                    viewport.verticalSizeClass,
+                    "\(viewport.name): UIKit verticalSizeClass mismatch"
+                )
+                XCTAssertEqual(
+                    probe.horizontal,
+                    Self.swiftUISizeClass(viewport.horizontalSizeClass),
+                    "\(viewport.name): SwiftUI horizontalSizeClass mismatch"
+                )
+                XCTAssertEqual(
+                    probe.vertical,
+                    Self.swiftUISizeClass(viewport.verticalSizeClass),
+                    "\(viewport.name): SwiftUI verticalSizeClass mismatch"
+                )
+            }
+        }
+
+        // Verify inferred defaults when callers omit explicit size classes.
+        let inferredRegularProbe = SizeClassProbeState()
+        _ = try await renderAndInspectWithHostingController(
+            SizeClassProbeView(state: inferredRegularProbe),
+            size: CGSize(width: 951, height: 669),
+            interfaceStyle: .light,
+            settleMs: 100
+        ) { context, _ in
+            XCTAssertEqual(context.rootView.traitCollection.horizontalSizeClass, .regular)
+            XCTAssertEqual(context.rootView.traitCollection.verticalSizeClass, .compact)
+            XCTAssertEqual(inferredRegularProbe.horizontal, .regular)
+            XCTAssertEqual(inferredRegularProbe.vertical, .compact)
+        }
+
+        let inferredCompactProbe = SizeClassProbeState()
+        _ = try await renderAndInspectWithHostingController(
+            SizeClassProbeView(state: inferredCompactProbe),
+            size: CGSize(width: 393, height: 852),
+            interfaceStyle: .light,
+            settleMs: 100
+        ) { context, _ in
+            XCTAssertEqual(context.rootView.traitCollection.horizontalSizeClass, .compact)
+            XCTAssertEqual(context.rootView.traitCollection.verticalSizeClass, .regular)
+            XCTAssertEqual(inferredCompactProbe.horizontal, .compact)
+            XCTAssertEqual(inferredCompactProbe.vertical, .regular)
+        }
+    }
+
+    @MainActor
+    func testAdaptiveThreeViewportMatrixInLightAndDarkModes() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Systems::Distributed", color: "#5a47e8", nowMs: now - 200)
+        let deckB = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 150)
+        _ = try await store.createCard(
+            deckId: deckA.id,
+            front: "What does Raft require for leader election safety?",
+            back: "A candidate's log must be at least as up-to-date as any majority quorum.",
+            tags: ["raft", "consensus"],
+            nowMs: now - 100
+        )
+        _ = try await store.createCard(
+            deckId: deckB.id,
+            front: "What drives the Frank–Starling mechanism?",
+            back: "Increased end-diastolic volume stretches sarcomeres toward optimal overlap.",
+            tags: ["cardiology"],
+            nowMs: now - 50
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.selectedTab = .today
+
+        for viewport in RenderViewport.adaptiveMatrix {
+            let lightImg = try await renderAndInspectWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 240
+            ) { context, _ in
+                let inspector = context.inspector
+                let tabBars = inspector.views(ofType: UITabBar.self)
+                if viewport.horizontalSizeClass == .compact {
+                    XCTAssertFalse(
+                        tabBars.isEmpty,
+                        "\(viewport.name): compact RootTabView should render bottom UITabBar"
+                    )
+                } else {
+                    XCTAssertTrue(
+                        tabBars.isEmpty,
+                        "\(viewport.name): regular RootTabView should render NavigationSplitView without compact UITabBar"
+                    )
+                }
+            }
+            let darkImg = await renderWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 240
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "RootTabView(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "RootTabView(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(
+                lightLum,
+                darkLum + 35,
+                "\(viewport.name): expected clear light/dark luminance separation"
+            )
+            exportScreenshotIfConfigured(lightImg, filename: "matrix-root-\(viewport.name)-light.png")
+            exportScreenshotIfConfigured(darkImg, filename: "matrix-root-\(viewport.name)-dark.png")
+        }
+    }
+
+    @MainActor
+    func testSettingsViewSignedOutAndSignedInLayoutInvariants() async throws {
+        let (dir, store) = try makeTempStore()
+        defer {
+            AppState.clearCachedEntitlement()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        // 1. Signed-out state across iPhone, Duo (landscape & portrait), and iPad landscape.
+        appState.syncStatus = SyncStatusDto(
+            mode: .local,
+            signedIn: false,
+            serverUrl: nil,
+            defaultServerUrl: "https://rem-sync.shettyh.fyi",
+            accountId: nil,
+            email: nil,
+            provider: nil,
+            pendingOutboxCount: 0,
+            lastSeq: 0
+        )
+        appState.entitlement = nil
+
+        for viewport in RenderViewport.adaptiveMatrix {
+            let lightImg = try await renderAndInspectWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 260
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+
+                let appleButtons = inspector.views(ofType: ASAuthorizationAppleIDButton.self)
+                let appleButton = try XCTUnwrap(
+                    appleButtons.first,
+                    "SettingsView(\(viewport.name)): expected Sign in with Apple button"
+                )
+                let appleFrame = inspector.frameInRoot(of: appleButton)
+
+                let googleText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Continue with Google"),
+                    "SettingsView(\(viewport.name)): expected Continue with Google button text"
+                )
+                let googleFrame = try XCTUnwrap(
+                    inspector.enclosingStyledLayerFrame(
+                        containing: googleText.frame,
+                        minHeight: 36,
+                        maxHeight: 68
+                    ),
+                    "SettingsView(\(viewport.name)): expected enclosing styled layer for Continue with Google button"
+                )
+
+                // Both auth buttons must sit cleanly inside horizontal bounds (no clipping).
+                XCTAssertGreaterThanOrEqual(appleFrame.minX, 0, "\(viewport.name): Apple button clipped on left")
+                XCTAssertLessThanOrEqual(appleFrame.maxX, viewport.size.width, "\(viewport.name): Apple button clipped on right")
+                XCTAssertGreaterThanOrEqual(googleFrame.minX, 0, "\(viewport.name): Google button clipped on left")
+                XCTAssertLessThanOrEqual(googleFrame.maxX, viewport.size.width, "\(viewport.name): Google button clipped on right")
+
+                // On regular width, auth buttons must be capped (width <= 365pt, catching 720pt regressions).
+                if viewport.horizontalSizeClass == .regular {
+                    XCTAssertLessThanOrEqual(
+                        appleFrame.width,
+                        365,
+                        "\(viewport.name): Sign in with Apple stretched to \(appleFrame.width)pt (expected <= 365pt)"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        googleFrame.width,
+                        365,
+                        "\(viewport.name): Continue with Google stretched to \(googleFrame.width)pt (expected <= 365pt)"
+                    )
+                    XCTAssertGreaterThanOrEqual(appleFrame.width, 200, "\(viewport.name): Apple button collapsed")
+                    XCTAssertGreaterThanOrEqual(googleFrame.width, 200, "\(viewport.name): Google button collapsed")
+                }
+
+                // Matching button heights (~48pt) and stacked cleanly without overlap.
+                XCTAssertEqual(
+                    appleFrame.height,
+                    googleFrame.height,
+                    accuracy: 4.0,
+                    "\(viewport.name): auth button heights mismatched (apple=\(appleFrame.height), google=\(googleFrame.height))"
+                )
+                XCTAssertGreaterThanOrEqual(appleFrame.height, 44, "\(viewport.name): Apple button too short")
+                XCTAssertLessThanOrEqual(
+                    appleFrame.maxY,
+                    googleFrame.minY + 1.0,
+                    "\(viewport.name): Apple and Google buttons overlap vertically"
+                )
+            }
+
+            let darkImg = await renderWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 240
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedOut(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedOut(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(lightImg, filename: "settings-signed-out-\(viewport.name)-light.png")
+            exportScreenshotIfConfigured(darkImg, filename: "settings-signed-out-\(viewport.name)-dark.png")
+        }
+
+        // 2. Signed-in state (paused/free-trial CTA and active premium) across iPhone, Duo, and iPad.
+        appState.syncStatus = SyncStatusDto(
+            mode: .cloud,
+            signedIn: true,
+            serverUrl: "https://rem-sync.shettyh.fyi",
+            defaultServerUrl: "https://rem-sync.shettyh.fyi",
+            accountId: "usr_settings_layout",
+            email: "learner@example.com",
+            provider: "apple",
+            pendingOutboxCount: 0,
+            lastSeq: 12
+        )
+        appState.entitlement = EntitlementInfoDto(
+            state: .none,
+            syncEnabled: false,
+            provider: nil,
+            plan: nil,
+            expiresAt: nil,
+            cancelAtPeriodEnd: false,
+            canStartTrial: true,
+            trialDays: 30,
+            priceDisplay: "$5/year",
+            canSubscribePolar: false,
+            canManageBilling: false
+        )
+
+        for viewport in RenderViewport.adaptiveMatrix {
+            let pausedLight = try await renderAndInspectWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 260
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+                let trialText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes) { text in
+                        text.localizedCaseInsensitiveContains("Start 30-day free trial")
+                    },
+                    "SettingsView.signedInPaused(\(viewport.name)): expected 'Start 30-day free trial' CTA button"
+                )
+                let trialFrame = inspector.enclosingStyledLayerFrame(
+                    containing: trialText.frame,
+                    minHeight: 36,
+                    maxHeight: 72
+                ) ?? trialText.frame
+                XCTAssertGreaterThanOrEqual(trialFrame.minX, 0)
+                XCTAssertLessThanOrEqual(trialFrame.maxX, viewport.size.width)
+                if viewport.horizontalSizeClass == .regular {
+                    XCTAssertLessThanOrEqual(
+                        trialFrame.width,
+                        365,
+                        "\(viewport.name): signed-in primary CTA stretched to \(trialFrame.width)pt"
+                    )
+                }
+            }
+            let pausedDark = await renderWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 240
+            )
+            let lightLum = try inspectRenderedImage(
+                pausedLight,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedInPaused(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                pausedDark,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedInPaused(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(pausedLight, filename: "settings-signed-in-paused-\(viewport.name)-light.png")
+        }
+
+        // Active signed-in Premium state on iPad & iPhone
+        appState.entitlement = EntitlementInfoDto(
+            state: .active,
+            syncEnabled: true,
+            provider: "apple",
+            plan: "premium_yearly",
+            expiresAt: RemStore.nowMs() + 180 * 86_400_000,
+            cancelAtPeriodEnd: false,
+            canStartTrial: false,
+            trialDays: 30,
+            priceDisplay: "$5/year",
+            canSubscribePolar: false,
+            canManageBilling: true
+        )
+        for viewport in [RenderViewport.iphone, RenderViewport.duoLandscape, RenderViewport.ipadLandscape] {
+            let activeLight = await renderWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 240
+            )
+            let activeDark = await renderWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 240
+            )
+            let lightLum = try inspectRenderedImage(
+                activeLight,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedInActive(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                activeDark,
+                expectedSize: viewport.size,
+                label: "SettingsView.signedInActive(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(activeLight, filename: "settings-signed-in-active-\(viewport.name)-light.png")
+        }
+    }
+
+    @MainActor
+    func testFirstRunViewBalancedLayoutAcrossIpadAndShortDuo() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appState = AppState(store: store)
+        appState.isLoading = false
+        appState.hasDismissedOnboarding = false
+
+        let viewports: [RenderViewport] = [
+            .ipad13Landscape,
+            .ipadLandscape,
+            .duoLandscape,
+            .duoPortrait,
+            .iphone,
+        ]
+
+        for viewport in viewports {
+            let lightImg = try await renderAndInspectWithHostingController(
+                FirstRunView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 220
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+
+                let welcomeText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Welcome to rem"),
+                    "FirstRunView(\(viewport.name)): missing Welcome headline"
+                )
+                let startText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Start locally"),
+                    "FirstRunView(\(viewport.name)): missing Start locally button"
+                )
+                let signInText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Sign in to rem"),
+                    "FirstRunView(\(viewport.name)): missing Sign in to rem Premium button"
+                )
+
+                let startFrame = inspector.enclosingStyledLayerFrame(
+                    containing: startText.frame,
+                    minHeight: 36,
+                    maxHeight: 72
+                ) ?? startText.frame
+                let signInFrame = inspector.enclosingStyledLayerFrame(
+                    containing: signInText.frame,
+                    minHeight: 36,
+                    maxHeight: 72
+                ) ?? signInText.frame
+
+                for (name, frame) in [
+                    ("Welcome", welcomeText.frame),
+                    ("Start locally", startFrame),
+                    ("Sign in", signInFrame),
+                ] {
+                    XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(viewport.name): \(name) clipped left")
+                    XCTAssertLessThanOrEqual(frame.maxX, viewport.size.width, "\(viewport.name): \(name) clipped right")
+                    XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(viewport.name): \(name) clipped top")
+                    XCTAssertLessThanOrEqual(frame.maxY, viewport.size.height, "\(viewport.name): \(name) clipped bottom")
+                }
+
+                XCTAssertLessThan(
+                    welcomeText.frame.maxY,
+                    startFrame.minY,
+                    "\(viewport.name): Welcome title should sit cleanly above action buttons"
+                )
+                XCTAssertLessThanOrEqual(
+                    startFrame.maxY,
+                    signInFrame.minY + 1.0,
+                    "\(viewport.name): primary and secondary onboarding buttons must not overlap"
+                )
+
+                if viewport.horizontalSizeClass == .regular {
+                    // Balanced centered column on iPad 13"/11" and unfolded Duo (including 669pt short landscape).
+                    XCTAssertLessThanOrEqual(
+                        startFrame.width,
+                        326,
+                        "\(viewport.name): onboarding CTA too wide (\(startFrame.width)pt)"
+                    )
+                    XCTAssertEqual(
+                        startFrame.midX,
+                        viewport.size.width / 2.0,
+                        accuracy: 24.0,
+                        "\(viewport.name): Start locally button should be horizontally centered"
+                    )
+                    XCTAssertEqual(
+                        signInFrame.midX,
+                        viewport.size.width / 2.0,
+                        accuracy: 24.0,
+                        "\(viewport.name): Sign in button should be horizontally centered"
+                    )
+                }
+            }
+
+            let darkImg = await renderWithHostingController(
+                FirstRunView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 220
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "FirstRunView(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "FirstRunView(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 40)
+            exportScreenshotIfConfigured(lightImg, filename: "first-run-\(viewport.name)-light.png")
+            exportScreenshotIfConfigured(darkImg, filename: "first-run-\(viewport.name)-dark.png")
+        }
+    }
+
+    @MainActor
+    func testDeckDetailInsideNavigationSplitViewLayoutInvariants() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        _ = try await store.createDeck(name: "Systems", color: "#5a47e8", nowMs: now - 300)
+        let raftDeck = try await store.createDeck(name: "Systems::Distributed::Raft", color: "#5a47e8", nowMs: now - 250)
+        _ = try await store.createCard(
+            deckId: raftDeck.id,
+            front: "Why does Raft require log completeness for leader election?",
+            back: "So every committed entry is guaranteed to be present in future leaders.",
+            tags: ["raft", "consensus"],
+            nowMs: now - 200
+        )
+        _ = try await store.createCard(
+            deckId: raftDeck.id,
+            front: "How does a Raft leader commit entries from previous terms?",
+            back: "Indirectly by committing an entry from its current term on a majority.",
+            tags: ["raft", "safety"],
+            nowMs: now - 150
+        )
+        _ = try await store.createCard(
+            deckId: raftDeck.id,
+            front: "What triggers a Raft follower to start a new election?",
+            back: "Elapsing the randomized election timeout without hearing from a valid leader.",
+            tags: ["raft", "liveness"],
+            nowMs: now - 100
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.selectSidebarDeck(raftDeck.id)
+
+        let regularViewports: [RenderViewport] = [
+            .ipadLandscape,
+            .duoLandscape,
+            .duoPortrait,
+        ]
+
+        for viewport in regularViewports {
+            let lightImg = try await renderAndInspectWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 360
+            ) { context, image in
+                let inspector = context.inspector
+
+                // 1. At most 1 UISearchBar in navigation chrome (catches competing .searchable regression).
+                let searchBars = inspector.views(ofType: UISearchBar.self)
+                XCTAssertLessThanOrEqual(
+                    searchBars.count,
+                    1,
+                    "DeckDetail in NavigationSplitView(\(viewport.name)): found \(searchBars.count) UISearchBars (competing .searchable regression)"
+                )
+
+                // 2. Inline deck filter field is rendered inside the regular sticky header bar.
+                let filterFields = inspector.views(ofType: UITextField.self).filter { tf in
+                    (tf.placeholder ?? "").localizedCaseInsensitiveContains("Filter cards")
+                }
+                let filterField = try XCTUnwrap(
+                    filterFields.first,
+                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected inline 'Filter cards in deck' field"
+                )
+                let filterFrame = inspector.frameInRoot(of: filterField)
+                XCTAssertGreaterThanOrEqual(filterFrame.minX, 0)
+                XCTAssertLessThanOrEqual(filterFrame.maxX, viewport.size.width)
+
+                // 3. Detail list cards sit cleanly inside safe area and never clip outside viewport.
+                let collectionViews = inspector.views(ofType: UICollectionView.self)
+                    .filter { $0.bounds.width > 100 && $0.bounds.height > 100 }
+                let detailCollectionView = try XCTUnwrap(
+                    collectionViews.max(by: { inspector.frameInRoot(of: $0).maxX < inspector.frameInRoot(of: $1).maxX }),
+                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected detail UICollectionView"
+                )
+                let detailFrameInRoot = inspector.frameInRoot(of: detailCollectionView)
+                let detailSafeLeading = detailCollectionView.safeAreaInsets.left
+                let detailSafeTrailing = detailCollectionView.safeAreaInsets.right
+
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+                let detailCardBoxes = textBoxes.filter { box in
+                    box.text.localizedCaseInsensitiveContains("Raft")
+                        && box.frame.minX >= detailFrameInRoot.minX + detailSafeLeading - 2.0
+                        && box.frame.maxX <= detailFrameInRoot.maxX - detailSafeTrailing + 2.0
+                }
+                XCTAssertFalse(
+                    detailCardBoxes.isEmpty,
+                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected visible Raft cards inside detail safe area"
+                )
+
+                for cell in detailCollectionView.visibleCells {
+                    let cellInDetail = cell.convert(cell.bounds, to: detailCollectionView)
+                    let cellInRoot = inspector.frameInRoot(of: cell)
+                    guard cellInRoot.width > 10, cellInRoot.height > 10 else { continue }
+                    XCTAssertGreaterThanOrEqual(
+                        cellInDetail.minX,
+                        detailSafeLeading - 1.0,
+                        "\(viewport.name): detail cell minX (\(cellInDetail.minX)) violated leading safeArea (\(detailSafeLeading))"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        cellInDetail.maxX,
+                        detailCollectionView.bounds.width - detailSafeTrailing + 1.0,
+                        "\(viewport.name): detail cell maxX (\(cellInDetail.maxX)) violated trailing safeArea"
+                    )
+                    XCTAssertGreaterThanOrEqual(cellInRoot.minX, -0.5, "\(viewport.name): detail cell clipped left of viewport")
+                    XCTAssertLessThanOrEqual(cellInRoot.maxX, viewport.size.width + 0.5, "\(viewport.name): detail cell clipped right of viewport")
+                }
+            }
+
+            let darkImg = await renderWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 320
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "SplitDeckDetail(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "SplitDeckDetail(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(lightImg, filename: "split-deck-detail-\(viewport.name)-light.png")
+            exportScreenshotIfConfigured(darkImg, filename: "split-deck-detail-\(viewport.name)-dark.png")
+        }
+    }
+
+    @MainActor
+    func testReviewScreenToastNeverOverlapsDockOrHeaderInUnrevealedAndRevealedStates() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 200)
+        _ = try await store.createCard(
+            deckId: deck.id,
+            front: "Frank–Starling Law: How does increased preload affect ventricular stroke volume?",
+            back: "Greater venous return stretches cardiac myocytes toward optimal sarcomere overlap, increasing contractility and stroke volume.",
+            tags: ["cardiology", "physiology"],
+            nowMs: now - 100
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        let toastText = "Restored previous card"
+        let testCases: [(RenderViewport, UIUserInterfaceStyle)] = [
+            (.iphone, .light),
+            (.duoLandscape, .light),
+            (.duoLandscape, .dark),
+            (.ipadLandscape, .light),
+        ]
+
+        for (viewport, style) in testCases {
+            let styleName = style == .dark ? "dark" : "light"
+            appState.toastMessage = toastText
+
+            _ = try await renderAndInspectWithHostingController(
+                ReviewScreen(appState: appState, deckId: deck.id),
+                viewport: viewport,
+                interfaceStyle: style,
+                settleMs: 350
+            ) { context, unrevealedImage in
+                _ = try self.inspectRenderedImage(
+                    unrevealedImage,
+                    expectedSize: viewport.size,
+                    label: "ReviewToast.unrevealed(\(viewport.name),\(styleName))"
+                )
+                self.exportScreenshotIfConfigured(
+                    unrevealedImage,
+                    filename: "review-toast-unrevealed-\(viewport.name)-\(styleName).png"
+                )
+
+                @MainActor
+                func findHeaderFrame(in inspector: ViewTreeInspector) throws -> CGRect {
+                    let navBar = try XCTUnwrap(
+                        inspector.views(ofType: UINavigationBar.self).first,
+                        "ReviewScreen(\(viewport.name)): missing UINavigationBar in header"
+                    )
+                    return inspector.frameInRoot(of: navBar)
+                }
+
+                @MainActor
+                func findToastFrame(
+                    in inspector: ViewTreeInspector,
+                    textBoxes: [(text: String, frame: CGRect)],
+                    phase: String
+                ) throws -> CGRect {
+                    let msgBox = try XCTUnwrap(
+                        inspector.firstTextBox(in: textBoxes, containing: toastText),
+                        "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message"
+                    )
+                    return inspector.enclosingStyledLayerFrame(
+                        containing: msgBox.frame,
+                        minHeight: 28,
+                        maxHeight: 84,
+                        maxWidth: min(500, viewport.size.width)
+                    ) ?? msgBox.frame
+                }
+
+                // State 1: Unrevealed (`Show answer` dock) + active toast
+                let inspectorBefore = context.inspector
+                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(in: unrevealedImage)
+                let headerBefore = try findHeaderFrame(in: inspectorBefore)
+                let toastBefore = try findToastFrame(in: inspectorBefore, textBoxes: textBoxesBefore, phase: "unrevealed")
+                let showAnswerBox = try XCTUnwrap(
+                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
+                    "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
+                )
+                let dockBefore = inspectorBefore.enclosingStyledLayerFrame(
+                    containing: showAnswerBox.frame,
+                    minHeight: 40,
+                    maxHeight: 72
+                ) ?? showAnswerBox.frame
+
+                XCTAssertFalse(
+                    toastBefore.intersects(dockBefore),
+                    "ReviewScreen.unrevealed(\(viewport.name)): toast \(toastBefore) intersects Show answer dock \(dockBefore)"
+                )
+                XCTAssertLessThanOrEqual(
+                    toastBefore.maxY,
+                    dockBefore.minY,
+                    "ReviewScreen.unrevealed(\(viewport.name)): toast must sit above Show answer dock"
+                )
+                XCTAssertFalse(
+                    toastBefore.intersects(headerBefore),
+                    "ReviewScreen.unrevealed(\(viewport.name)): toast \(toastBefore) intersects top header \(headerBefore)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    toastBefore.minY,
+                    headerBefore.maxY,
+                    "ReviewScreen.unrevealed(\(viewport.name)): toast must sit below top header"
+                )
+                XCTAssertGreaterThanOrEqual(toastBefore.minX, 0)
+                XCTAssertLessThanOrEqual(toastBefore.maxX, viewport.size.width)
+
+                // Transition to State 2: Reveal answer by triggering ReviewScreen's Space keyboard shortcut
+                let triggered = inspectorBefore.triggerKeyCommand(input: " ", from: context.controller)
+                XCTAssertTrue(triggered, "ReviewScreen(\(viewport.name)): failed to trigger Space reveal shortcut")
+                await context.settle(380)
+
+                // Keep toast active in case auto-dismiss fired
+                if appState.toastMessage == nil {
+                    appState.toastMessage = toastText
+                    await context.settle(220)
+                }
+
+                let revealedImage = context.captureImage()
+                _ = try self.inspectRenderedImage(
+                    revealedImage,
+                    expectedSize: viewport.size,
+                    label: "ReviewToast.revealed(\(viewport.name),\(styleName))"
+                )
+                self.exportScreenshotIfConfigured(
+                    revealedImage,
+                    filename: "review-toast-revealed-\(viewport.name)-\(styleName).png"
+                )
+
+                let inspectorAfter = context.inspector
+                let textBoxesAfter = inspectorAfter.recognizedTextBoxes(in: revealedImage)
+                let headerAfter = try findHeaderFrame(in: inspectorAfter)
+                let toastAfter = try findToastFrame(in: inspectorAfter, textBoxes: textBoxesAfter, phase: "revealed")
+
+                @MainActor
+                func findGradeButton(_ title: String) throws -> CGRect {
+                    let textBox = try XCTUnwrap(
+                        inspectorAfter.firstTextBox(in: textBoxesAfter) { text in
+                            text.caseInsensitiveCompare(title) == .orderedSame
+                                || text.localizedCaseInsensitiveContains(title)
+                        },
+                        "ReviewScreen.revealed(\(viewport.name)): missing grade button '\(title)' (found: \(textBoxesAfter.map(\.text)))"
+                    )
+                    return inspectorAfter.enclosingStyledLayerFrame(
+                        containing: textBox.frame,
+                        minHeight: 40,
+                        maxHeight: 72,
+                        maxWidth: viewport.size.width / 2.0
+                    ) ?? textBox.frame
+                }
+
+                let againFrame = try findGradeButton("Again")
+                let hardFrame = try findGradeButton("Hard")
+                let goodFrame = try findGradeButton("Good")
+                let easyFrame = try findGradeButton("Easy")
+                let gradeDockFrame = againFrame
+                    .union(hardFrame)
+                    .union(goodFrame)
+                    .union(easyFrame)
+
+                // Grade dock buttons arranged cleanly left-to-right within viewport bounds.
+                XCTAssertLessThanOrEqual(againFrame.maxX, hardFrame.minX + 1.0)
+                XCTAssertLessThanOrEqual(hardFrame.maxX, goodFrame.minX + 1.0)
+                XCTAssertLessThanOrEqual(goodFrame.maxX, easyFrame.minX + 1.0)
+                XCTAssertGreaterThanOrEqual(gradeDockFrame.minX, 0)
+                XCTAssertLessThanOrEqual(gradeDockFrame.maxX, viewport.size.width)
+                XCTAssertLessThanOrEqual(gradeDockFrame.maxY, viewport.size.height)
+
+                // Toast must not overlap or intersect the 4-button grade dock or top header.
+                XCTAssertFalse(
+                    toastAfter.intersects(gradeDockFrame),
+                    "ReviewScreen.revealed(\(viewport.name)): toast \(toastAfter) intersects grade dock \(gradeDockFrame)"
+                )
+                XCTAssertLessThanOrEqual(
+                    toastAfter.maxY,
+                    gradeDockFrame.minY,
+                    "ReviewScreen.revealed(\(viewport.name)): toast must sit above 4-button grade dock"
+                )
+                XCTAssertFalse(
+                    toastAfter.intersects(headerAfter),
+                    "ReviewScreen.revealed(\(viewport.name)): toast \(toastAfter) intersects top header \(headerAfter)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    toastAfter.minY,
+                    headerAfter.maxY,
+                    "ReviewScreen.revealed(\(viewport.name)): toast must sit below top header"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testReviewCardInfoSheetAndImageOcclusionEditorSheetAcrossSizes() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let richCard = CardDto(
+            id: "card-info-test",
+            deckId: "deck-anatomy",
+            front: "Which artery supplies the anterior compartment of the thigh?",
+            back: "Femoral artery and its deep branch (profunda femoris).",
+            tags: ["anatomy", "vascular", "lower-limb"],
+            suspended: false,
+            createdAt: now - 7 * 86_400_000,
+            updatedAt: now - 86_400_000,
+            due: now + 3 * 86_400_000,
+            state: 2,
+            reps: 14,
+            lapses: 2,
+            assetHashes: [],
+            rationale: "Missed twice on anatomy block exam; reinforces arterial supply relationships.",
+            sources: [
+                DraftSourceDto(locator: "https://example.org/anatomy/thigh-vasculature", label: "Moore Clinically Oriented Anatomy"),
+            ],
+            proposedBy: "study-assistant",
+            siblingGroupId: nil,
+            clozeIndex: nil
+        )
+
+        // 1. ReviewCardInfoSheet across compact sheet, short Duo landscape, iPad, and popover geometry.
+        let cardInfoViewports: [RenderViewport] = [
+            .iphone,
+            .duoLandscape,
+            .ipadLandscape,
+            RenderViewport(name: "popover-360x460", size: CGSize(width: 360, height: 460), horizontalSizeClass: .regular, verticalSizeClass: .regular),
+        ]
+
+        for viewport in cardInfoViewports {
+            let lightImg = try await renderAndInspectWithHostingController(
+                ReviewCardInfoSheet(card: richCard, deckName: "Anatomy::Lower Limb"),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 240
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+
+                let titleBox = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Card Info"),
+                    "ReviewCardInfoSheet(\(viewport.name)): missing Card Info navigation title"
+                )
+                let doneBox = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: "Done"),
+                    "ReviewCardInfoSheet(\(viewport.name)): missing Done button"
+                )
+                for (name, frame) in [("Card Info", titleBox.frame), ("Done", doneBox.frame)] {
+                    XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(viewport.name): \(name) clipped left")
+                    XCTAssertLessThanOrEqual(frame.maxX, viewport.size.width, "\(viewport.name): \(name) clipped right")
+                    XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(viewport.name): \(name) clipped top")
+                    XCTAssertLessThanOrEqual(frame.maxY, viewport.size.height, "\(viewport.name): \(name) clipped bottom")
+                }
+
+                for cell in inspector.views(ofType: UICollectionViewCell.self) {
+                    let frame = inspector.frameInRoot(of: cell)
+                    guard frame.width > 10, frame.height > 10 else { continue }
+                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(viewport.name): CardInfo cell clipped left")
+                    XCTAssertLessThanOrEqual(frame.maxX, viewport.size.width + 0.5, "\(viewport.name): CardInfo cell clipped right")
+                }
+            }
+            let darkImg = await renderWithHostingController(
+                ReviewCardInfoSheet(card: richCard, deckName: "Anatomy::Lower Limb"),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 220
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "ReviewCardInfoSheet(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "ReviewCardInfoSheet(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(lightImg, filename: "review-card-info-\(viewport.name)-light.png")
+        }
+
+        // 2. ImageOcclusionEditorSheet across compact, short 669pt Duo landscape, Duo portrait, and iPad landscape.
+        let diagramImage = Self.makeSyntheticDiagramImage()
+        let diagramPng = try XCTUnwrap(diagramImage.pngData())
+        let diagramHash = try await store.putAsset(mime: "image/png", bytes: diagramPng, nowMs: now)
+        let cached = await AssetImageCache.shared.load(hash: diagramHash, store: store)
+        XCTAssertNotNil(cached)
+
+        let editorBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(diagramHash)",
+            mode: .hideAll,
+            alt: "Heart Chambers",
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.08, y: 0.14, w: 0.36, h: 0.28, label: "Right Atrium"),
+                OcclusionMask(id: 2, type: .ellipse, x: 0.52, y: 0.50, w: 0.36, h: 0.30, label: "Left Ventricle"),
+            ]
+        )
+
+        for viewport in RenderViewport.adaptiveMatrix {
+            let lightImg = try await renderAndInspectWithHostingController(
+                ImageOcclusionEditorSheet(
+                    store: store,
+                    initialHeader: "Heart Chambers",
+                    initialBlock: editorBlock,
+                    onCommit: { _, _ in }
+                ),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 280
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+
+                let titleField = try XCTUnwrap(
+                    inspector.views(ofType: UITextField.self).first,
+                    "ImageOcclusionEditorSheet(\(viewport.name)): missing diagram title TextField"
+                )
+                let titleFrame = inspector.frameInRoot(of: titleField)
+                XCTAssertGreaterThanOrEqual(titleFrame.minX, 0)
+                XCTAssertLessThanOrEqual(titleFrame.maxX, viewport.size.width)
+
+                // Verify bottom action controls sit cleanly inside viewport without vertical/horizontal overflow
+                // (critical on short 669pt Duo landscape).
+                let requiredBottomControls = ["Undo", "Group", "Delete"]
+                var bottomMinY = CGFloat.greatestFiniteMagnitude
+                for controlLabel in requiredBottomControls {
+                    let box = try XCTUnwrap(
+                        inspector.firstTextBox(in: textBoxes, containing: controlLabel),
+                        "ImageOcclusionEditorSheet(\(viewport.name)): missing bottom control '\(controlLabel)'"
+                    )
+                    let frame = inspector.enclosingStyledLayerFrame(
+                        containing: box.frame,
+                        minHeight: 24,
+                        maxHeight: 56,
+                        maxWidth: 160
+                    ) ?? box.frame
+                    XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(viewport.name): '\(controlLabel)' clipped left")
+                    XCTAssertLessThanOrEqual(frame.maxX, viewport.size.width, "\(viewport.name): '\(controlLabel)' clipped right")
+                    XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(viewport.name): '\(controlLabel)' clipped top")
+                    XCTAssertLessThanOrEqual(frame.maxY, viewport.size.height, "\(viewport.name): '\(controlLabel)' overflowed bottom")
+                    bottomMinY = min(bottomMinY, frame.minY)
+                }
+
+                // Canvas region between top chrome and bottom action bar must stay generous (no crushing).
+                let availableCanvasHeight = bottomMinY - titleFrame.maxY
+                XCTAssertGreaterThanOrEqual(
+                    availableCanvasHeight,
+                    220,
+                    "ImageOcclusionEditorSheet(\(viewport.name)): canvas vertical space crushed to \(availableCanvasHeight)pt"
+                )
+
+                // On 951x669 short Duo landscape, isWideShortBar puts segmented controls inline with the title field.
+                if viewport.name == RenderViewport.duoLandscape.name {
+                    let segmentedControls = inspector.views(ofType: UISegmentedControl.self)
+                    XCTAssertEqual(
+                        segmentedControls.count,
+                        2,
+                        "ImageOcclusionEditorSheet(duo-landscape): expected Shape and Mode segmented controls"
+                    )
+                    for seg in segmentedControls {
+                        let segFrame = inspector.frameInRoot(of: seg)
+                        XCTAssertEqual(
+                            segFrame.midY,
+                            titleFrame.midY,
+                            accuracy: 16.0,
+                            "ImageOcclusionEditorSheet(duo-landscape): segmented control should share single-row wide short bar with title"
+                        )
+                        XCTAssertLessThanOrEqual(segFrame.maxX, viewport.size.width)
+                    }
+                }
+            }
+
+            let darkImg = await renderWithHostingController(
+                ImageOcclusionEditorSheet(
+                    store: store,
+                    initialHeader: "Heart Chambers",
+                    initialBlock: editorBlock,
+                    onCommit: { _, _ in }
+                ),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 260
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "ImageOcclusionEditorSheet(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "ImageOcclusionEditorSheet(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(lightImg, filename: "image-occlusion-editor-\(viewport.name)-light.png")
+            exportScreenshotIfConfigured(darkImg, filename: "image-occlusion-editor-\(viewport.name)-dark.png")
+        }
+    }
+
+    @MainActor
+    func testStatsViewDuoPortraitVsIpadLandscapeLayoutInvariants() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Algorithms", color: "#5a47e8", nowMs: now - 500)
+        let deckB = try await store.createDeck(name: "Rust", color: "#1e9b5e", nowMs: now - 450)
+        for i in 1...2 {
+            _ = try await store.createCard(
+                deckId: deckA.id,
+                front: "Algorithm question #\(i)",
+                back: "Algorithm answer #\(i)",
+                tags: ["algo"],
+                nowMs: now - Int64(400 - i * 10)
+            )
+            _ = try await store.createCard(
+                deckId: deckB.id,
+                front: "Rust question #\(i)",
+                back: "Rust answer #\(i)",
+                tags: ["rust"],
+                nowMs: now - Int64(300 - i * 10)
+            )
+        }
+
+        // Grade cards across both decks with Again/Hard/Good/Easy so KPIs, charts, grade dist, and by-deck all populate.
+        let session = try await store.startStudy(deckId: nil, nowMs: now - 100)
+        let grades: [GradeDto] = [.good, .hard, .easy, .again]
+        for (idx, grade) in grades.enumerated() {
+            let t = now - 90 + Int64(idx * 20)
+            _ = try session.reveal(nowMs: t)
+            _ = try session.grade(grade: grade, nowMs: t + 10)
+        }
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        @MainActor
+        func kpiFrames(
+            in inspector: ViewTreeInspector,
+            textBoxes: [(text: String, frame: CGRect)],
+            label prefix: String
+        ) throws -> [String: CGRect] {
+            let titles = ["Reviews", "Recall rate", "Current streak", "Active days"]
+            var frames: [String: CGRect] = [:]
+            for title in titles {
+                let box = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes, containing: title),
+                    "\(prefix): missing KPI card label '\(title)'"
+                )
+                frames[title] = box.frame
+            }
+            return frames
+        }
+
+        // 1. Duo portrait (669x951, containerWidth < 720): 2x2 KPI grid + vertically stacked chart cards.
+        let duoPortrait = RenderViewport.duoPortrait
+        let duoLight = try await renderAndInspectWithHostingController(
+            StatsView(appState: appState),
+            viewport: duoPortrait,
+            interfaceStyle: .light,
+            settleMs: 350
+        ) { context, image in
+            let inspector = context.inspector
+            let textBoxes = inspector.recognizedTextBoxes(in: image)
+            let kpis = try kpiFrames(in: inspector, textBoxes: textBoxes, label: "StatsView(duo-portrait)")
+            let reviews = try XCTUnwrap(kpis["Reviews"])
+            let recall = try XCTUnwrap(kpis["Recall rate"])
+            let streak = try XCTUnwrap(kpis["Current streak"])
+            let activeDays = try XCTUnwrap(kpis["Active days"])
+
+            for (name, frame) in kpis {
+                XCTAssertGreaterThanOrEqual(frame.minX, 0, "duo-portrait: KPI '\(name)' clipped left")
+                XCTAssertLessThanOrEqual(frame.maxX, duoPortrait.size.width, "duo-portrait: KPI '\(name)' clipped right")
+                XCTAssertGreaterThanOrEqual(frame.width, 30, "duo-portrait: KPI '\(name)' truncated/collapsed")
+            }
+
+            // 2-column KPI grid on 669pt width: Row 1 (Reviews | Recall rate), Row 2 (Current streak | Active days).
+            XCTAssertEqual(reviews.midY, recall.midY, accuracy: 10.0, "duo-portrait: Reviews and Recall rate should share row 1")
+            XCTAssertEqual(streak.midY, activeDays.midY, accuracy: 10.0, "duo-portrait: Current streak and Active days should share row 2")
+            XCTAssertGreaterThan(streak.minY, reviews.maxY, "duo-portrait: KPI row 2 should sit cleanly below row 1")
+            XCTAssertLessThan(reviews.maxX, recall.minX, "duo-portrait: row 1 KPI labels must not overlap")
+            XCTAssertLessThan(streak.maxX, activeDays.minX, "duo-portrait: row 2 KPI labels must not overlap")
+
+            let activity = try XCTUnwrap(
+                inspector.firstTextBox(in: textBoxes, containing: "Review activity"),
+                "StatsView(duo-portrait): missing Review activity card"
+            ).frame
+            let upcoming = try XCTUnwrap(
+                inspector.firstTextBox(in: textBoxes, containing: "Upcoming workload"),
+                "StatsView(duo-portrait): missing Upcoming workload card"
+            ).frame
+            XCTAssertGreaterThan(
+                upcoming.minY,
+                activity.maxY,
+                "StatsView(duo-portrait): charts should stack vertically at 669pt width"
+            )
+        }
+        let duoDark = await renderWithHostingController(
+            StatsView(appState: appState),
+            viewport: duoPortrait,
+            interfaceStyle: .dark,
+            settleMs: 320
+        )
+        let duoLightLum = try inspectRenderedImage(duoLight, expectedSize: duoPortrait.size, label: "StatsView(duo-portrait,light)")
+        let duoDarkLum = try inspectRenderedImage(duoDark, expectedSize: duoPortrait.size, label: "StatsView(duo-portrait,dark)")
+        XCTAssertGreaterThan(duoLightLum, duoDarkLum + 35)
+        exportScreenshotIfConfigured(duoLight, filename: "stats-duo-portrait-light.png")
+        exportScreenshotIfConfigured(duoDark, filename: "stats-duo-portrait-dark.png")
+
+        // 2. iPad Pro landscape (1194x834, containerWidth >= 720): 4-col single-row KPIs + 2-col wide dashboard.
+        let ipadLandscape = RenderViewport.ipadLandscape
+        let ipadLight = try await renderAndInspectWithHostingController(
+            StatsView(appState: appState),
+            viewport: ipadLandscape,
+            interfaceStyle: .light,
+            settleMs: 350
+        ) { context, image in
+            let inspector = context.inspector
+            let textBoxes = inspector.recognizedTextBoxes(in: image)
+            let kpis = try kpiFrames(in: inspector, textBoxes: textBoxes, label: "StatsView(ipad-landscape)")
+            let reviews = try XCTUnwrap(kpis["Reviews"])
+            let recall = try XCTUnwrap(kpis["Recall rate"])
+            let streak = try XCTUnwrap(kpis["Current streak"])
+            let activeDays = try XCTUnwrap(kpis["Active days"])
+
+            for (name, frame) in kpis {
+                XCTAssertGreaterThanOrEqual(frame.minX, 0, "ipad-landscape: KPI '\(name)' clipped left")
+                XCTAssertLessThanOrEqual(frame.maxX, ipadLandscape.size.width, "ipad-landscape: KPI '\(name)' clipped right")
+                XCTAssertGreaterThanOrEqual(frame.width, 30, "ipad-landscape: KPI '\(name)' truncated/collapsed")
+            }
+
+            // All 4 KPIs align on one single horizontal row left-to-right.
+            let midYs = [reviews.midY, recall.midY, streak.midY, activeDays.midY]
+            XCTAssertLessThanOrEqual(
+                (midYs.max() ?? 0) - (midYs.min() ?? 0),
+                10.0,
+                "ipad-landscape: 4 KPI cards should align in a single row (midYs=\(midYs))"
+            )
+            XCTAssertLessThan(reviews.maxX, recall.minX)
+            XCTAssertLessThan(recall.maxX, streak.minX)
+            XCTAssertLessThan(streak.maxX, activeDays.minX)
+
+            // Wide 2-column chart row: Review activity on left, Upcoming workload on right.
+            let activity = try XCTUnwrap(
+                inspector.firstTextBox(in: textBoxes, containing: "Review activity"),
+                "StatsView(ipad-landscape): missing Review activity card"
+            ).frame
+            let upcoming = try XCTUnwrap(
+                inspector.firstTextBox(in: textBoxes, containing: "Upcoming workload"),
+                "StatsView(ipad-landscape): missing Upcoming workload card"
+            ).frame
+            XCTAssertEqual(
+                activity.minY,
+                upcoming.minY,
+                accuracy: 16.0,
+                "StatsView(ipad-landscape): Review activity and Upcoming workload should sit side-by-side"
+            )
+            XCTAssertGreaterThan(
+                upcoming.minX,
+                activity.maxX,
+                "StatsView(ipad-landscape): Upcoming workload must sit cleanly to the right of Review activity"
+            )
+            XCTAssertLessThanOrEqual(upcoming.maxX, ipadLandscape.size.width)
+        }
+        let ipadDark = await renderWithHostingController(
+            StatsView(appState: appState),
+            viewport: ipadLandscape,
+            interfaceStyle: .dark,
+            settleMs: 320
+        )
+        let ipadLightLum = try inspectRenderedImage(ipadLight, expectedSize: ipadLandscape.size, label: "StatsView(ipad-landscape,light)")
+        let ipadDarkLum = try inspectRenderedImage(ipadDark, expectedSize: ipadLandscape.size, label: "StatsView(ipad-landscape,dark)")
+        XCTAssertGreaterThan(ipadLightLum, ipadDarkLum + 35)
+        exportScreenshotIfConfigured(ipadLight, filename: "stats-ipad-landscape-light.png")
+        exportScreenshotIfConfigured(ipadDark, filename: "stats-ipad-landscape-dark.png")
+    }
+}
+
+@MainActor
+private final class SizeClassProbeState {
+    var horizontal: UserInterfaceSizeClass?
+    var vertical: UserInterfaceSizeClass?
+}
+
+private struct SizeClassProbeView: View {
+    let state: SizeClassProbeState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    var body: some View {
+        let _ = {
+            state.horizontal = horizontalSizeClass
+            state.vertical = verticalSizeClass
+        }()
+        VStack(spacing: 8) {
+            Text("H: \(horizontalSizeClass == .regular ? "regular" : "compact")")
+                .font(.headline)
+                .foregroundStyle(RemColor.text)
+            Text("V: \(verticalSizeClass == .regular ? "regular" : "compact")")
+                .font(.subheadline)
+                .foregroundStyle(RemColor.muted)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RemColor.bg)
     }
 }
 

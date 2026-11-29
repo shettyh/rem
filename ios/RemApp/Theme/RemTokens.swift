@@ -414,6 +414,7 @@ struct RemToastOverlayModifier: ViewModifier {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(RemColor.bg)
                             .lineLimit(2)
+                            .accessibilityIdentifier("rem.toastMessage")
                         Spacer(minLength: 4)
                         Button("OK") {
                             appState.toastMessage = nil
@@ -429,6 +430,7 @@ struct RemToastOverlayModifier: ViewModifier {
                     .frame(maxWidth: 480)
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomPadding)
+                    .accessibilityIdentifier("rem.toast")
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture {
                         appState.toastMessage = nil

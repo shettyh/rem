@@ -157,6 +157,7 @@ struct ReviewScreen: View {
                         .keyboardShortcut("z", modifiers: .command)
                         .hoverEffect(.highlight)
                         .accessibilityLabel("Undo last grade")
+                        .accessibilityIdentifier("review.undoButton")
                     }
 
                     if viewState?.current != nil {
@@ -485,6 +486,7 @@ struct ReviewScreen: View {
                     .frame(maxWidth: .infinity)
                     .disabled(!areReviewShortcutsEnabled)
                     .keyboardShortcut(.space, modifiers: [])
+                    .accessibilityIdentifier("review.showAnswerButton")
                 } else if viewState.preview {
                     Button {
                         Task { await advancePreview() }
@@ -582,6 +584,7 @@ struct ReviewScreen: View {
         .hoverEffect(.highlight)
         .disabled(!areReviewShortcutsEnabled)
         .keyboardShortcut(shortcut, modifiers: [])
+        .accessibilityIdentifier("review.grade.\(title.lowercased())")
     }
 
     private func sessionCompleteView(viewState: StudyViewDto) -> some View {

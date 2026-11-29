@@ -390,6 +390,7 @@ struct SettingsView: View {
                 .id(colorScheme)
                 .disabled(appState.isAuthenticating)
                 .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+                .accessibilityIdentifier("settings.signInAppleButton")
 
                 Button {
                     Task {
@@ -410,6 +411,7 @@ struct SettingsView: View {
                 .hoverEffect(.highlight)
                 .disabled(appState.isAuthenticating)
                 .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+                .accessibilityIdentifier("settings.signInGoogleButton")
             }
             .frame(maxWidth: primaryActionMaxWidth)
 

@@ -153,6 +153,7 @@ struct TodayView: View {
                     .frame(maxWidth: isRegular ? 300 : .infinity)
                     .hoverEffect(.lift)
                     .padding(.top, 4)
+                    .accessibilityIdentifier("today.createFirstDeckButton")
 
                     Menu {
                         Button {
@@ -299,6 +300,7 @@ struct TodayView: View {
         .controlSize(.large)
         .tint(RemColor.accent)
         .hoverEffect(.lift)
+        .accessibilityIdentifier("today.startReviewButton")
     }
 
     @ViewBuilder

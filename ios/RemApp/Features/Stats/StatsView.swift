@@ -338,6 +338,7 @@ struct StatsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .top)
         }
+        .accessibilityIdentifier("stats.reviewActivityCard")
     }
 
     private func gradeDistributionCard(stats: StatsDto) -> some View {
@@ -355,6 +356,7 @@ struct StatsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityIdentifier("stats.gradeDistributionCard")
     }
 
     private func byDeckCard(items: [DeckStatsDto]) -> some View {
@@ -496,6 +498,7 @@ struct StatsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .top)
         }
+        .accessibilityIdentifier("stats.upcomingForecastCard")
     }
 
     private func forecastBarColor(for point: ForecastPoint, selected: ForecastPoint?) -> Color {
@@ -525,6 +528,7 @@ struct StatsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityIdentifier("stats.kpi.\(label.lowercased().replacingOccurrences(of: " ", with: "_"))")
     }
 
     private func gradeRow(_ label: String, count: UInt32, total: UInt32, color: Color) -> some View {
