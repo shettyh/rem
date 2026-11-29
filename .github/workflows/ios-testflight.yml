@@ -139,11 +139,29 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
           # `CODE_SIGNING_ALLOWED=NO` skips ProcessProductPackaging/CodeSign during
-          # archiving, which otherwise strips `RemApp.entitlements` (e.g.
-          # `com.apple.developer.applesignin`) before `-exportArchive` cloud-signs
-          # the app. Embed the target entitlements into the archived bundle so
-          # `xcodebuild -exportArchive` carries them into the distribution signature.
+          # archiving, which otherwise strips target entitlements (e.g.
+          # `com.apple.developer.applesignin` and `com.apple.security.application-groups`)
+          # before `-exportArchive` cloud-signs the app and embedded extensions.
+          # Embed entitlements and ad-hoc sign inside-out (PlugIns first, then main app)
+          # so `xcodebuild -exportArchive` carries them into the distribution signature.
           app_path="$RUNNER_TEMP/Rem.xcarchive/Products/Applications/rem.app"
+
+          for ext_spec in \
+            "RemWidgets.appex:ios/RemWidgets/Resources/RemWidgets.entitlements" \
+            "RemShareExtension.appex:ios/RemShareExtension/Resources/RemShareExtension.entitlements"
+          do
+            ext_name="${ext_spec%%:*}"
+            ext_entitlements="${ext_spec#*:}"
+            ext_path="$app_path/PlugIns/$ext_name"
+            test -d "$ext_path"
+            test -f "$ext_entitlements"
+            cp "$ext_entitlements" "$ext_path/archived-expanded-entitlements.xcent"
+            codesign --force --sign - \
+              --entitlements "$ext_entitlements" \
+              --generate-entitlement-der \
+              "$ext_path"
+          done
+
           entitlements_path="ios/RemApp/Resources/RemApp.entitlements"
           test -f "$entitlements_path"
           cp "$entitlements_path" "$app_path/archived-expanded-entitlements.xcent"
@@ -181,8 +199,38 @@ jobs:
           test "$build_ver" = "$EXPECTED_BUILD"
           test "$sdk_name" = "$expected_sdk"
           test "$non_exempt" = "false"
-          test "$device_families" = "Array{1}"
+          test "$device_families" = "Array{12}"
           grep -q "com.apple.developer.applesignin" <<< "$archived_entitlements"
+          grep -q "group.com.shettyh.rem" <<< "$archived_entitlements"
+
+          for ext_check in \
+            "RemWidgets.appex:com.shettyh.rem.widgets" \
+            "RemShareExtension.appex:com.shettyh.rem.share"
+          do
+            ext_name="${ext_check%%:*}"
+            expected_ext_id="${ext_check#*:}"
+            ext_path="$app_path/PlugIns/$ext_name"
+            ext_plist="$ext_path/Info.plist"
+            ext_privacy="$ext_path/PrivacyInfo.xcprivacy"
+            test -d "$ext_path"
+            test -f "$ext_plist"
+            test -f "$ext_privacy"
+            test -f "$ext_path/archived-expanded-entitlements.xcent"
+
+            ext_bundle_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$ext_plist")
+            ext_short_ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ext_plist")
+            ext_build_ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$ext_plist")
+            ext_device_families=$(/usr/libexec/PlistBuddy -c "Print :UIDeviceFamily" "$ext_plist" | tr -d '[:space:]')
+            ext_entitlements=$(codesign -d --entitlements :- "$ext_path" 2>/dev/null)
+            echo "Archived extension: $ext_bundle_id v$ext_short_ver ($ext_build_ver), UIDeviceFamily=$ext_device_families"
+            test "$ext_bundle_id" = "$expected_ext_id"
+            test "$ext_short_ver" = "$EXPECTED_VERSION"
+            test "$ext_build_ver" = "$EXPECTED_BUILD"
+            test "$ext_device_families" = "Array{12}"
+            grep -q "NSPrivacyAccessedAPICategoryUserDefaults" "$ext_privacy"
+            grep -q "1C8F.1" "$ext_privacy"
+            grep -q "group.com.shettyh.rem" <<< "$ext_entitlements"
+          done
 
       - name: Export and upload to TestFlight (Cloud Signing)
         if: ${{ !inputs.dry_run }}
@@ -235,6 +283,22 @@ jobs:
             echo "::error::Exported IPA is missing com.apple.developer.applesignin entitlement. Ensure Sign in with Apple is enabled for com.shettyh.rem in Apple Developer Portal."
             exit 1
           fi
+          if ! grep -q "group.com.shettyh.rem" <<< "$final_entitlements"; then
+            echo "::error::Exported IPA is missing group.com.shettyh.rem App Group entitlement. Ensure App Group group.com.shettyh.rem is enabled for com.shettyh.rem in Apple Developer Portal."
+            exit 1
+          fi
+
+          for ext_name in RemWidgets.appex RemShareExtension.appex; do
+            signed_ext="$signed_app/PlugIns/$ext_name"
+            test -d "$signed_ext"
+            test -f "$signed_ext/PrivacyInfo.xcprivacy"
+            codesign --verify --strict --verbose=2 "$signed_ext"
+            ext_final_entitlements=$(codesign -d --entitlements :- "$signed_ext" 2>/dev/null)
+            if ! grep -q "group.com.shettyh.rem" <<< "$ext_final_entitlements"; then
+              echo "::error::Exported extension $ext_name is missing group.com.shettyh.rem App Group entitlement. Ensure App Group group.com.shettyh.rem is enabled for com.shettyh.rem.widgets and com.shettyh.rem.share in Apple Developer Portal."
+              exit 1
+            fi
+          done
 
           export_plist="$RUNNER_TEMP/ExportOptions.plist"
           node tools/render-ios-export-options.mjs \

@@ -112,6 +112,7 @@ struct DeckOptionsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "Saving…" : "Save") {
@@ -119,11 +120,13 @@ struct DeckOptionsSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
         .tint(RemColor.accent)
         .remToastOverlay(appState: appState)
+        .modifier(DeckOptionsSheetPresentationModifier())
         .task {
             await loadDeck()
         }
@@ -169,6 +172,8 @@ struct DeckOptionsSheet: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .contentShape(Circle())
+                        .hoverEffect(.highlight)
                         .accessibilityLabel("Color \(hex)")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
@@ -233,6 +238,7 @@ struct DeckOptionsSheet: View {
                 .tint(RemColor.accent)
                 .controlSize(.small)
                 .disabled(!canOptimize || isOptimizing || isSaving)
+                .hoverEffect(.lift)
 
                 if hasWeights {
                     Button("Reset") {
@@ -241,6 +247,7 @@ struct DeckOptionsSheet: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(isOptimizing || isSaving)
+                    .hoverEffect(.highlight)
                 }
             }
         }
@@ -527,5 +534,16 @@ struct DeckOptionsSheet: View {
             fsrsStatus = try? await appState.store.getDeckFsrsStatus(deckId: deckId)
         }
         isOptimizing = false
+    }
+}
+
+private struct DeckOptionsSheetPresentationModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .presentationSizing(.form)
+        } else {
+            content
+        }
     }
 }

@@ -36,9 +36,17 @@
   /* type scale */
   --text-xs: 12px; --text-sm: 13px; --text-base: 14px;
   --text-lg: 17px; --text-xl: 21px; --text-2xl: 26px;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
-  --font-mono: 'Space Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Helvetica, Arial,
+    'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'PingFang SC', 'PingFang TC',
+    'Apple SD Gothic Neo', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Malgun Gothic',
+    'Noto Sans CJK JP', 'Noto Sans CJK SC', 'Noto Sans CJK TC', 'Noto Sans CJK KR', sans-serif;
+  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', 'Hiragino Mincho ProN',
+    'Songti SC', 'Songti TC', 'AppleMyungjo', 'Yu Mincho', 'SimSun', 'Batang',
+    'Noto Serif CJK JP', 'Noto Serif CJK SC', 'Noto Serif CJK TC', 'Noto Serif CJK KR', serif;
+  --font-mono: 'Space Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
+    'Liberation Mono', 'DejaVu Sans Mono', 'Hiragino Sans', 'PingFang SC', 'Apple SD Gothic Neo',
+    'BIZ UDGothic', 'Noto Sans Mono CJK JP', 'Noto Sans Mono CJK SC', 'Noto Sans Mono CJK KR',
+    monospace;
 
   /* shell metrics */
   --sidebar-w: 264px;

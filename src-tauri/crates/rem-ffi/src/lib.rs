@@ -25,9 +25,9 @@ pub use types::{
     BackupPreviewDto, CardDto, CardSearchHitDto, ConnectResultDto, CustomStudyModeDto,
     DailyActivityDto, DeckDto, DeckFsrsStatusDto, DeckSettingsDto, DeckSettingsPatchDto,
     DeckStatsDto, DeckSummaryDto, DraftSourceDto, EntitlementInfoDto, EntitlementStateDto,
-    GradeDto, GradeIntervalsDto, ImportResultDto, InsertionOrderDto, LeechActionDto,
-    LeechNoticeDto, OAuthProviderDto, OAuthStartDto, PokeAuthDto, RemFfiError, StatsDto,
-    StorageSummaryDto, StudyGradeOutcomeDto, StudyViewDto, SyncModeDto, SyncReportDto,
+    ForecastDayDto, GradeDto, GradeIntervalsDto, ImportResultDto, InsertionOrderDto,
+    LeechActionDto, LeechNoticeDto, OAuthProviderDto, OAuthStartDto, PokeAuthDto, RemFfiError,
+    StatsDto, StorageSummaryDto, StudyGradeOutcomeDto, StudyViewDto, SyncModeDto, SyncReportDto,
     SyncStatusDto, TodaySummaryDto,
 };
 
@@ -1934,5 +1934,169 @@ mod tests {
         assert_eq!(auth.server_url, "https://rem-sync.shettyh.fyi");
         assert_eq!(auth.access_token, "ios-jwt-123");
         assert_eq!(auth.device_id.len(), 8);
+    }
+
+    #[test]
+    fn ffi_stats_upcoming_7d_forecast_matches_core_and_filters_by_deck() {
+        let (_dir, client) = open_test_client();
+        let now = 1_764_600_000_000_i64;
+
+        // Empty collection still exposes 7 sequential forecast days with zero counts.
+        let empty = client.get_stats(None, 7, now).unwrap();
+        assert_eq!(empty.upcoming_7d.len(), 7);
+        assert!(empty.upcoming_7d.iter().all(|d| d.count == 0));
+        for pair in empty.upcoming_7d.windows(2) {
+            assert!(pair[0].timestamp_ms < pair[1].timestamp_ms);
+            assert!(pair[0].day < pair[1].day);
+        }
+
+        let languages = client.create_deck("Languages".into(), None, now).unwrap();
+        let japanese = client
+            .create_deck("Languages::Japanese".into(), None, now + 1)
+            .unwrap();
+        let rust = client.create_deck("Rust".into(), None, now + 2).unwrap();
+
+        let make_reviewed_due = |deck_id: &str, front: &str, due_ms: i64, suspended: bool| {
+            let card = client
+                .create_card(deck_id.to_owned(), front.into(), "Back".into(), vec![], now)
+                .unwrap();
+            let mut sched = rem_core::FsrsState::initial(now);
+            sched.state = 2;
+            sched.reps = 2;
+            sched.stability = 5.0;
+            sched.difficulty = 5.0;
+            sched.last_review = Some(now - MS_PER_DAY);
+            sched.due = due_ms;
+            client
+                .collection
+                .update_card(
+                    &card.id,
+                    CardPatch {
+                        scheduling: Some(sched),
+                        suspended: Some(suspended),
+                        ..CardPatch::default()
+                    },
+                    now + 5,
+                )
+                .unwrap();
+            card
+        };
+
+        // Languages::Japanese cards: overdue (day 0), +1d (day 1), +6d (day 6), +10d (outside 7d),
+        // suspended due tomorrow (excluded), and a brand-new card (excluded).
+        make_reviewed_due(&japanese.id, "Overdue", now - MS_PER_DAY, false);
+        make_reviewed_due(&japanese.id, "Tomorrow", now + MS_PER_DAY, false);
+        make_reviewed_due(&japanese.id, "Day 6", now + 6 * MS_PER_DAY, false);
+        make_reviewed_due(&japanese.id, "Day 10", now + 10 * MS_PER_DAY, false);
+        make_reviewed_due(&japanese.id, "Suspended", now + MS_PER_DAY, true);
+        client
+            .create_card(
+                japanese.id.clone(),
+                "New unreviewed".into(),
+                "Back".into(),
+                vec![],
+                now,
+            )
+            .unwrap();
+
+        // Rust deck cards: due now (day 0) and +3d (day 3).
+        make_reviewed_due(&rust.id, "Rust due now", now, false);
+        make_reviewed_due(&rust.id, "Rust day 3", now + 3 * MS_PER_DAY, false);
+
+        // Global stats match rem-core's `upcoming_7d` 1-to-1.
+        let global = client.get_stats(None, 30, now).unwrap();
+        let core_global = client.collection.compute_stats(None, 30, now).unwrap();
+        let expected_global: Vec<ForecastDayDto> = core_global
+            .upcoming_7d
+            .into_iter()
+            .map(|d| ForecastDayDto {
+                day: d.day,
+                timestamp_ms: d.timestamp_ms,
+                count: d.count,
+            })
+            .collect();
+        assert_eq!(global.upcoming_7d, expected_global);
+        let global_counts: Vec<u32> = global.upcoming_7d.iter().map(|d| d.count).collect();
+        assert_eq!(global_counts, vec![2, 1, 0, 1, 0, 0, 1]);
+
+        // Parent deck rolls up child deck (`Languages::Japanese`) and excludes `Rust`.
+        let parent_stats = client.get_stats(Some(languages.id), 30, now).unwrap();
+        let parent_counts: Vec<u32> = parent_stats.upcoming_7d.iter().map(|d| d.count).collect();
+        assert_eq!(parent_counts, vec![1, 1, 0, 0, 0, 0, 1]);
+
+        // Single leaf deck (`Rust`) includes only its scheduled cards.
+        let rust_stats = client.get_stats(Some(rust.id), 30, now).unwrap();
+        let rust_counts: Vec<u32> = rust_stats.upcoming_7d.iter().map(|d| d.count).collect();
+        assert_eq!(rust_counts, vec![1, 0, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn ffi_search_cards_supports_cjk_furigana_and_mixed_queries() {
+        let (_dir, client) = open_test_client();
+        let now = 1_764_600_000_000_i64;
+        let deck = client
+            .create_deck("Multilingual".into(), None, now)
+            .unwrap();
+
+        let ja = client
+            .create_card(
+                deck.id.clone(),
+                "{答|こた}えに{丸|まる}をつける".into(),
+                "Rustで非同期処理を書く".into(),
+                vec!["日本語".into()],
+                now + 1,
+            )
+            .unwrap();
+        let zh = client
+            .create_card(
+                deck.id.clone(),
+                "人工智能和机器学习".into(),
+                "AI and machine learning".into(),
+                vec!["中文".into()],
+                now + 2,
+            )
+            .unwrap();
+        let ko = client
+            .create_card(
+                deck.id.clone(),
+                "한국어 공부를 시작했습니다".into(),
+                "Started studying Korean".into(),
+                vec!["한국어".into()],
+                now + 3,
+            )
+            .unwrap();
+
+        assert_eq!(
+            client.search_cards("答えに丸".into(), None, 20).unwrap()[0]
+                .card
+                .id,
+            ja.id
+        );
+        assert_eq!(
+            client
+                .search_cards("こたえにまる".into(), None, 20)
+                .unwrap()[0]
+                .card
+                .id,
+            ja.id
+        );
+        assert_eq!(
+            client.search_cards("Rust 非同期".into(), None, 20).unwrap()[0]
+                .card
+                .id,
+            ja.id
+        );
+        assert_eq!(
+            client.search_cards("机器学习".into(), None, 20).unwrap()[0]
+                .card
+                .id,
+            zh.id
+        );
+        assert_eq!(
+            client.search_cards("공부".into(), None, 20).unwrap()[0]
+                .card
+                .id,
+            ko.id
+        );
     }
 }

@@ -173,6 +173,99 @@ enum RemRadius {
     static let lg: CGFloat = 14
 }
 
+enum RemLayout {
+    /// Unified Quiet Paper readable column width across Today, Lists, Stats, and Review
+    /// on iPad and unfolded iPhone Duo so switching destinations keeps a consistent spine.
+    static let contentMeasure: CGFloat = 760
+    /// Reading measure for review cards, Today, and capture on 7.6"–13" displays.
+    static let readingMeasure: CGFloat = contentMeasure
+    /// Comfortable max width for inset-grouped lists and analytics on iPad / unfolded iPhone Duo.
+    static let wideContentMeasure: CGFloat = contentMeasure
+    /// Default horizontal inset used by UIKit `.insetGrouped` lists/forms.
+    static let defaultInsetGroupedMargin: CGFloat = 20
+
+    /// Horizontal content margin needed to center content within `maxContentWidth` while
+    /// preserving `minimumPadding` on compact displays (iPhone, folded Duo, narrow Split View).
+    static func adaptiveHorizontalMargin(
+        for containerWidth: CGFloat,
+        maxContentWidth: CGFloat = wideContentMeasure,
+        minimumPadding: CGFloat = 0
+    ) -> CGFloat {
+        guard containerWidth > maxContentWidth else { return minimumPadding }
+        return max(minimumPadding, floor((containerWidth - maxContentWidth) / 2.0))
+    }
+}
+
+struct RemReadableMeasureModifier: ViewModifier {
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+struct RemReadableListMarginsModifier: ViewModifier {
+    let maxWidth: CGFloat
+    @State private var containerWidth: CGFloat = 0
+    @State private var leadingSafeInset: CGFloat = 0
+    @State private var trailingSafeInset: CGFloat = 0
+
+    private var centeredHorizontalMargin: CGFloat? {
+        // Never override scroll content margins when an overlay sidebar or wide horizontal
+        // safe area is active, so UIKit's leading safe-area inset is never clobbered.
+        guard leadingSafeInset <= 44, trailingSafeInset <= 44 else { return nil }
+        let extraMargin = RemLayout.adaptiveHorizontalMargin(
+            for: containerWidth,
+            maxContentWidth: maxWidth,
+            minimumPadding: 0
+        )
+        // Only apply when the centered margin exceeds UIKit's default ~20pt inset-grouped margin,
+        // avoiding the 1–19pt margin cliff when widths are just above `maxWidth` (e.g. 761–800pt).
+        guard extraMargin > RemLayout.defaultInsetGroupedMargin else { return nil }
+        return extraMargin
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { updateMetrics(from: proxy) }
+                        .onChange(of: proxy.size.width) { _, _ in updateMetrics(from: proxy) }
+                        .onChange(of: proxy.safeAreaInsets) { _, _ in updateMetrics(from: proxy) }
+                }
+            )
+            .contentMargins(.horizontal, centeredHorizontalMargin, for: .scrollContent)
+    }
+
+    private func updateMetrics(from proxy: GeometryProxy) {
+        let width = proxy.size.width
+        let leading = proxy.safeAreaInsets.leading
+        let trailing = proxy.safeAreaInsets.trailing
+        if abs(containerWidth - width) > 0.5 {
+            containerWidth = width
+        }
+        if abs(leadingSafeInset - leading) > 0.5 {
+            leadingSafeInset = leading
+        }
+        if abs(trailingSafeInset - trailing) > 0.5 {
+            trailingSafeInset = trailing
+        }
+    }
+}
+
+extension View {
+    func remReadableMeasure(_ maxWidth: CGFloat = RemLayout.readingMeasure) -> some View {
+        modifier(RemReadableMeasureModifier(maxWidth: maxWidth))
+    }
+
+    func remReadableListMargins(maxWidth: CGFloat = RemLayout.wideContentMeasure) -> some View {
+        modifier(RemReadableListMarginsModifier(maxWidth: maxWidth))
+    }
+}
+
 enum RemDocs {
     static let selfHostingGuideURL = URL(string: "https://github.com/shettyh/rem/blob/main/sync-server/README.md")!
     static let privacyPolicyURL = URL(string: "https://rem-sync.shettyh.fyi/privacy")!
@@ -310,10 +403,11 @@ struct RemGradeButtonStyle: ButtonStyle {
 struct RemToastOverlayModifier: ViewModifier {
     @Bindable var appState: AppState
     var enabled: Bool = true
+    var bottomPadding: CGFloat = 16
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .top) {
+            .overlay(alignment: .bottom) {
                 if enabled, let toast = appState.toastMessage {
                     HStack(spacing: 10) {
                         Text(toast)
@@ -331,10 +425,11 @@ struct RemToastOverlayModifier: ViewModifier {
                     .padding(.vertical, 11)
                     .background(RemColor.text)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
+                    .shadow(color: Color.black.opacity(0.18), radius: 14, y: 4)
+                    .frame(maxWidth: 480)
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.bottom, bottomPadding)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture {
                         appState.toastMessage = nil
                     }
@@ -345,8 +440,12 @@ struct RemToastOverlayModifier: ViewModifier {
 }
 
 extension View {
-    func remToastOverlay(appState: AppState, enabled: Bool = true) -> some View {
-        modifier(RemToastOverlayModifier(appState: appState, enabled: enabled))
+    func remToastOverlay(
+        appState: AppState,
+        enabled: Bool = true,
+        bottomPadding: CGFloat = 16
+    ) -> some View {
+        modifier(RemToastOverlayModifier(appState: appState, enabled: enabled, bottomPadding: bottomPadding))
     }
 }
 

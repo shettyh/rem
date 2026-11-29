@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
+import { FileOpenImportHost } from '../features/decks/FileOpenImportHost'
 import { SearchModal } from './SearchModal'
 import { Sidebar } from './Sidebar'
 import {
@@ -65,6 +66,7 @@ export function Layout() {
         />
       )}
       <main className="content">
+        <FileOpenImportHost />
         <Outlet />
       </main>
       <SearchModal open={searchOpen} onClose={closeSearch} />

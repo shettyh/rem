@@ -6,8 +6,10 @@ struct DeckDetailView: View {
     var onNavigateToDeck: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var cards: [CardDto] = []
     @State private var hasLoadedCards: Bool = false
+    @State private var loadedDeckId: String?
     @State private var searchText: String = ""
     @State private var selectedTag: String = "All"
     @State private var showCustomStudy: Bool = false
@@ -103,104 +105,278 @@ struct DeckDetailView: View {
         }
     }
 
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    private var summaryMetadataText: String {
+        let total = rolledUpTotalCards
+        let cardLabel = "\(total) \(total == 1 ? "card" : "cards")"
+        let newPart = rolledUpNewDueCount > 0 ? " · \(rolledUpNewDueCount) new" : ""
+        let duePart = rolledUpDueCount > 0 ? " · \(rolledUpDueCount) due" : (total == 0 ? "" : " · All caught up")
+        return "\(cardLabel)\(duePart)\(newPart)"
+    }
+
+    private var shouldShowListHeaderSection: Bool {
+        if isRegularWidth {
+            return !ancestors.isEmpty || allTags.count > 1
+        }
+        return true
+    }
+
     var body: some View {
+        Group {
+            if deckSummary == nil && appState.todaySummary != nil {
+                ContentUnavailableView {
+                    Label("Deck unavailable", systemImage: "rectangle.stack")
+                } description: {
+                    Text("This deck is no longer available. Choose another deck to continue.")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RemColor.groupedBg)
+            } else {
+                deckListContent
+            }
+        }
+        .navigationTitle(leafTitle)
+        .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
+        .modifier(CompactDeckSearchableModifier(isEnabled: !isRegularWidth, searchText: $searchText))
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    appState.openQuickCapture(deckId: deckId) {
+                        Task { await loadCards() }
+                    }
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("New card")
+                .disabled(deckSummary == nil && appState.todaySummary != nil)
+
+                Menu {
+                    Button {
+                        newSubdeckName = ""
+                        showAddSubdeckAlert = true
+                    } label: {
+                        Label("New subdeck", systemImage: "folder.badge.plus")
+                    }
+
+                    Button {
+                        showCustomStudy = true
+                    } label: {
+                        Label("Custom study", systemImage: "sparkles")
+                    }
+
+                    Button {
+                        appState.openEditDeck(deckId: deckId) {
+                            dismiss()
+                        }
+                    } label: {
+                        Label("Edit deck", systemImage: "slider.horizontal.3")
+                    }
+
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label(
+                            hasSubdecks ? "Delete deck & subdecks" : "Delete deck",
+                            systemImage: "trash"
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Deck actions")
+                .disabled(deckSummary == nil && appState.todaySummary != nil)
+            }
+        }
+        .alert("New subdeck", isPresented: $showAddSubdeckAlert) {
+            TextField("Subdeck name", text: $newSubdeckName)
+            Button("Create") {
+                let child = newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !child.isEmpty, let parentName = deckSummary?.name else { return }
+                let color = deckSummary?.color ?? RemColor.deckPalette[0]
+                Task {
+                    _ = await appState.createDeck(
+                        name: "\(parentName)\(DeckTreeBuilder.separator)\(child)",
+                        color: color
+                    )
+                }
+            }
+            .disabled(newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Creates a subdeck inside \"\(leafTitle)\".")
+        }
+        .onChange(of: deckSummary?.id) { _, newValue in
+            if newValue == nil && appState.todaySummary != nil {
+                dismiss()
+            }
+        }
+        .task(id: deckId) {
+            if loadedDeckId != deckId {
+                loadedDeckId = deckId
+                cards = []
+                hasLoadedCards = false
+                selectedTag = "All"
+                searchText = ""
+            }
+            if deckSummary == nil && appState.todaySummary != nil {
+                dismiss()
+                return
+            }
+            appState.activeDeckId = deckId
+            await loadCards()
+        }
+        .onChange(of: appState.dataVersion) { _, _ in
+            guard deckSummary != nil else { return }
+            Task { await loadCards() }
+        }
+        .sheet(
+            isPresented: $showCustomStudy,
+            onDismiss: {
+                if let spec = pendingCustomStudy {
+                    pendingCustomStudy = nil
+                    appState.startCustomStudy(
+                        deckId: deckId,
+                        mode: spec.mode,
+                        amount: spec.amount
+                    )
+                }
+            }
+        ) {
+            CustomStudySheet(deckName: deckSummary?.name ?? "Deck") { spec in
+                pendingCustomStudy = spec
+            }
+            .trackChildModalPresentation(in: appState)
+        }
+        .alert(deleteCopy.title, isPresented: $showDeleteConfirm) {
+            Button(deleteCopy.confirmLabel, role: .destructive) {
+                Task {
+                    await appState.deleteDeck(id: deckId)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(deleteCopy.message)
+        }
+        .alert(
+            "Delete card?",
+            isPresented: Binding(
+                get: { cardPendingDelete != nil },
+                set: { if !$0 { cardPendingDelete = nil } }
+            )
+        ) {
+            if let card = cardPendingDelete {
+                Button("Delete", role: .destructive) {
+                    cardPendingDelete = nil
+                    Task { await deleteCard(card) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                cardPendingDelete = nil
+            }
+        } message: {
+            Text("This permanently deletes the card and its review history.")
+        }
+    }
+
+    @ViewBuilder
+    private var deckListContent: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !ancestors.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
-                                    if idx > 0 {
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(RemColor.faint)
-                                    }
-                                    if let parentId = crumb.deckId, let onNavigateToDeck {
-                                        Button {
-                                            onNavigateToDeck(parentId)
-                                        } label: {
+            if shouldShowListHeaderSection {
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !ancestors.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
+                                        if idx > 0 {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(RemColor.faint)
+                                        }
+                                        if let parentId = crumb.deckId, let onNavigateToDeck {
+                                            Button {
+                                                onNavigateToDeck(parentId)
+                                            } label: {
+                                                Text(crumb.label)
+                                                    .font(.caption.weight(.medium))
+                                                    .foregroundStyle(RemColor.muted)
+                                                    .lineLimit(1)
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 2)
+                                            }
+                                            .buttonStyle(.borderless)
+                                            .hoverEffect(.highlight)
+                                        } else {
                                             Text(crumb.label)
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(RemColor.muted)
                                                 .lineLimit(1)
                                                 .padding(.vertical, 2)
                                         }
-                                        .buttonStyle(.borderless)
-                                    } else {
-                                        Text(crumb.label)
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(RemColor.muted)
-                                            .lineLimit(1)
-                                            .padding(.vertical, 2)
                                     }
                                 }
+                                .padding(.vertical, 2)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
-                            .padding(.vertical, 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    HStack(alignment: .center, spacing: 10) {
-                        if hasSubdecks {
-                            Image(systemName: "folder")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(RemColor.muted)
-                        } else if let colorHex = deckSummary?.color {
-                            Circle()
-                                .fill(Color(hexString: colorHex))
-                                .frame(width: 9, height: 9)
                         }
 
-                        if deckSummary != nil {
-                            let total = rolledUpTotalCards
-                            let cardLabel = "\(total) \(total == 1 ? "card" : "cards")"
-                            let newPart = rolledUpNewDueCount > 0 ? " · \(rolledUpNewDueCount) new" : ""
-                            let duePart = rolledUpDueCount > 0 ? " · \(rolledUpDueCount) due" : (total == 0 ? "" : " · All caught up")
-                            Text("\(cardLabel)\(duePart)\(newPart)")
-                                .font(.footnote)
-                                .foregroundStyle(RemColor.muted)
-                        }
+                        if !isRegularWidth {
+                            HStack(alignment: .center, spacing: 10) {
+                                deckIndicatorIcon
 
-                        Spacer(minLength: 8)
+                                if deckSummary != nil {
+                                    Text(summaryMetadataText)
+                                        .font(.footnote)
+                                        .foregroundStyle(RemColor.muted)
+                                }
 
-                        if rolledUpDueCount > 0 {
-                            Button("Study (\(rolledUpDueCount))") {
-                                appState.startStudy(deckId: deckId)
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .tint(RemColor.accent)
-                        }
-                    }
+                                Spacer(minLength: 8)
 
-                    if allTags.count > 1 {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(allTags, id: \.self) { tag in
-                                    let active = selectedTag == tag
-                                    Button {
-                                        selectedTag = tag
-                                    } label: {
-                                        Text(tag == "All" ? "All" : "#\(tag)")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(active ? RemColor.bg : RemColor.muted)
-                                            .padding(.horizontal, 11)
-                                            .padding(.vertical, 6)
-                                            .background(active ? RemColor.text : RemColor.surface)
-                                            .clipShape(Capsule())
-                                            .overlay(
-                                                Capsule().strokeBorder(active ? RemColor.text : RemColor.border, lineWidth: 1)
-                                            )
+                                if rolledUpDueCount > 0 {
+                                    Button("Study (\(rolledUpDueCount))") {
+                                        appState.startStudy(deckId: deckId)
                                     }
-                                    .buttonStyle(.plain)
+                                    .font(.subheadline.weight(.semibold))
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(RemColor.accent)
+                                    .hoverEffect(.lift)
                                 }
                             }
                         }
+
+                        if allTags.count > 1 {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(allTags, id: \.self) { tag in
+                                        let active = selectedTag == tag
+                                        Button {
+                                            selectedTag = tag
+                                        } label: {
+                                            Text(tag == "All" ? "All" : "#\(tag)")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(active ? RemColor.bg : RemColor.muted)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(active ? RemColor.text : RemColor.surface)
+                                                .clipShape(Capsule())
+                                                .overlay(
+                                                    Capsule().strokeBorder(active ? RemColor.text : RemColor.border, lineWidth: 1)
+                                                )
+                                                .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .hoverEffect(.highlight)
+                                    }
+                                }
+                            }
+                        }
                     }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 6, trailing: 4))
+                    .listRowBackground(Color.clear)
                 }
-                .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 6, trailing: 4))
-                .listRowBackground(Color.clear)
             }
 
             if !directSubdecks.isEmpty {
@@ -222,6 +398,7 @@ struct DeckDetailView: View {
                                 iconSlotWidth: subdecksHaveNested ? 16 : nil
                             )
                         }
+                        .hoverEffect(.highlight)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             if child.dueCount > 0 {
                                 Button {
@@ -274,12 +451,17 @@ struct DeckDetailView: View {
                                 }
                                 .font(.footnote.weight(.semibold))
                                 .tint(RemColor.accent)
+                                .hoverEffect(.highlight)
                             }
                         } else if cards.isEmpty {
                             ContentUnavailableView {
                                 Label("No cards in this deck", systemImage: "rectangle.on.rectangle")
                             } description: {
-                                Text("Tap + above to add your first card.")
+                                Text(
+                                    isRegularWidth
+                                        ? "Add your first card below, use the compose button above, or press ⌘N."
+                                        : "Add your first card below or use the compose button above."
+                                )
                             } actions: {
                                 Button("New card") {
                                     appState.openQuickCapture(deckId: deckId) {
@@ -288,6 +470,7 @@ struct DeckDetailView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(RemColor.accent)
+                                .hoverEffect(.lift)
                             }
                         } else {
                             ContentUnavailableView {
@@ -299,6 +482,7 @@ struct DeckDetailView: View {
                                     selectedTag = "All"
                                 }
                                 .buttonStyle(.bordered)
+                                .hoverEffect(.highlight)
                             }
                         }
                     }
@@ -344,138 +528,104 @@ struct DeckDetailView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(RemColor.groupedBg)
-        .navigationTitle(leafTitle)
-        .navigationBarTitleDisplayMode(.large)
-        .searchable(text: $searchText, prompt: "Filter cards in deck")
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        newSubdeckName = ""
-                        showAddSubdeckAlert = true
-                    } label: {
-                        Label("New subdeck", systemImage: "folder.badge.plus")
-                    }
+        .remReadableListMargins()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isRegularWidth, deckSummary != nil {
+                regularStickyHeaderBar
+            }
+        }
+    }
 
-                    Button {
-                        showCustomStudy = true
-                    } label: {
-                        Label("Custom study", systemImage: "sparkles")
-                    }
+    @ViewBuilder
+    private var deckIndicatorIcon: some View {
+        if hasSubdecks {
+            Image(systemName: "folder")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(RemColor.muted)
+        } else if let colorHex = deckSummary?.color {
+            Circle()
+                .fill(Color(hexString: colorHex))
+                .frame(width: 9, height: 9)
+        }
+    }
 
-                    Button {
-                        appState.openEditDeck(deckId: deckId) {
-                            dismiss()
-                        }
-                    } label: {
-                        Label("Edit deck", systemImage: "slider.horizontal.3")
-                    }
+    private var regularStickyHeaderBar: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 8) {
+                    deckIndicatorIcon
 
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label(
-                            hasSubdecks ? "Delete deck & subdecks" : "Delete deck",
-                            systemImage: "trash"
-                        )
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
+                    Text(summaryMetadataText)
+                        .font(.subheadline)
+                        .foregroundStyle(RemColor.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                .accessibilityLabel("Deck actions")
 
+                Spacer(minLength: 12)
+
+                if !cards.isEmpty || !trimmedSearchText.isEmpty {
+                    regularInlineFilterField
+                }
+
+                if rolledUpDueCount > 0 {
+                    Button {
+                        appState.startStudy(deckId: deckId)
+                    } label: {
+                        Label("Study (\(rolledUpDueCount))", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .tint(RemColor.accent)
+                    .hoverEffect(.lift)
+                } else if rolledUpTotalCards > 0 {
+                    RemPillBadge(text: "✓ All caught up", tone: .good)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+
+            Divider().overlay(RemColor.border)
+        }
+        .background(RemColor.chrome)
+    }
+
+    private var regularInlineFilterField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(RemColor.muted)
+                .accessibilityHidden(true)
+
+            TextField("Filter cards in deck", text: $searchText)
+                .font(.subheadline)
+                .foregroundStyle(RemColor.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+
+            if !searchText.isEmpty {
                 Button {
-                    appState.openQuickCapture(deckId: deckId) {
-                        Task { await loadCards() }
-                    }
+                    searchText = ""
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(RemColor.faint)
                 }
-                .accessibilityLabel("New card")
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Clear filter")
             }
         }
-        .alert("New subdeck", isPresented: $showAddSubdeckAlert) {
-            TextField("Subdeck name", text: $newSubdeckName)
-            Button("Create") {
-                let child = newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !child.isEmpty, let parentName = deckSummary?.name else { return }
-                let color = deckSummary?.color ?? RemColor.deckPalette[0]
-                Task {
-                    _ = await appState.createDeck(
-                        name: "\(parentName)\(DeckTreeBuilder.separator)\(child)",
-                        color: color
-                    )
-                }
-            }
-            .disabled(newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Creates a subdeck inside \"\(leafTitle)\".")
-        }
-        .onChange(of: deckSummary?.id) { _, newValue in
-            if newValue == nil && appState.todaySummary != nil {
-                dismiss()
-            }
-        }
-        .onAppear {
-            if deckSummary == nil && appState.todaySummary != nil {
-                dismiss()
-                return
-            }
-            appState.activeDeckId = deckId
-            Task { await loadCards() }
-        }
-        .onDisappear {
-            if appState.activeDeckId == deckId {
-                appState.activeDeckId = nil
-            }
-        }
-        .sheet(
-            isPresented: $showCustomStudy,
-            onDismiss: {
-                if let spec = pendingCustomStudy {
-                    pendingCustomStudy = nil
-                    appState.startCustomStudy(
-                        deckId: deckId,
-                        mode: spec.mode,
-                        amount: spec.amount
-                    )
-                }
-            }
-        ) {
-            CustomStudySheet(deckName: deckSummary?.name ?? "Deck") { spec in
-                pendingCustomStudy = spec
-            }
-        }
-        .alert(deleteCopy.title, isPresented: $showDeleteConfirm) {
-            Button(deleteCopy.confirmLabel, role: .destructive) {
-                Task {
-                    await appState.deleteDeck(id: deckId)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(deleteCopy.message)
-        }
-        .alert(
-            "Delete card?",
-            isPresented: Binding(
-                get: { cardPendingDelete != nil },
-                set: { if !$0 { cardPendingDelete = nil } }
-            )
-        ) {
-            if let card = cardPendingDelete {
-                Button("Delete", role: .destructive) {
-                    cardPendingDelete = nil
-                    Task { await deleteCard(card) }
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                cardPendingDelete = nil
-            }
-        } message: {
-            Text("This permanently deletes the card and its review history.")
-        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minWidth: 160, maxWidth: 230)
+        .background(RemColor.surface)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule().strokeBorder(RemColor.border, lineWidth: 1)
+        )
     }
 
     private func loadCards() async {
@@ -615,6 +765,7 @@ struct CardBrowserRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
@@ -631,5 +782,18 @@ struct CardBrowserRow: View {
         }
         let days = max(1, Int(round(Double(card.due - nowMs) / 86_400_000.0)))
         return RemPillBadge(text: "\(days)d", tone: .neutral)
+    }
+}
+
+private struct CompactDeckSearchableModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var searchText: String
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.searchable(text: $searchText, prompt: "Filter cards in deck")
+        } else {
+            content
+        }
     }
 }

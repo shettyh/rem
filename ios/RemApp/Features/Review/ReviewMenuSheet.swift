@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Compact native inspector sheet showing FSRS scheduling details for the current card.
+/// Compact native inspector sheet / iPad popover showing FSRS scheduling details for the current card.
 struct ReviewCardInfoSheet: View {
     let card: CardDto
     let deckName: String?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         NavigationStack {
@@ -65,12 +66,15 @@ struct ReviewCardInfoSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
+                        .keyboardShortcut(.escape, modifiers: [])
                 }
             }
         }
         .tint(RemColor.accent)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        .modifier(ReviewCardInfoPresentationModifier(
+            isRegularWidth: horizontalSizeClass == .regular,
+            hasProvenance: card.hasProvenance
+        ))
     }
 
     private var stateLabel: String {
@@ -105,5 +109,26 @@ struct ReviewCardInfoSheet: View {
     private func formattedDate(_ epochMs: Int64) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(epochMs) / 1000.0)
         return date.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+private struct ReviewCardInfoPresentationModifier: ViewModifier {
+    let isRegularWidth: Bool
+    let hasProvenance: Bool
+
+    func body(content: Content) -> some View {
+        if isRegularWidth {
+            content
+                .frame(
+                    minWidth: 340,
+                    idealWidth: 360,
+                    minHeight: 380,
+                    idealHeight: hasProvenance ? 460 : 380
+                )
+        } else {
+            content
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 }

@@ -195,8 +195,11 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlaceholderTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? UIScreen.main.bounds.width - 40
-        let target = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        let fallbackWidth = uiView.bounds.width > 1
+            ? uiView.bounds.width
+            : (uiView.superview?.bounds.width ?? 320)
+        let width = max(1, proposal.width ?? fallbackWidth)
+        let target = CGSize(width: width, height: .greatestFiniteMagnitude)
         let measured = uiView.sizeThatFits(target)
         return CGSize(width: width, height: max(minHeight, ceil(measured.height)))
     }
@@ -269,6 +272,14 @@ final class PlaceholderTextView: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var bounds: CGRect {
+        didSet {
+            if abs(bounds.width - oldValue.width) > 0.5 {
+                invalidateIntrinsicContentSize()
+            }
+        }
     }
 
     override func layoutSubviews() {

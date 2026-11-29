@@ -10,6 +10,7 @@ struct QuickCaptureSheet: View {
     let onSaved: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedDeckId: String = ""
     @State private var front: String = ""
@@ -31,6 +32,10 @@ struct QuickCaptureSheet: View {
 
     @State private var frontController = MarkdownFieldController()
     @State private var backController = MarkdownFieldController()
+
+    private var areCaptureShortcutsEnabled: Bool {
+        occlusionEditorDraft == nil && !showDeleteConfirm
+    }
 
     enum ActiveEditorField {
         case front
@@ -83,20 +88,28 @@ struct QuickCaptureSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if isPreview {
-                        previewCanvas
-                    } else {
-                        paperCanvas
+            GeometryReader { geo in
+                let shortHeight = geo.size.height < 640
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if isPreview {
+                            previewCanvas
+                        } else {
+                            paperCanvas(compactHeight: shortHeight)
+                        }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, shortHeight ? 4 : 8)
+                    .padding(.bottom, shortHeight ? 18 : 28)
+                    .remReadableMeasure(RemLayout.readingMeasure)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
+                .environment(\.remViewportHeight, geo.size.height)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(RemColor.bg)
+            .background {
+                captureKeyboardShortcuts
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -104,6 +117,7 @@ struct QuickCaptureSheet: View {
                         dismissKeyboard()
                         dismiss()
                     }
+                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 }
                 ToolbarItem(placement: .principal) {
                     deckPickerPill
@@ -114,6 +128,7 @@ struct QuickCaptureSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
+                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -126,7 +141,8 @@ struct QuickCaptureSheet: View {
             .animation(.easeOut(duration: 0.15), value: isFormatBarMode)
         }
         .tint(RemColor.accent)
-        .remToastOverlay(appState: appState)
+        .modifier(QuickCapturePresentationSizingModifier())
+        .remToastOverlay(appState: appState, bottomPadding: showKeyboardBar ? 58 : 16)
         .onAppear {
             if let card = editingCard {
                 selectedDeckId = card.deckId
@@ -149,7 +165,7 @@ struct QuickCaptureSheet: View {
             guard let item else { return }
             Task { await startOcclusionFromPhoto(item) }
         }
-        .sheet(isPresented: Binding(
+        .fullScreenCover(isPresented: Binding(
             get: { occlusionEditorDraft != nil },
             set: { if !$0 { occlusionEditorDraft = nil } }
         )) {
@@ -179,6 +195,31 @@ struct QuickCaptureSheet: View {
         } message: {
             Text("This permanently deletes the card and its review history.")
         }
+    }
+
+    @ViewBuilder
+    private var captureKeyboardShortcuts: some View {
+        Group {
+            if occlusionEditorDraft == nil && !showDeleteConfirm {
+                if !isPreview && activeEditorField != nil {
+                    Button("Bold") { applyFormat(.bold) }
+                        .keyboardShortcut("b", modifiers: .command)
+                    Button("Italic") { applyFormat(.italic) }
+                        .keyboardShortcut("i", modifiers: .command)
+                    Button("Inline code") { applyFormat(.inlineCode) }
+                        .keyboardShortcut("e", modifiers: .command)
+                    if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+                        Button("Cloze deletion") {
+                            applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
+                        }
+                        .keyboardShortcut("c", modifiers: [.command, .shift])
+                    }
+                }
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Header
@@ -233,7 +274,7 @@ struct QuickCaptureSheet: View {
 
     // MARK: - Unified Paper Canvas
 
-    private var paperCanvas: some View {
+    private func paperCanvas(compactHeight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(isOcclusionNote ? "IMAGE OCCLUSION" : (isClozeNote ? "CLOZE TEXT" : "QUESTION"))
@@ -251,11 +292,12 @@ struct QuickCaptureSheet: View {
                             .background(RemColor.accentTint)
                             .clipShape(Capsule())
                     }
+                    .hoverEffect(.highlight)
                     .padding(.trailing, 6)
                 }
                 previewTogglePill
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, compactHeight ? 6 : 8)
 
             if let doc = occlusionDoc {
                 VStack(alignment: .leading, spacing: 10) {
@@ -297,7 +339,7 @@ struct QuickCaptureSheet: View {
                     text: $front,
                     placeholder: "What do you want to remember? Use {{c1::...}} for cloze.",
                     font: .systemFont(ofSize: 19, weight: .semibold),
-                    minHeight: 54,
+                    minHeight: compactHeight ? 42 : 54,
                     controller: frontController,
                     onFocusChange: { focused in
                         if focused {
@@ -337,24 +379,24 @@ struct QuickCaptureSheet: View {
                 .padding(.vertical, 6)
                 .background(RemColor.accentTint)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .padding(.top, 10)
+                .padding(.top, compactHeight ? 6 : 10)
             }
 
             Divider()
                 .overlay(RemColor.border)
-                .padding(.vertical, 16)
+                .padding(.vertical, compactHeight ? 10 : 16)
 
             Text((isClozeNote || isOcclusionNote) ? "EXTRA (OPTIONAL)" : "ANSWER")
                 .font(.system(size: 10.5, weight: .bold))
                 .tracking(0.8)
                 .foregroundStyle(RemColor.faint)
-                .padding(.bottom, 8)
+                .padding(.bottom, compactHeight ? 6 : 8)
 
             AutoSizingMarkdownTextView(
                 text: $back,
                 placeholder: (isClozeNote || isOcclusionNote) ? "Optional extra context shown after reveal…" : "Write a concise recall answer…",
                 font: .systemFont(ofSize: 15.5, weight: .regular),
-                minHeight: 110,
+                minHeight: compactHeight ? 68 : 110,
                 controller: backController,
                 onFocusChange: { focused in
                     if focused {
@@ -384,11 +426,11 @@ struct QuickCaptureSheet: View {
                     }
                     .padding(.vertical, 2)
                 }
-                .padding(.top, 14)
+                .padding(.top, compactHeight ? 10 : 14)
             }
 
             tagsRow
-                .padding(.top, 18)
+                .padding(.top, compactHeight ? 10 : 18)
 
             if isEditing {
                 Button(role: .destructive) {
@@ -400,7 +442,7 @@ struct QuickCaptureSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
-                .padding(.top, 20)
+                .padding(.top, compactHeight ? 12 : 20)
             }
         }
     }
@@ -431,6 +473,9 @@ struct QuickCaptureSheet: View {
             )
         }
         .buttonStyle(.plain)
+        .contentShape(Capsule())
+        .hoverEffect(.highlight)
+        .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut("p", modifiers: .command) : nil)
     }
 
     private var tagsRow: some View {
@@ -532,21 +577,137 @@ struct QuickCaptureSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Single-Row Morphing Keyboard Bar (44pt)
+    // MARK: - Single-Row Morphing Keyboard Bar (44pt compact / 42pt regular)
 
     private var morphingKeyboardBar: some View {
-        VStack(spacing: 0) {
+        let barHeight: CGFloat = horizontalSizeClass == .regular ? 42 : 44
+        return VStack(spacing: 0) {
             Divider().overlay(RemColor.border)
             HStack(spacing: 4) {
-                if isFormatBarMode {
+                if horizontalSizeClass == .regular {
+                    regularFormattingBarContent
+                } else if isFormatBarMode {
                     formatBarContent
                 } else {
                     typingBarContent
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 44)
+            .frame(height: barHeight)
+            .remReadableMeasure(RemLayout.readingMeasure)
             .background(RemColor.chrome)
+        }
+    }
+
+    @ViewBuilder
+    private var regularFormattingBarContent: some View {
+        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+            Image(systemName: "photo")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(RemColor.text)
+                .frame(width: 34, height: 32)
+                .contentShape(Rectangle())
+        }
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Attach photo")
+
+        Button {
+            isTagFieldFocused = true
+        } label: {
+            Text("#")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isTagFieldFocused ? RemColor.accent : RemColor.text)
+                .frame(width: 32, height: 32)
+                .background(isTagFieldFocused ? RemColor.accentTint : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Add tag")
+
+        if activeEditorField != nil {
+            Divider()
+                .frame(height: 18)
+                .overlay(RemColor.border)
+                .padding(.horizontal, 4)
+
+            formatIconButton(systemName: "bold", label: "Bold") {
+                applyFormat(.bold)
+            }
+            formatIconButton(systemName: "italic", label: "Italic") {
+                applyFormat(.italic)
+            }
+            formatIconButton(systemName: "chevron.left.forwardslash.chevron.right", label: "Inline code") {
+                applyFormat(.inlineCode)
+            }
+            formatIconButton(systemName: "curlybraces", label: "Code block") {
+                applyFormat(.codeBlock)
+            }
+            formatIconButton(systemName: "list.bullet", label: "Bullet list") {
+                applyFormat(.bulletList)
+            }
+            if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+                Button {
+                    applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
+                } label: {
+                    Text("[…]")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(RemColor.accent)
+                        .frame(width: 36, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Insert cloze deletion")
+            }
+        }
+
+        Spacer()
+
+        fieldJumpPill
+    }
+
+    @ViewBuilder
+    private var fieldJumpPill: some View {
+        if activeEditorField == .front {
+            Button {
+                backController.focus()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10.5, weight: .bold))
+                    Text("Answer")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(RemColor.text)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5.5)
+                .background(RemColor.bgInset)
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .contentShape(Capsule())
+            .hoverEffect(.highlight)
+        } else if (activeEditorField == .back || isTagFieldFocused) && !isOcclusionNote {
+            Button {
+                frontController.focus()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10.5, weight: .bold))
+                    Text("Question")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(RemColor.text)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5.5)
+                .background(RemColor.bgInset)
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .contentShape(Capsule())
+            .hoverEffect(.highlight)
         }
     }
 
@@ -599,43 +760,7 @@ struct QuickCaptureSheet: View {
 
         Spacer()
 
-        if activeEditorField == .front {
-            Button {
-                backController.focus()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text("Answer")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(RemColor.text)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .background(RemColor.bgInset)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-        } else if (activeEditorField == .back || isTagFieldFocused) && !isOcclusionNote {
-            Button {
-                frontController.focus()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text("Question")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(RemColor.text)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .background(RemColor.bgInset)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-        }
+        fieldJumpPill
 
         Button {
             dismissKeyboard()
@@ -705,6 +830,7 @@ struct QuickCaptureSheet: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel(label)
     }
 
@@ -930,6 +1056,16 @@ private struct CaptureAssetThumbnail: View {
             }
             isAudio = false
             loaded = await AssetImageCache.shared.load(hash: hash, store: store)
+        }
+    }
+}
+
+private struct QuickCapturePresentationSizingModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.presentationSizing(.page)
+        } else {
+            content
         }
     }
 }

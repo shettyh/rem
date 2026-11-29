@@ -15,6 +15,7 @@ struct ReviewScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var session: RemStudySession?
     @State private var viewState: StudyViewDto?
     @State private var loadError: String?
@@ -34,6 +35,14 @@ struct ReviewScreen: View {
 
     private var isTimerPausedByOverlayOrBackground: Bool {
         scenePhase != .active || editingCard != nil || showCardInfo || lightboxAsset != nil
+    }
+
+    private var areReviewShortcutsEnabled: Bool {
+        !isMutating && editingCard == nil && !showCardInfo && lightboxAsset == nil
+    }
+
+    private var canDismissWithEscape: Bool {
+        editingCard == nil && !showCardInfo && lightboxAsset == nil
     }
 
     private var timerTaskId: String {
@@ -65,30 +74,42 @@ struct ReviewScreen: View {
                     progressBar
                 }
 
-                if let loadError {
-                    ContentUnavailableView {
-                        Label("Could not start session", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(loadError)
-                    } actions: {
-                        Button("Back to Today") { dismiss() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(RemColor.accent)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let viewState {
-                    if let card = viewState.current {
-                        reviewCanvas(card: card, viewState: viewState)
-                        bottomDock(viewState: viewState)
-                    } else {
-                        sessionCompleteView(viewState: viewState)
-                    }
-                } else {
-                    ProgressView()
+                ZStack {
+                    if let loadError {
+                        ContentUnavailableView {
+                            Label("Could not start session", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(loadError)
+                        } actions: {
+                            Button("Done") { dismiss() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(RemColor.accent)
+                                .hoverEffect(.highlight)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let viewState {
+                        if let card = viewState.current {
+                            reviewCanvas(card: card, viewState: viewState)
+                        } else {
+                            sessionCompleteView(viewState: viewState)
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo)
+
+                if let viewState, viewState.current != nil {
+                    bottomDock(viewState: viewState)
+                        .zIndex(1)
                 }
             }
             .background(RemColor.bg)
+            .background {
+                reviewKeyboardShortcuts
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(RemColor.bg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -99,6 +120,7 @@ struct ReviewScreen: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("End session")
                 }
 
@@ -131,7 +153,9 @@ struct ReviewScreen: View {
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
                         }
-                        .disabled(isMutating)
+                        .disabled(!areReviewShortcutsEnabled)
+                        .keyboardShortcut("z", modifiers: .command)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel("Undo last grade")
                     }
 
@@ -172,13 +196,18 @@ struct ReviewScreen: View {
                             Image(systemName: "ellipsis.circle")
                         }
                         .disabled(isMutating)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel("Card and session options")
+                        .popover(isPresented: $showCardInfo) {
+                            if let card = viewState?.current {
+                                ReviewCardInfoSheet(card: card, deckName: viewState?.deckName)
+                            }
+                        }
                     }
                 }
             }
         }
         .tint(RemColor.accent)
-        .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo)
         .task { await startSession() }
         .task(id: timerTaskId) {
             guard let viewState, let card = viewState.current else {
@@ -198,11 +227,6 @@ struct ReviewScreen: View {
                 cardElapsedSeconds += 1
             }
         }
-        .sheet(isPresented: $showCardInfo) {
-            if let card = viewState?.current {
-                ReviewCardInfoSheet(card: card, deckName: viewState?.deckName)
-            }
-        }
         .sheet(item: $editingCard) { card in
             QuickCaptureSheet(
                 appState: appState,
@@ -216,6 +240,25 @@ struct ReviewScreen: View {
         .fullScreenCover(item: $lightboxAsset) { asset in
             ImageLightboxView(asset: asset)
         }
+    }
+
+    @ViewBuilder
+    private var reviewKeyboardShortcuts: some View {
+        Group {
+            if canDismissWithEscape {
+                Button("Close review") { dismiss() }
+                    .keyboardShortcut(.escape, modifiers: [])
+            }
+            if areReviewShortcutsEnabled, let card = viewState?.current {
+                Button("Edit card") { editingCard = card }
+                    .keyboardShortcut("e", modifiers: [])
+                Button("Card info") { showCardInfo = true }
+                    .keyboardShortcut("i", modifiers: [])
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     private var principalTitle: String {
@@ -348,11 +391,12 @@ struct ReviewScreen: View {
                         }
                     }
                     .id(card.id)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: RemLayout.readingMeasure, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.top, viewState.revealed ? 20 : 28)
                     .padding(.bottom, viewState.revealed ? 32 : 76)
                     .frame(
+                        maxWidth: .infinity,
                         minHeight: viewport.size.height,
                         alignment: viewState.revealed ? .top : .center
                     )
@@ -363,6 +407,7 @@ struct ReviewScreen: View {
                         }
                     }
                 }
+                .environment(\.remViewportHeight, viewport.size.height)
                 .onChange(of: card.id) { _, _ in
                     proxy.scrollTo("card-top", anchor: .top)
                 }
@@ -434,7 +479,12 @@ struct ReviewScreen: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isMutating)
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .hoverEffect(.highlight)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
+                    .frame(maxWidth: .infinity)
+                    .disabled(!areReviewShortcutsEnabled)
+                    .keyboardShortcut(.space, modifiers: [])
                 } else if viewState.preview {
                     Button {
                         Task { await advancePreview() }
@@ -448,7 +498,12 @@ struct ReviewScreen: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isMutating)
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .hoverEffect(.highlight)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
+                    .frame(maxWidth: .infinity)
+                    .disabled(!areReviewShortcutsEnabled)
+                    .keyboardShortcut(.space, modifiers: [])
                 } else {
                     let intervals = viewState.intervals
                     HStack(spacing: 8) {
@@ -457,14 +512,16 @@ struct ReviewScreen: View {
                             title: "Again",
                             interval: intervals?.again ?? "",
                             color: RemColor.again,
-                            bg: RemColor.againBg
+                            bg: RemColor.againBg,
+                            shortcut: "1"
                         )
                         gradeButton(
                             .hard,
                             title: "Hard",
                             interval: intervals?.hard ?? "",
                             color: RemColor.hard,
-                            bg: RemColor.hardBg
+                            bg: RemColor.hardBg,
+                            shortcut: "2"
                         )
                         gradeButton(
                             .good,
@@ -472,14 +529,16 @@ struct ReviewScreen: View {
                             interval: intervals?.good ?? "",
                             color: RemColor.good,
                             bg: RemColor.goodBg,
-                            emphasized: true
+                            emphasized: true,
+                            shortcut: "3"
                         )
                         gradeButton(
                             .easy,
                             title: "Easy",
                             interval: intervals?.easy ?? "",
                             color: RemColor.easy,
-                            bg: RemColor.easyBg
+                            bg: RemColor.easyBg,
+                            shortcut: "4"
                         )
                     }
                 }
@@ -487,6 +546,7 @@ struct ReviewScreen: View {
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 16)
+            .remReadableMeasure(RemLayout.readingMeasure)
         }
         .background(RemColor.bg)
     }
@@ -497,7 +557,8 @@ struct ReviewScreen: View {
         interval: String,
         color: Color,
         bg: Color,
-        emphasized: Bool = false
+        emphasized: Bool = false,
+        shortcut: KeyEquivalent
     ) -> some View {
         Button {
             Task { await submitGrade(grade) }
@@ -517,7 +578,10 @@ struct ReviewScreen: View {
             .padding(.horizontal, 4)
         }
         .buttonStyle(RemGradeButtonStyle(tint: color, tintBg: bg, emphasized: emphasized))
-        .disabled(isMutating)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .hoverEffect(.highlight)
+        .disabled(!areReviewShortcutsEnabled)
+        .keyboardShortcut(shortcut, modifiers: [])
     }
 
     private func sessionCompleteView(viewState: StudyViewDto) -> some View {
@@ -537,11 +601,12 @@ struct ReviewScreen: View {
                 } description: {
                     Text(emptyDescription)
                 } actions: {
-                    Button("Back to Today") {
+                    Button("Done") {
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(RemColor.accent)
+                    .hoverEffect(.highlight)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             )
@@ -551,7 +616,7 @@ struct ReviewScreen: View {
         let elapsedSeconds = max(1, Int(((sessionFinishedAt ?? Date()).timeIntervalSince(sessionStartedAt)).rounded()))
         let syncNote: String = {
             if appState.syncStatus?.signedIn != true {
-                return "Saved locally on this iPhone."
+                return "Saved locally on this device."
             }
             if appState.lastSyncError != nil {
                 return "Saved locally · will sync when online."
@@ -560,64 +625,70 @@ struct ReviewScreen: View {
         }()
 
         return AnyView(
-            VStack(spacing: 18) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(RemColor.goodBg)
-                        .frame(width: 60, height: 60)
-                    Image(systemName: "checkmark")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(RemColor.good)
-                        .symbolEffect(.bounce, value: completeBounceTrigger)
-                }
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(RemColor.goodBg)
+                                .frame(width: 60, height: 60)
+                            Image(systemName: "checkmark")
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(RemColor.good)
+                                .symbolEffect(.bounce, value: completeBounceTrigger)
+                        }
 
-                VStack(spacing: 6) {
-                    Text(viewState.preview ? "Preview complete." : "All caught up.")
-                        .font(.title.bold())
-                        .tracking(-0.5)
-                        .foregroundStyle(RemColor.text)
-                    Text(viewState.preview ? "No schedules were changed." : syncNote)
-                        .font(.subheadline)
-                        .foregroundStyle(RemColor.muted)
-                        .multilineTextAlignment(.center)
-                }
+                        VStack(spacing: 6) {
+                            Text(viewState.preview ? "Preview complete." : "All caught up.")
+                                .font(.title.bold())
+                                .tracking(-0.5)
+                                .foregroundStyle(RemColor.text)
+                            Text(viewState.preview ? "No schedules were changed." : syncNote)
+                                .font(.subheadline)
+                                .foregroundStyle(RemColor.muted)
+                                .multilineTextAlignment(.center)
+                        }
 
-                HStack(spacing: 0) {
-                    sessionStatColumn(
-                        value: "\(viewState.reviewed)",
-                        label: viewState.preview ? "Previewed" : "Reviewed"
-                    )
-                    if !viewState.preview {
-                        Divider().frame(height: 32).overlay(RemColor.border)
-                        sessionStatColumn(value: "\(recallPct)%", label: "Recall")
+                        HStack(spacing: 0) {
+                            sessionStatColumn(
+                                value: "\(viewState.reviewed)",
+                                label: viewState.preview ? "Previewed" : "Reviewed"
+                            )
+                            if !viewState.preview {
+                                Divider().frame(height: 32).overlay(RemColor.border)
+                                sessionStatColumn(value: "\(recallPct)%", label: "Recall")
+                            }
+                            Divider().frame(height: 32).overlay(RemColor.border)
+                            sessionStatColumn(value: Self.formatDuration(seconds: elapsedSeconds), label: "Time")
+                        }
+                        .padding(.vertical, 14)
+                        .background(RemColor.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
+                                .strokeBorder(RemColor.border, lineWidth: 1)
+                        )
+                        .padding(.top, 4)
+
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("Done")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .tint(RemColor.accent)
+                        .hoverEffect(.highlight)
+                        .frame(maxWidth: 240)
+                        .padding(.top, 6)
                     }
-                    Divider().frame(height: 32).overlay(RemColor.border)
-                    sessionStatColumn(value: Self.formatDuration(seconds: elapsedSeconds), label: "Time")
+                    .frame(maxWidth: 460)
+                    .padding(28)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
                 }
-                .padding(.vertical, 14)
-                .background(RemColor.surface)
-                .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
-                        .strokeBorder(RemColor.border, lineWidth: 1)
-                )
-                .padding(.top, 4)
-
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Back to Today")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(RemColor.accent)
-                .frame(maxWidth: 240)
-                .padding(.top, 6)
             }
-            .padding(28)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
                 completeBounceTrigger += 1
             }

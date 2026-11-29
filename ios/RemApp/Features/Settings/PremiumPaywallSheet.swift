@@ -4,6 +4,7 @@ import SwiftUI
 struct PremiumPaywallSheet: View {
     @Bindable var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         NavigationStack {
@@ -25,7 +26,7 @@ struct PremiumPaywallSheet: View {
 
                     // Benefits list
                     VStack(alignment: .leading, spacing: 10) {
-                        benefitRow("Sync Mac, Linux, Windows, CLI & iPhone")
+                        benefitRow("Sync Mac, Linux, Windows, CLI, iPhone & iPad")
                         benefitRow("Isolated per-user sync & 500 MB image storage")
                         benefitRow("All local features stay free · Cancel anytime")
                     }
@@ -87,8 +88,12 @@ struct PremiumPaywallSheet: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
                     .controlSize(.large)
                     .tint(RemColor.accent)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 360 : .infinity)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .hoverEffect()
                     .disabled(
                         appState.storeKit.isPurchasing
                             || appState.storeKit.isRestoring
@@ -125,12 +130,15 @@ struct PremiumPaywallSheet: View {
                                 Text("Restore Purchases")
                             }
                         }
+                        .hoverEffect(.highlight)
                         .disabled(appState.storeKit.isPurchasing || appState.storeKit.isRestoring)
 
                         Text("·").foregroundStyle(RemColor.borderStrong)
                         Link("Privacy", destination: RemDocs.privacyPolicyURL)
+                            .hoverEffect(.highlight)
                         Text("·").foregroundStyle(RemColor.borderStrong)
                         Link("Terms", destination: RemDocs.termsOfUseURL)
+                            .hoverEffect(.highlight)
                         Spacer()
                     }
                     .font(.system(size: 12, weight: .medium))
@@ -141,6 +149,7 @@ struct PremiumPaywallSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .scrollBounceBehavior(.basedOnSize)
             .background(RemColor.bg)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -151,6 +160,7 @@ struct PremiumPaywallSheet: View {
                         Image(systemName: "xmark")
                     }
                     .accessibilityLabel("Close")
+                    .keyboardShortcut(.escape, modifiers: [])
                 }
             }
             .task {
@@ -158,8 +168,7 @@ struct PremiumPaywallSheet: View {
             }
         }
         .tint(RemColor.accent)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .remPaywallPresentationSizing()
     }
 
     private var subscribeButtonTitle: String {
@@ -183,6 +192,19 @@ struct PremiumPaywallSheet: View {
             Text(text)
                 .font(.system(size: 13.5))
                 .foregroundStyle(RemColor.text)
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func remPaywallPresentationSizing() -> some View {
+        if #available(iOS 18.0, *) {
+            self.presentationSizing(.form)
+        } else {
+            self
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 }

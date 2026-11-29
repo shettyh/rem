@@ -155,7 +155,7 @@ jobs:
   ios:
     name: iOS (xcframework · test)
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -181,22 +181,31 @@ jobs:
           sim_info=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           data = json.load(sys.stdin)["devices"]
-          runtimes = sorted(
-              (rt for rt in data.keys() if "iOS" in rt),
-              key=lambda rt: tuple(int(n) for n in re.findall(r"\d+", rt)),
-              reverse=True,
-          )
-          for rt in runtimes:
-              iphones = [d for d in data[rt] if d.get("isAvailable") and "iPhone" in d.get("name", "")]
-              if iphones:
-                  iphones.sort(key=lambda d: ("Duo" in d.get("name", ""), d.get("name", "")))
-                  chosen = iphones[0]
-                  print("\t".join((chosen["udid"], chosen["name"], rt)))
-                  sys.exit(0)
-          sys.exit(1)
+          candidates = []
+          for rt, devs in data.items():
+              if "iOS" not in rt:
+                  continue
+              m = re.search(r"iOS-(\d+(?:-\d+)*)(.*)$", rt)
+              ver = tuple(int(n) for n in m.group(1).split("-")) if m else ()
+              ver3 = (ver + (0, 0, 0))[:3]
+              is_device_specific_rt = bool(m and m.group(2))
+              for d in devs:
+                  name = d.get("name", "")
+                  if not d.get("isAvailable") or "iPhone" not in name:
+                      continue
+                  is_duo = ("Duo" in name) or is_device_specific_rt
+                  candidates.append((is_duo, tuple(-v for v in ver3), name, d["udid"], rt))
+          if not candidates:
+              sys.exit(1)
+          candidates.sort()
+          _, _, name, udid, rt = candidates[0]
+          print("\t".join((udid, name, rt)))
           ')
           IFS=$'\t' read -r sim_udid sim_name sim_runtime <<< "$sim_info"
           echo "Selected simulator: $sim_name ($sim_runtime, UDID: $sim_udid)"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
+          xcrun simctl boot "$sim_udid" || true
+          xcrun simctl bootstatus "$sim_udid" -b
           echo "udid=$sim_udid" >> "$GITHUB_OUTPUT"
 
       - name: Build and test iOS app
@@ -214,7 +223,16 @@ jobs:
             -destination "id=${{ steps.simulator.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/RemAppTests.xcresult" \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 \
+            -default-test-execution-time-allowance 120 \
             -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO
+
+      - name: Dump iOS test diagnostics on failure
+        if: failure()
+        run: |
+          set +e
+          if [ -d "$RUNNER_TEMP/RemAppTests.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/RemAppTests.xcresult" || true
+          fi
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -name '*rem*' -mmin -15 -print -exec head -n 120 {} + 2>/dev/null || true

@@ -10,6 +10,7 @@ export function ConfirmDialog({
   danger = false,
   confirmDisabled = false,
   cancelDisabled = false,
+  hideCancel = false,
 }: {
   title: string
   description: string
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   danger?: boolean
   confirmDisabled?: boolean
   cancelDisabled?: boolean
+  hideCancel?: boolean
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const unmountingRef = useRef(false)
@@ -30,10 +32,10 @@ export function ConfirmDialog({
     const dialog = dialogRef.current
     if (!dialog) return
     unmountingRef.current = false
-    dialog.showModal()
+    if (!dialog.open) dialog.showModal()
     return () => {
       unmountingRef.current = true
-      dialog.close()
+      if (dialog.open) dialog.close()
     }
   }, [])
 
@@ -48,7 +50,7 @@ export function ConfirmDialog({
         if (!cancelDisabled) onCancel()
       }}
       onClose={() => {
-        if (unmountingRef.current) return
+        if (unmountingRef.current || dialogRef.current?.open) return
         if (cancelDisabled) {
           dialogRef.current?.showModal()
         } else {
@@ -60,18 +62,21 @@ export function ConfirmDialog({
       <h2 id={titleId}>{title}</h2>
       <p id={descriptionId}>{description}</p>
       <div className="confirm-dialog-actions">
-        <button
-          type="button"
-          className="btn btn-ghost"
-          autoFocus
-          disabled={cancelDisabled}
-          onClick={onCancel}
-        >
-          {cancelLabel}
-        </button>
+        {!hideCancel && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            autoFocus
+            disabled={cancelDisabled}
+            onClick={onCancel}
+          >
+            {cancelLabel}
+          </button>
+        )}
         <button
           type="button"
           className={danger ? 'btn btn-danger' : 'btn btn-primary'}
+          autoFocus={hideCancel}
           disabled={confirmDisabled}
           onClick={onConfirm}
         >

@@ -1,17 +1,33 @@
 import AuthenticationServices
+import CoreHaptics
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Bindable var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var useCustomServer: Bool = false
     @State private var customServerUrl: String = ""
     @State private var pendingAppleNonce: String = ""
     @State private var showPremiumPaywall: Bool = false
-    @State private var shareBackupURL: URL?
-    @State private var isExportingBackup: Bool = false
+
+    private var primaryActionMaxWidth: CGFloat {
+        horizontalSizeClass == .regular ? 360 : .infinity
+    }
+
+    private static var deviceSupportsHaptics: Bool {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return false
+        }
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return CHHapticEngine.capabilitiesForHardware().supportsHaptics
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
@@ -23,6 +39,7 @@ struct SettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(RemColor.groupedBg)
+            .remReadableListMargins()
             .navigationTitle("Settings")
             .onAppear {
                 if appState.expandCustomServerInSettings {
@@ -51,7 +68,7 @@ struct SettingsView: View {
                 "Switch cloud account?",
                 isPresented: Binding(
                     get: { appState.pendingAccountSwitch != nil },
-                    set: { if !$0 { appState.pendingAccountSwitch = nil } }
+                    set: { if !$0 { appState.dismissPendingAccountSwitch() } }
                 )
             ) {
                 if let mismatch = appState.pendingAccountSwitch {
@@ -63,21 +80,14 @@ struct SettingsView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) {
-                    appState.pendingAccountSwitch = nil
+                    appState.dismissPendingAccountSwitch()
                 }
             } message: {
-                Text("This iPhone is currently linked to another cloud account. Switching keeps your local cards and connects the new account.")
+                Text("This device is currently linked to another cloud account. Switching keeps your local cards and connects the new account.")
             }
             .sheet(isPresented: $showPremiumPaywall) {
                 PremiumPaywallSheet(appState: appState)
-            }
-            .sheet(isPresented: Binding(
-                get: { shareBackupURL != nil },
-                set: { if !$0 { shareBackupURL = nil } }
-            )) {
-                if let url = shareBackupURL {
-                    ActivityShareSheet(items: [url])
-                }
+                    .trackChildModalPresentation(in: appState)
             }
         }
     }
@@ -167,90 +177,104 @@ struct SettingsView: View {
                 let showTrialButton = (entState == .none || entState == .expired)
                     && (ent?.canStartTrial ?? (entState == .none))
 
-                if showTrialButton {
-                    Button {
-                        Task { await appState.startTrial() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if appState.isStartingTrial {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            Text(appState.isStartingTrial ? "Starting trial…" : "Start \(trialDays)-day free trial")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(RemColor.accent)
-                    .disabled(appState.isStartingTrial || appState.isCheckingEntitlement)
-                    .padding(.top, 2)
-                }
-
-                if appState.canShowAppleSubscribe {
-                    let upgradeTitle = appState.storeKit.localizedPrice.map {
-                        "Upgrade to Premium — \($0)/year"
-                    } ?? "Upgrade to Premium"
+                VStack(alignment: .leading, spacing: 10) {
                     if showTrialButton {
                         Button {
-                            showPremiumPaywall = true
+                            Task { await appState.startTrial() }
                         } label: {
-                            Text(upgradeTitle)
-                                .fontWeight(.semibold)
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 8) {
+                                if appState.isStartingTrial {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(appState.isStartingTrial ? "Starting trial…" : "Start \(trialDays)-day free trial")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 12))
                         .controlSize(.large)
                         .tint(RemColor.accent)
-                        .disabled(appState.isStartingTrial || appState.storeKit.isPurchasing)
-                    } else {
+                        .hoverEffect()
+                        .disabled(appState.isStartingTrial || appState.isCheckingEntitlement)
+                        .padding(.top, 2)
+                    }
+
+                    if appState.canShowAppleSubscribe {
+                        let upgradeTitle = appState.storeKit.localizedPrice.map {
+                            "Upgrade to Premium — \($0)/year"
+                        } ?? "Upgrade to Premium"
+                        if showTrialButton {
+                            Button {
+                                showPremiumPaywall = true
+                            } label: {
+                                Text(upgradeTitle)
+                                    .fontWeight(.semibold)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.roundedRectangle(radius: 12))
+                            .controlSize(.large)
+                            .tint(RemColor.accent)
+                            .hoverEffect()
+                            .disabled(appState.isStartingTrial || appState.storeKit.isPurchasing)
+                        } else {
+                            Button {
+                                showPremiumPaywall = true
+                            } label: {
+                                Text(upgradeTitle)
+                                    .fontWeight(.semibold)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.roundedRectangle(radius: 12))
+                            .controlSize(.large)
+                            .tint(RemColor.accent)
+                            .hoverEffect()
+                            .disabled(appState.storeKit.isPurchasing)
+                            .padding(.top, 2)
+                        }
+                    }
+
+                    if entState == .pastDue && appState.canShowAppleManageSubscription {
                         Button {
-                            showPremiumPaywall = true
+                            Task { await appState.manageAppleSubscription() }
                         } label: {
-                            Text(upgradeTitle)
+                            Text("Manage subscription")
                                 .fontWeight(.semibold)
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 12))
                         .controlSize(.large)
                         .tint(RemColor.accent)
-                        .disabled(appState.storeKit.isPurchasing)
+                        .hoverEffect()
                         .padding(.top, 2)
                     }
-                }
 
-                if entState == .pastDue && appState.canShowAppleManageSubscription {
                     Button {
-                        Task { await appState.manageAppleSubscription() }
+                        Task { _ = await appState.restoreApplePurchases() }
                     } label: {
-                        Text("Manage subscription")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(RemColor.accent)
-                    .padding(.top, 2)
-                }
-
-                Button {
-                    Task { _ = await appState.restoreApplePurchases() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if appState.storeKit.isRestoring {
-                            ProgressView().controlSize(.mini)
+                        HStack(spacing: 6) {
+                            if appState.storeKit.isRestoring {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(appState.storeKit.isRestoring ? "Restoring purchases…" : "Restore purchases")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(RemColor.accent)
                         }
-                        Text(appState.storeKit.isRestoring ? "Restoring purchases…" : "Restore purchases")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(RemColor.accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 2)
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(appState.storeKit.isRestoring || appState.storeKit.isPurchasing)
                 }
-                .buttonStyle(.plain)
-                .disabled(appState.storeKit.isRestoring || appState.storeKit.isPurchasing)
+                .frame(maxWidth: primaryActionMaxWidth)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(entState == .pastDue ? RemColor.hardBg : RemColor.bgInset)
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -325,63 +349,69 @@ struct SettingsView: View {
                 Text("Local-only mode")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(RemColor.text)
-                Text("Your decks stay on this iPhone. Sign in to sync decks, study progress, and images across your devices.")
+                Text("Your decks stay on this device. Sign in to sync decks, study progress, and images across your devices.")
                     .font(.footnote)
                     .foregroundStyle(RemColor.muted)
                     .lineSpacing(2)
             }
 
-            SignInWithAppleButton(.continue) { request in
-                let rawNonce = AuthSessionManager.generateNonce()
-                pendingAppleNonce = rawNonce
-                request.requestedScopes = [.email]
-                request.nonce = AuthSessionManager.sha256Hex(rawNonce)
-            } onCompletion: { result in
-                let rawNonce = pendingAppleNonce
-                pendingAppleNonce = ""
-                do {
-                    let credential = try AuthSessionManager.parseAppleAuthorizationResult(
-                        result,
-                        rawNonce: rawNonce
-                    )
+            VStack(alignment: .leading, spacing: 10) {
+                SignInWithAppleButton(.continue) { request in
+                    let rawNonce = AuthSessionManager.generateNonce()
+                    pendingAppleNonce = rawNonce
+                    request.requestedScopes = [.email]
+                    request.nonce = AuthSessionManager.sha256Hex(rawNonce)
+                } onCompletion: { result in
+                    let rawNonce = pendingAppleNonce
+                    pendingAppleNonce = ""
+                    do {
+                        let credential = try AuthSessionManager.parseAppleAuthorizationResult(
+                            result,
+                            rawNonce: rawNonce
+                        )
+                        Task {
+                            await appState.signInWithAppleNative(
+                                credential: credential,
+                                customServerUrl: useCustomServer ? customServerUrl : nil
+                            )
+                        }
+                    } catch OAuthFlowError.cancelled {
+                        return
+                    } catch {
+                        appState.showToast(error.remDisplayMessage)
+                    }
+                }
+                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .hoverEffect(.highlight)
+                .id(colorScheme)
+                .disabled(appState.isAuthenticating)
+                .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+
+                Button {
                     Task {
-                        await appState.signInWithAppleNative(
-                            credential: credential,
+                        await appState.signIn(
+                            provider: .google,
                             customServerUrl: useCustomServer ? customServerUrl : nil
                         )
                     }
-                } catch OAuthFlowError.cancelled {
-                    return
-                } catch {
-                    appState.showToast(error.remDisplayMessage)
+                } label: {
+                    HStack(spacing: 8) {
+                        GoogleLogoMark(size: 16)
+                        Text(appState.isAuthenticating ? "Signing in…" : "Continue with Google")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(RemColor.text)
+                    }
                 }
+                .buttonStyle(RemAuthButtonStyle())
+                .hoverEffect(.highlight)
+                .disabled(appState.isAuthenticating)
+                .opacity(appState.isAuthenticating ? 0.6 : 1.0)
             }
-            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-            .frame(height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .id(colorScheme)
-            .disabled(appState.isAuthenticating)
-            .opacity(appState.isAuthenticating ? 0.6 : 1.0)
-
-            Button {
-                Task {
-                    await appState.signIn(
-                        provider: .google,
-                        customServerUrl: useCustomServer ? customServerUrl : nil
-                    )
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    GoogleLogoMark(size: 16)
-                    Text(appState.isAuthenticating ? "Signing in…" : "Continue with Google")
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .tint(RemColor.text)
-            .disabled(appState.isAuthenticating)
+            .frame(maxWidth: primaryActionMaxWidth)
 
             DisclosureGroup("Custom server", isExpanded: $useCustomServer) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -407,6 +437,7 @@ struct SettingsView: View {
                         Link("Setup guide ↗", destination: RemDocs.selfHostingGuideURL)
                             .foregroundStyle(RemColor.faint)
                             .underline()
+                            .hoverEffect(.highlight)
                     }
                     .font(.caption)
                 }
@@ -415,6 +446,7 @@ struct SettingsView: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(RemColor.muted)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
     }
 
@@ -446,8 +478,10 @@ struct SettingsView: View {
                 .frame(width: 186)
             }
 
-            Toggle("Haptic grade feedback", isOn: $appState.hapticsEnabled)
-                .tint(RemColor.accent)
+            if Self.deviceSupportsHaptics {
+                Toggle("Haptic grade feedback", isOn: $appState.hapticsEnabled)
+                    .tint(RemColor.accent)
+            }
 
             Toggle(isOn: Binding(
                 get: { appState.reminderEnabled },
@@ -479,29 +513,25 @@ struct SettingsView: View {
     private var yourDataSection: some View {
         Section("Your Data") {
             VStack(alignment: .leading, spacing: 2) {
-                Text("On this iPhone")
+                Text("On this device")
                     .foregroundStyle(RemColor.text)
                 Text(storageSubtitle)
                     .font(.caption)
                     .foregroundStyle(RemColor.muted)
             }
 
-            Button {
-                guard !isExportingBackup, appState.canRequestDeckImport else { return }
-                isExportingBackup = true
-                Task {
-                    defer { isExportingBackup = false }
-                    let exportedURL = await appState.exportBackupFile()
-                    if appState.activeImportPicker == nil {
-                        shareBackupURL = exportedURL
-                    }
-                }
-            } label: {
+            ShareLink(
+                item: BackupExportTransferable(appState: appState),
+                preview: SharePreview(
+                    "rem Backup",
+                    icon: Image(systemName: "doc.text")
+                )
+            ) {
                 HStack {
-                    Text(isExportingBackup ? "Exporting backup…" : "Export backup")
-                        .foregroundStyle(isExportingBackup ? RemColor.muted : RemColor.text)
+                    Text(appState.isExportingBackup ? "Exporting backup…" : "Export backup")
+                        .foregroundStyle(appState.canRequestDeckImport ? RemColor.text : RemColor.muted)
                     Spacer()
-                    if isExportingBackup {
+                    if appState.isExportingBackup {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "square.and.arrow.up")
@@ -509,7 +539,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .disabled(isExportingBackup || !appState.canRequestDeckImport)
+            .disabled(!appState.canRequestDeckImport)
 
             Button {
                 appState.requestDeckImport(.backup)
@@ -526,7 +556,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .disabled(isExportingBackup || !appState.canRequestDeckImport)
+            .disabled(!appState.canRequestDeckImport)
 
             Button {
                 appState.requestDeckImport(.apkg)
@@ -543,7 +573,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .disabled(isExportingBackup || !appState.canRequestDeckImport)
+            .disabled(!appState.canRequestDeckImport)
         }
         .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
@@ -557,10 +587,13 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Spacer()
                     Link("Privacy Policy", destination: RemDocs.privacyPolicyURL)
+                        .hoverEffect(.highlight)
                     Text("·").foregroundStyle(RemColor.borderStrong)
                     Link("Terms of Use", destination: RemDocs.termsOfUseURL)
+                        .hoverEffect(.highlight)
                     Text("·").foregroundStyle(RemColor.borderStrong)
                     Link("Support", destination: RemDocs.supportURL)
+                        .hoverEffect(.highlight)
                     Spacer()
                 }
                 .font(.footnote.weight(.medium))
@@ -665,13 +698,13 @@ struct SettingsView: View {
             return "All local features stay free forever. Start a \(trialDays)-day free trial with no card required to sync across your devices."
         case .pastDue:
             if provider == "apple" {
-                return "We couldn't renew your App Store subscription. Your cards stay safely on this iPhone."
+                return "We couldn't renew your App Store subscription. Your cards stay safely on this device."
             }
-            return "There is a billing issue with your rem Premium plan. Your cards stay safely on this iPhone."
+            return "There is a billing issue with your rem Premium plan. Your cards stay safely on this device."
         case .expired:
-            return "Your trial or rem Premium plan has ended. Your cards stay safely on this iPhone, and you can keep studying offline anytime."
+            return "Your trial or rem Premium plan has ended. Your cards stay safely on this device, and you can keep studying offline anytime."
         default:
-            return "Your cards stay safely on this iPhone."
+            return "Your cards stay safely on this device."
         }
     }
 
@@ -712,6 +745,7 @@ struct CloudAccountView: View {
         }
         .scrollContentBackground(.hidden)
         .background(RemColor.groupedBg)
+        .remReadableListMargins()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -735,7 +769,7 @@ struct CloudAccountView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your decks and cards will stay on this iPhone. Cloud sync will pause until you sign in again.")
+            Text("Your decks and cards will stay on this device. Cloud sync will pause until you sign in again.")
         }
         .alert("Delete cloud account?", isPresented: $showDeleteAccountConfirm) {
             Button("Delete cloud data", role: .destructive) {
@@ -749,13 +783,14 @@ struct CloudAccountView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if appState.canShowAppleManageSubscription {
-                Text("Permanently removes your synced data and images from the sync server. Your local cards on this iPhone remain intact. Deleting your cloud account does not cancel your App Store subscription — cancel it in iOS Settings → Apple Account → Subscriptions.")
+                Text("Permanently removes your synced data and images from the sync server. Your local cards on this device remain intact. Deleting your cloud account does not cancel your App Store subscription — cancel it in Settings → Apple Account → Subscriptions.")
             } else {
-                Text("Permanently removes your synced data and images from the sync server. Your local cards on this iPhone remain intact.")
+                Text("Permanently removes your synced data and images from the sync server. Your local cards on this device remain intact.")
             }
         }
         .sheet(isPresented: $showPremiumPaywall) {
             PremiumPaywallSheet(appState: appState)
+                .trackChildModalPresentation(in: appState)
         }
     }
 
@@ -910,7 +945,7 @@ struct CloudAccountView: View {
                 Text("Delete cloud account")
             }
         } footer: {
-            Text("Signing out or deleting your cloud account never deletes cards stored on this iPhone.")
+            Text("Signing out or deleting your cloud account never deletes cards stored on this device.")
                 .font(.caption)
                 .foregroundStyle(RemColor.muted)
         }
@@ -1019,12 +1054,40 @@ enum CloudSyncFormatter {
     }
 }
 
-struct ActivityShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+private struct RemAuthButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(configuration.isPressed ? RemColor.surfaceInset : RemColor.bgInset)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(RemColor.borderStrong, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
+}
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+private enum BackupExportError: LocalizedError {
+    case exportFailed
+
+    var errorDescription: String? {
+        "Unable to export backup."
+    }
+}
+
+private struct BackupExportTransferable: Transferable {
+    let appState: AppState
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { item in
+            guard let url = await item.appState.exportBackupFile() else {
+                throw BackupExportError.exportFailed
+            }
+            return SentTransferredFile(url)
+        }
+    }
 }

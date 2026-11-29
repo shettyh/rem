@@ -41,6 +41,7 @@ struct CustomStudySheet: View {
     let onStart: (CustomStudySpec) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var mode: CustomStudyModeDto = .studyAhead
     @State private var amount: Int = CustomStudyModeDto.studyAhead.defaultAmount
 
@@ -96,6 +97,9 @@ struct CustomStudySheet: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .tint(RemColor.accent)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
+                    .frame(maxWidth: .infinity)
+                    .hoverEffect(.highlight)
                     .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                     .listRowBackground(Color.clear)
                 }
@@ -107,9 +111,21 @@ struct CustomStudySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.escape, modifiers: [])
                 }
             }
         }
         .tint(RemColor.accent)
+        .modifier(CustomStudyPresentationSizingModifier())
+    }
+}
+
+private struct CustomStudyPresentationSizingModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.presentationSizing(.form)
+        } else {
+            content
+        }
     }
 }

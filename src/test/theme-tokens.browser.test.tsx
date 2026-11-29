@@ -55,6 +55,46 @@ test('application chrome uses the system font stack', () => {
   expect(token('--font-sans')).toContain('-apple-system')
 })
 
+test('font stacks include non-Latin and CJK system fallbacks alongside bundled Latin fonts', () => {
+  const sans = token('--font-sans')
+  const serif = token('--font-serif')
+  const mono = token('--font-mono')
+
+  expect(sans).toContain('Hiragino Sans')
+  expect(sans).toContain('PingFang SC')
+  expect(sans).toContain('Apple SD Gothic Neo')
+  expect(sans).toContain('Noto Sans CJK JP')
+
+  expect(serif).toContain('Instrument Serif')
+  expect(serif).toContain('Hiragino Mincho ProN')
+  expect(serif).toContain('Noto Serif CJK JP')
+
+  expect(mono).toContain('Space Mono')
+  expect(mono).toContain('Consolas')
+  expect(mono).toContain('Noto Sans Mono CJK JP')
+})
+
+test.each(['light', 'dark'] as const)('%s CJK and Cyrillic card samples render cleanly without overflow', (theme) => {
+  document.documentElement.dataset.theme = theme
+  const container = document.createElement('div')
+  container.className = 'markdown'
+  container.style.width = '420px'
+  container.style.fontFamily = 'var(--font-sans)'
+  container.innerHTML = `
+    <p><ruby>日本語<rt>にほんご</rt></ruby>の学習カードと、中文测试、한국어 복습 카드、Кириллица и <code>код_пример</code>.</p>
+  `
+  document.body.appendChild(container)
+  try {
+    const rect = container.getBoundingClientRect()
+    expect(rect.height).toBeGreaterThan(0)
+    expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1)
+    const rt = container.querySelector('rt')!
+    expect(getComputedStyle(rt).fontFamily).toContain('Hiragino Sans')
+  } finally {
+    container.remove()
+  }
+})
+
 test.each(['light', 'dark'] as const)('%s secondary text remains readable on app surfaces', (theme) => {
   document.documentElement.dataset.theme = theme
   for (const foreground of ['--muted', '--faint']) {

@@ -5,6 +5,8 @@ import { router } from './routes'
 import { StorageProvider } from '../data/StorageContext'
 import { SyncProvider } from '../data/SyncContext'
 import { UpdaterProvider } from '../data/UpdaterContext'
+import { FileOpenProvider } from '../data/FileOpenContext'
+import { ReminderProvider } from '../data/ReminderContext'
 import { applyCardTextSize, getStoredCardTextSize } from '../ui/cardTextSize'
 import '../ui/styles.css'
 
@@ -36,7 +38,11 @@ createRoot(document.getElementById('root')!).render(
       <StorageProvider>
         <SyncProvider>
           <UpdaterProvider>
-            <RouterProvider router={router} />
+            <FileOpenProvider>
+              <ReminderProvider>
+                <RouterProvider router={router} />
+              </ReminderProvider>
+            </FileOpenProvider>
           </UpdaterProvider>
         </SyncProvider>
       </StorageProvider>

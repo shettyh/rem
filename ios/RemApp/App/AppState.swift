@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 enum RemTab: Hashable {
     case today
@@ -8,6 +9,14 @@ enum RemTab: Hashable {
     case stats
     case settings
     case search
+}
+
+enum RemSidebarItem: Hashable {
+    case today
+    case allDecks
+    case stats
+    case settings
+    case deck(String)
 }
 
 struct CustomStudySpec {
@@ -65,8 +74,149 @@ final class AppState {
     private var isSceneActive: Bool = false
     private var pendingPokeSeq: UInt64?
 
-    var selectedTab: RemTab = .today
+    var selectedTab: RemTab = .today {
+        didSet {
+            guard selectedTab != oldValue else { return }
+            syncSidebarSelectionFromTab(selectedTab)
+        }
+    }
+    var sidebarSelection: RemSidebarItem? = .today {
+        didSet {
+            guard sidebarSelection != oldValue else { return }
+            syncTabFromSidebarSelection(sidebarSelection)
+        }
+    }
+    var globalSearchText: String = ""
+    var isGlobalSearchPresented: Bool = false
+    var searchFocusRequestToken: Int = 0
     var activeDeckId: String?
+    var compactDecksNavPath: [String] = []
+
+    private func syncSidebarSelectionFromTab(_ tab: RemTab) {
+        switch tab {
+        case .today:
+            if sidebarSelection != .today {
+                sidebarSelection = .today
+            }
+        case .decks:
+            if case .deck = sidebarSelection {
+                break
+            }
+            if sidebarSelection != .allDecks {
+                sidebarSelection = .allDecks
+            }
+        case .stats:
+            if sidebarSelection != .stats {
+                sidebarSelection = .stats
+            }
+        case .settings:
+            if sidebarSelection != .settings {
+                sidebarSelection = .settings
+            }
+        case .search:
+            break
+        }
+    }
+
+    private func syncTabFromSidebarSelection(_ selection: RemSidebarItem?) {
+        guard let selection else { return }
+        switch selection {
+        case .today:
+            activeDeckId = nil
+            compactDecksNavPath = []
+            if selectedTab != .today { selectedTab = .today }
+        case .allDecks:
+            activeDeckId = nil
+            compactDecksNavPath = []
+            if selectedTab != .decks { selectedTab = .decks }
+        case .deck(let deckId):
+            activeDeckId = deckId
+            if selectedTab != .decks { selectedTab = .decks }
+        case .stats:
+            activeDeckId = nil
+            compactDecksNavPath = []
+            if selectedTab != .stats { selectedTab = .stats }
+        case .settings:
+            activeDeckId = nil
+            compactDecksNavPath = []
+            if selectedTab != .settings { selectedTab = .settings }
+        }
+    }
+
+    func selectSidebarDeck(_ deckId: String) {
+        activeDeckId = deckId
+        sidebarSelection = .deck(deckId)
+    }
+
+    func deckExists(_ deckId: String) -> Bool {
+        if isLoading { return true }
+        return decks.contains(where: { $0.id == deckId })
+            || (todaySummary?.decks.contains(where: { $0.id == deckId }) ?? false)
+    }
+
+    /// Synchronizes regular-width `NavigationSplitView` sidebar selection when transitioning
+    /// from compact width (e.g. unfolding iPhone Duo or expanding iPad Split View).
+    func syncForRegularWidth() {
+        switch selectedTab {
+        case .today:
+            if let activeDeckId, deckExists(activeDeckId) {
+                sidebarSelection = .deck(activeDeckId)
+            } else {
+                sidebarSelection = .today
+            }
+        case .decks:
+            if let activeDeckId, deckExists(activeDeckId) {
+                sidebarSelection = .deck(activeDeckId)
+            } else if case .deck(let id) = sidebarSelection, deckExists(id) {
+                activeDeckId = id
+            } else {
+                sidebarSelection = .allDecks
+            }
+        case .stats:
+            sidebarSelection = .stats
+        case .settings:
+            sidebarSelection = .settings
+        case .search:
+            if !globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isGlobalSearchPresented = true
+            }
+        }
+    }
+
+    /// Synchronizes compact-width `TabView` / `DecksView` navigation path when transitioning
+    /// from regular width (e.g. folding iPhone Duo or entering iPad Slide Over).
+    func syncForCompactWidth() {
+        if case .deck(let deckId) = sidebarSelection, deckExists(deckId) {
+            activeDeckId = deckId
+            if selectedTab != .decks {
+                selectedTab = .decks
+            }
+            if compactDecksNavPath.last != deckId {
+                compactDecksNavPath = [deckId]
+            }
+        } else if selectedTab == .decks, let activeDeckId, deckExists(activeDeckId) {
+            if compactDecksNavPath.last != activeDeckId {
+                compactDecksNavPath = [activeDeckId]
+            }
+        }
+    }
+
+    /// Restores `selectedTab` from `.search` back to the active sidebar destination when
+    /// regular-width `.searchable` is dismissed (via system Cancel or Done).
+    func restoreTabAfterSearchDismissal() {
+        guard !isGlobalSearchPresented,
+              globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        if selectedTab == .search {
+            switch sidebarSelection ?? .today {
+            case .today: selectedTab = .today
+            case .allDecks, .deck: selectedTab = .decks
+            case .stats: selectedTab = .stats
+            case .settings: selectedTab = .settings
+            }
+        }
+    }
     var collapsedDeckPaths: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: "rem.collapsedDeckPaths") ?? []
     )
@@ -103,6 +253,7 @@ final class AppState {
     var isStartingTrial: Bool = false
     var isImportingBackup: Bool = false
     var isImportingApkg: Bool = false
+    var isExportingBackup: Bool = false
     var lastSyncedAt: Date?
     var lastSyncError: String?
     var entitlement: EntitlementInfoDto?
@@ -120,20 +271,116 @@ final class AppState {
     var deferredImportPicker: DeckImportKind?
     var pendingBackupImport: PendingBackupImport?
     var pendingApkgImport: PendingApkgImport?
+    var queuedApkgImport: PendingApkgImport?
+    var queuedIncomingFileURL: URL?
+    var pendingDeepLink: RemDeepLink?
+    var activeChildModalCount: Int = 0
+    var isRootContainerMounted: Bool = false
+
+    private var isAwaitingTransientModalDismissal: Bool = false
 
     var isImporting: Bool {
         isImportingBackup || isImportingApkg
     }
 
+    var isRootAlertBlockedByModal: Bool {
+        studyLaunch != nil
+            || captureRequest != nil
+            || editingDeckRequest != nil
+            || showNewDeckSheet
+            || activeImportPicker != nil
+            || pendingBackupImport != nil
+            || pendingAccountSwitch != nil
+            || activeChildModalCount > 0
+    }
+
+    var hasActiveModalBlockingDeepLinkReview: Bool {
+        captureRequest != nil
+            || showNewDeckSheet
+            || editingDeckRequest != nil
+            || activeImportPicker != nil
+            || pendingApkgImport != nil
+            || pendingBackupImport != nil
+            || pendingAccountSwitch != nil
+            || activeChildModalCount > 0
+    }
+
     var canRequestDeckImport: Bool {
         !isImporting
+            && !isExportingBackup
             && activeImportPicker == nil
             && deferredImportPicker == nil
             && pendingBackupImport == nil
             && pendingApkgImport == nil
+            && queuedApkgImport == nil
             && studyLaunch == nil
             && captureRequest == nil
             && editingDeckRequest == nil
+            && activeChildModalCount == 0
+    }
+
+    var canTriggerGlobalShortcuts: Bool {
+        !shouldShowFirstRun
+            && studyLaunch == nil
+            && captureRequest == nil
+            && !showNewDeckSheet
+            && editingDeckRequest == nil
+            && activeImportPicker == nil
+            && pendingApkgImport == nil
+            && pendingBackupImport == nil
+            && pendingAccountSwitch == nil
+            && activeChildModalCount == 0
+    }
+
+    func beginChildModalPresentation() {
+        activeChildModalCount += 1
+    }
+
+    func endChildModalPresentation() {
+        activeChildModalCount = max(0, activeChildModalCount - 1)
+        if activeChildModalCount == 0 {
+            presentQueuedApkgImportIfNeeded(delayMs: 0)
+            presentQueuedDeepLinkIfNeeded()
+        }
+    }
+
+    func triggerKeyboardSearch() {
+        guard canTriggerGlobalShortcuts else { return }
+        selectedTab = .search
+        isGlobalSearchPresented = true
+        searchFocusRequestToken &+= 1
+    }
+
+    func triggerKeyboardQuickCapture() {
+        guard canTriggerGlobalShortcuts else { return }
+        openQuickCapture()
+    }
+
+    func triggerKeyboardNewDeck() {
+        guard canTriggerGlobalShortcuts else { return }
+        showNewDeckSheet = true
+    }
+
+    func triggerKeyboardSelectTab(_ tab: RemTab) {
+        guard canTriggerGlobalShortcuts else { return }
+        isGlobalSearchPresented = false
+        globalSearchText = ""
+        switch tab {
+        case .today:
+            sidebarSelection = .today
+            selectedTab = .today
+        case .decks:
+            sidebarSelection = .allDecks
+            selectedTab = .decks
+        case .stats:
+            sidebarSelection = .stats
+            selectedTab = .stats
+        case .settings:
+            sidebarSelection = .settings
+            selectedTab = .settings
+        case .search:
+            triggerKeyboardSearch()
+        }
     }
 
     var hasDismissedOnboarding: Bool {
@@ -181,6 +428,7 @@ final class AppState {
 
     private var toastTask: Task<Void, Never>?
     private var deferredImportTask: Task<Void, Never>?
+    private var queuedApkgPresentationTask: Task<Void, Never>?
 
     init(store: RemStore) {
         self.store = store
@@ -273,6 +521,20 @@ final class AppState {
             )
             self.todaySummary = summary
             self.decks = fetchedDecks
+            let validDeckIds = Set(fetchedDecks.map(\.id))
+            if case .deck(let selectedId) = self.sidebarSelection,
+               !validDeckIds.contains(selectedId) {
+                self.sidebarSelection = .allDecks
+            }
+            if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
+                self.activeDeckId = nil
+            }
+            if !self.compactDecksNavPath.isEmpty {
+                let pruned = self.compactDecksNavPath.filter { validDeckIds.contains($0) }
+                if pruned.count != self.compactDecksNavPath.count {
+                    self.compactDecksNavPath = pruned
+                }
+            }
             self.syncStatus = status
             self.storageSummary = storage
             self.dataVersion &+= 1
@@ -292,12 +554,156 @@ final class AppState {
             if !fetchedDecks.isEmpty || status.signedIn {
                 self.hasDismissedOnboarding = true
             }
+            await store.publishSharedSnapshots(
+                summary: summary,
+                decks: fetchedDecks,
+                defaultDeckId: defaultCaptureDeckId,
+                reloadWidgets: enableLivePokeClient
+            )
             await rescheduleReminder()
             reconcilePokeConnection()
         } catch {
             showToast(error.remDisplayMessage)
         }
         self.isLoading = false
+        presentQueuedDeepLinkIfNeeded()
+    }
+
+    /// Lightweight background refresh used when the scene moves to `.background` so mid-review
+    /// swipe-to-home updates WidgetKit's Home/Lock Screen due count immediately.
+    func refreshWidgetSnapshot() async {
+        do {
+            async let summaryTask = store.getTodaySummary()
+            async let decksTask = store.listDecks()
+            let (summary, fetchedDecks) = try await (summaryTask, decksTask)
+            guard !Task.isCancelled else { return }
+            self.todaySummary = summary
+            self.decks = fetchedDecks
+            let validDeckIds = Set(fetchedDecks.map(\.id))
+            if case .deck(let selectedId) = self.sidebarSelection,
+               !validDeckIds.contains(selectedId) {
+                self.sidebarSelection = .allDecks
+            }
+            await store.publishSharedSnapshots(
+                summary: summary,
+                decks: fetchedDecks,
+                defaultDeckId: defaultCaptureDeckId,
+                reloadWidgets: enableLivePokeClient
+            )
+        } catch {
+            // Best-effort background refresh; keep last-known snapshot on error.
+        }
+    }
+
+    /// Runs `refreshWidgetSnapshot()` under a UIKit background task assertion so iOS doesn't
+    /// suspend the process mid-SQLite read (`0xdead10cc`) when transitioning to `.background`.
+    func refreshWidgetSnapshotInBackground() async {
+        var taskId: UIBackgroundTaskIdentifier = .invalid
+        let endBackgroundTask: @MainActor () -> Void = {
+            guard taskId != .invalid else { return }
+            let current = taskId
+            taskId = .invalid
+            UIApplication.shared.endBackgroundTask(current)
+        }
+        let refreshTask = Task { @MainActor [weak self] in
+            await self?.refreshWidgetSnapshot()
+        }
+        taskId = UIApplication.shared.beginBackgroundTask(withName: "rem.refreshWidgetSnapshot") {
+            refreshTask.cancel()
+            endBackgroundTask()
+        }
+        defer { endBackgroundTask() }
+        await refreshTask.value
+    }
+
+    // MARK: - Widget Deep Links & Share Extension Ingestion
+
+    /// Handles `rem://today` and `rem://review` (including `rem://review?deck=<id>`) deep links
+    /// from WidgetKit widgets. Returns `false` for non-matching URLs (e.g., OAuth or `.apkg`).
+    @discardableResult
+    func handleDeepLink(_ url: URL) -> Bool {
+        guard let link = RemDeepLink.parse(url) else {
+            return false
+        }
+        if isLoading {
+            pendingDeepLink = link
+        } else {
+            applyDeepLink(link)
+        }
+        return true
+    }
+
+    func presentQueuedDeepLinkIfNeeded() {
+        guard !isLoading,
+              let queuedLink = pendingDeepLink else {
+            return
+        }
+        if case .review = queuedLink,
+           (studyLaunch != nil || hasActiveModalBlockingDeepLinkReview) {
+            return
+        }
+        pendingDeepLink = nil
+        applyDeepLink(queuedLink)
+    }
+
+    private func applyDeepLink(_ link: RemDeepLink) {
+        isGlobalSearchPresented = false
+        globalSearchText = ""
+        selectedTab = .today
+        switch link {
+        case .today:
+            pendingDeepLink = nil
+        case .review(let deckId):
+            guard studyLaunch == nil else { return }
+            if hasActiveModalBlockingDeepLinkReview {
+                pendingDeepLink = link
+                return
+            }
+            guard !decks.isEmpty else { return }
+            hasDismissedOnboarding = true
+            if let deckId {
+                guard decks.contains(where: { $0.id == deckId }) else { return }
+                startStudy(deckId: deckId)
+            } else if let summary = todaySummary, summary.totalDue == 0 {
+                showToast("All caught up for today")
+            } else {
+                startStudy(deckId: nil)
+            }
+        }
+    }
+
+    @discardableResult
+    func ingestPendingShareCaptures(
+        from container: RemSharedContainer? = RemSharedContainer.live(),
+        refreshIfChanged: Bool = true
+    ) async -> ShareCaptureIngestionResult {
+        do {
+            let result = try await store.ingestPendingShareCaptures(from: container)
+            if result.createdCards > 0 {
+                hasDismissedOnboarding = true
+                if refreshIfChanged {
+                    await refreshAll()
+                }
+            }
+            if result.createdCards > 0 && result.failedCaptures > 0 {
+                let cardWord = result.createdCards == 1 ? "card" : "cards"
+                let failWord = result.failedCaptures == 1 ? "capture" : "captures"
+                showToast("Saved \(result.createdCards) shared \(cardWord) · \(result.failedCaptures) \(failWord) failed")
+            } else if result.createdCards > 0 {
+                let cardWord = result.createdCards == 1 ? "card" : "cards"
+                showToast("Saved \(result.createdCards) shared \(cardWord)")
+            } else if result.failedCaptures > 0 {
+                let failWord = result.failedCaptures == 1 ? "capture" : "captures"
+                showToast("Could not import \(result.failedCaptures) shared \(failWord)")
+            }
+            if result.createdCards > 0 && refreshIfChanged {
+                Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
+            }
+            return result
+        } catch {
+            showToast("Could not import shared capture: \(error.remDisplayMessage)")
+            return .empty
+        }
     }
 
     func setSceneActive(_ active: Bool) {
@@ -871,19 +1277,65 @@ final class AppState {
     }
 
     func exportBackupFile() async -> URL? {
+        guard !isExportingBackup else { return nil }
+        isExportingBackup = true
+        defer { isExportingBackup = false }
         do {
             let json = try await store.exportBackupJson()
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            let stamp = formatter.string(from: Date())
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("rem-backup-\(stamp).json")
-            try json.write(to: url, atomically: true, encoding: .utf8)
-            return url
+            return try await Self.writeBackupJsonToTempFile(json: json)
         } catch {
-            showToast("Backup failed: \(error.localizedDescription)")
+            showToast("Backup failed: \(error.remDisplayMessage)")
             return nil
         }
+    }
+
+    nonisolated static func writeBackupJsonToTempFile(
+        json: String,
+        baseDirectory: URL = FileManager.default.temporaryDirectory,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            let comps = calendar.dateComponents([.year, .month, .day], from: now)
+            let stamp = String(
+                format: "%04d-%02d-%02d",
+                comps.year ?? 1970,
+                comps.month ?? 1,
+                comps.day ?? 1
+            )
+            let exportDir = baseDirectory
+                .appendingPathComponent("rem-backup-export-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let url = exportDir.appendingPathComponent("rem-backup-\(stamp).json", isDirectory: false)
+            try Data(json.utf8).write(to: url, options: .atomic)
+            return url
+        }.value
+    }
+
+    /// Removes stale `rem-import-*` temp files and `rem-backup-export-*` directories left behind
+    /// by previous sessions (e.g. if iOS killed the app while an import alert or share sheet was open).
+    @discardableResult
+    nonisolated static func sweepStaleImportTempFiles(
+        in directory: URL = FileManager.default.temporaryDirectory,
+        fileManager: FileManager = .default
+    ) -> Int {
+        guard let urls = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var removed = 0
+        for url in urls {
+            let name = url.lastPathComponent
+            if name.hasPrefix("rem-import-") || name.hasPrefix("rem-backup-export-") {
+                if (try? fileManager.removeItem(at: url)) != nil {
+                    removed += 1
+                }
+            }
+        }
+        return removed
     }
 
     func requestDeckImport(_ kind: DeckImportKind, afterDelayMs: UInt64 = 0) {
@@ -938,7 +1390,10 @@ final class AppState {
     func handleBackupFileImportResult(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
+            guard let url = urls.first else {
+                handleRootModalDismissed()
+                return
+            }
             Task {
                 if let pending = await prepareBackupImport(from: url) {
                     if pending.preview.replaced.isEmpty {
@@ -946,30 +1401,173 @@ final class AppState {
                     } else {
                         pendingBackupImport = pending
                     }
+                } else {
+                    handleRootModalDismissed()
                 }
             }
         case .failure(let error):
             showToast("Could not open file: \(error.remDisplayMessage)")
+            handleRootModalDismissed()
+        }
+    }
+
+    static func isSupportedApkgFileURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let ext = url.pathExtension.lowercased()
+        return ext == "apkg" || ext == "colpkg"
+    }
+
+    @discardableResult
+    func handleIncomingFileURL(_ url: URL) async -> Bool {
+        guard Self.isSupportedApkgFileURL(url) else { return false }
+        if isImporting {
+            if let previous = queuedIncomingFileURL,
+               previous.standardizedFileURL != url.standardizedFileURL {
+                Self.cleanupInboxCopyIfNeeded(previous)
+            }
+            queuedIncomingFileURL = url
+            showToast("Import in progress — Anki deck queued")
+            return false
+        }
+
+        hasDismissedOnboarding = true
+        selectedTab = .decks
+
+        let shouldDismissTransientModal = showNewDeckSheet
+            || editingDeckRequest != nil
+            || activeImportPicker != nil
+        deferredImportPicker = nil
+        if activeImportPicker != nil {
+            activeImportPicker = nil
+        }
+        if showNewDeckSheet {
+            showNewDeckSheet = false
+        }
+        if editingDeckRequest != nil {
+            editingDeckRequest = nil
+        }
+        if shouldDismissTransientModal && isRootContainerMounted {
+            isAwaitingTransientModalDismissal = true
+        }
+
+        let pending = await prepareApkgImport(from: url)
+        Self.cleanupInboxCopyIfNeeded(url)
+
+        guard let pending else {
+            isAwaitingTransientModalDismissal = false
+            return false
+        }
+        discardPendingApkgImport(pendingApkgImport)
+        discardPendingApkgImport(queuedApkgImport)
+        pendingApkgImport = nil
+        queuedApkgImport = nil
+
+        if studyLaunch != nil || captureRequest != nil {
+            queuedApkgImport = pending
+            showToast("Anki deck ready to import after closing this screen")
+        } else if isRootAlertBlockedByModal || isAwaitingTransientModalDismissal {
+            queuedApkgImport = pending
+            if !isRootAlertBlockedByModal && isAwaitingTransientModalDismissal {
+                scheduleTransientDismissalFallback(delayMs: 650)
+            }
+        } else {
+            pendingApkgImport = pending
+        }
+        return true
+    }
+
+    /// Invoked from root `.sheet` / `.fullScreenCover` / `.fileImporter` dismissal callbacks
+    /// once UIKit has finished dismissing a modal presentation.
+    func handleRootModalDismissed() {
+        isAwaitingTransientModalDismissal = false
+        queuedApkgPresentationTask?.cancel()
+        queuedApkgPresentationTask = nil
+        presentDeferredImportIfNeeded()
+        presentQueuedApkgImportIfNeeded(delayMs: 0)
+        presentQueuedDeepLinkIfNeeded()
+    }
+
+    private func scheduleTransientDismissalFallback(delayMs: UInt64) {
+        queuedApkgPresentationTask?.cancel()
+        queuedApkgPresentationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            self.isAwaitingTransientModalDismissal = false
+            self.presentQueuedApkgImportIfNeeded(delayMs: 0)
+        }
+    }
+
+    func presentQueuedApkgImportIfNeeded(delayMs: UInt64 = 0) {
+        guard queuedApkgImport != nil else { return }
+        queuedApkgPresentationTask?.cancel()
+        if delayMs == 0 {
+            guard !isRootAlertBlockedByModal,
+                  !isAwaitingTransientModalDismissal,
+                  let queued = queuedApkgImport else {
+                return
+            }
+            queuedApkgImport = nil
+            pendingApkgImport = queued
+            return
+        }
+        queuedApkgPresentationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            guard !self.isRootAlertBlockedByModal,
+                  !self.isAwaitingTransientModalDismissal,
+                  let queued = self.queuedApkgImport else {
+                return
+            }
+            self.queuedApkgImport = nil
+            self.pendingApkgImport = queued
+        }
+    }
+
+    func drainQueuedIncomingFileURLIfNeeded() {
+        guard !isImporting, let nextURL = queuedIncomingFileURL else { return }
+        queuedIncomingFileURL = nil
+        Task { @MainActor [weak self] in
+            _ = await self?.handleIncomingFileURL(nextURL)
+        }
+    }
+
+    private static func cleanupInboxCopyIfNeeded(_ url: URL) {
+        guard url.isFileURL,
+              let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let inboxPath = docsDir.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+        let candidatePath = url.standardizedFileURL.path
+        if candidatePath.hasPrefix(inboxPath + "/") {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
     func handleApkgFileImportResult(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
+            guard let url = urls.first else {
+                handleRootModalDismissed()
+                return
+            }
             Task {
                 if let pending = await prepareApkgImport(from: url) {
                     discardPendingApkgImport(pendingApkgImport)
                     pendingApkgImport = pending
+                } else {
+                    handleRootModalDismissed()
                 }
             }
         case .failure(let error):
             showToast("Could not open file: \(error.remDisplayMessage)")
+            handleRootModalDismissed()
         }
     }
 
     func cancelPendingBackupImport() {
         pendingBackupImport = nil
+        presentQueuedApkgImportIfNeeded(delayMs: 0)
+        presentQueuedDeepLinkIfNeeded()
     }
 
     func confirmPendingBackupImport(_ pending: PendingBackupImport) {
@@ -981,6 +1579,7 @@ final class AppState {
         let target = pending ?? pendingApkgImport
         pendingApkgImport = nil
         discardPendingApkgImport(target)
+        presentQueuedDeepLinkIfNeeded()
     }
 
     func confirmPendingApkgImport(_ pending: PendingApkgImport) {
@@ -1035,16 +1634,19 @@ final class AppState {
     func commitBackupImport(json: String) async {
         guard !isImporting else { return }
         isImportingBackup = true
-        defer { isImportingBackup = false }
         do {
             let result = try await store.importBackupJson(json: json)
             await refreshAll()
             let total = result.added.count + result.replaced.count
             showToast("Imported \(total) \(total == 1 ? "deck" : "decks")")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
         } catch {
             showToast("Import failed: \(error.remDisplayMessage)")
         }
+        isImportingBackup = false
+        drainQueuedIncomingFileURLIfNeeded()
+        presentQueuedApkgImportIfNeeded(delayMs: 0)
+        presentQueuedDeepLinkIfNeeded()
     }
 
     static let maxIosApkgBytes: Int64 = 250 * 1024 * 1024
@@ -1084,8 +1686,9 @@ final class AppState {
                            Int64(reportedSize) > maxBytes {
                             throw RemFfiError.InvalidInput(message: sizeLimitMessage)
                         }
+                        let ext = url.pathExtension.lowercased() == "colpkg" ? "colpkg" : "apkg"
                         let destURL = FileManager.default.temporaryDirectory
-                            .appendingPathComponent("rem-import-\(UUID().uuidString).apkg")
+                            .appendingPathComponent("rem-import-\(UUID().uuidString).\(ext)")
                         guard let input = InputStream(url: readableURL) else {
                             throw RemFfiError.InvalidInput(message: "Could not open the selected .apkg file.")
                         }
@@ -1150,20 +1753,21 @@ final class AppState {
             return
         }
         isImportingApkg = true
-        defer {
-            isImportingApkg = false
-            try? FileManager.default.removeItem(at: tempFileURL)
-        }
         do {
             let result = try await store.importApkgPath(path: tempFileURL.path)
             await refreshAll()
             let decksCount = result.added.count + result.replaced.count
             let warnSuffix = result.warnings.isEmpty ? "" : " (\(result.warnings.count) warning\(result.warnings.count == 1 ? "" : "s"))"
             showToast("Imported \(result.importedCards) cards across \(decksCount) \(decksCount == 1 ? "deck" : "decks")\(warnSuffix)")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
         } catch {
             showToast("Anki import failed: \(error.remDisplayMessage)")
         }
+        isImportingApkg = false
+        try? FileManager.default.removeItem(at: tempFileURL)
+        drainQueuedIncomingFileURLIfNeeded()
+        presentQueuedApkgImportIfNeeded(delayMs: 0)
+        presentQueuedDeepLinkIfNeeded()
     }
 
     // MARK: - Decks, Capture & Study
@@ -1174,7 +1778,7 @@ final class AppState {
             hasDismissedOnboarding = true
             await refreshAll()
             showToast("Deck \"\(deck.name)\" created")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
             return deck
         } catch {
             showToast(error.remDisplayMessage)
@@ -1197,7 +1801,7 @@ final class AppState {
             )
             await refreshAll()
             showToast("Deck updated")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
             return updated
         } catch {
             showToast(error.remDisplayMessage)
@@ -1210,7 +1814,7 @@ final class AppState {
             let updated = try await store.optimizeDeckFsrs(deckId: id)
             await refreshAll()
             showToast("Personalized schedule updated")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
             return updated
         } catch {
             showToast(error.remDisplayMessage)
@@ -1223,7 +1827,7 @@ final class AppState {
             let updated = try await store.resetDeckFsrs(deckId: id)
             await refreshAll()
             showToast("Reset to default schedule")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
             return updated
         } catch {
             showToast(error.remDisplayMessage)
@@ -1247,9 +1851,13 @@ final class AppState {
             if activeDeckId == id {
                 activeDeckId = nil
             }
+            compactDecksNavPath.removeAll { $0 == id }
+            if sidebarSelection == .deck(id) {
+                sidebarSelection = .allDecks
+            }
             await refreshAll()
             showToast("Deck deleted")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
         } catch {
             showToast(error.remDisplayMessage)
         }
@@ -1260,12 +1868,17 @@ final class AppState {
             let deletedIds = try await store.deleteDeckTree(path: path)
             _ = try? await store.sweepOrphanAssets()
             pruneCollapsedDeckPaths(removing: [path])
-            if let activeDeckId, deletedIds.contains(activeDeckId) {
+            let deletedSet = Set(deletedIds)
+            if let activeDeckId, deletedSet.contains(activeDeckId) {
                 self.activeDeckId = nil
+            }
+            compactDecksNavPath.removeAll { deletedSet.contains($0) }
+            if case .deck(let selectedId) = sidebarSelection, deletedSet.contains(selectedId) {
+                sidebarSelection = .allDecks
             }
             await refreshAll()
             showToast(deletedIds.count == 1 ? "Deck deleted" : "Deleted \(deletedIds.count) decks")
-            Task { await syncNow(silent: true) }
+            Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
         } catch {
             showToast(error.remDisplayMessage)
         }
@@ -1295,13 +1908,44 @@ final class AppState {
         )
     }
 
+    func dismissPendingAccountSwitch() {
+        pendingAccountSwitch = nil
+        presentQueuedApkgImportIfNeeded(delayMs: 0)
+        presentQueuedDeepLinkIfNeeded()
+    }
+
     func showToast(_ message: String) {
         toastTask?.cancel()
         toastMessage = message
-        toastTask = Task {
+        toastTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.6))
-            guard !Task.isCancelled else { return }
-            toastMessage = nil
+            guard let self, !Task.isCancelled else { return }
+            self.toastMessage = nil
         }
+    }
+}
+
+private struct ChildModalTrackingModifier: ViewModifier {
+    let appState: AppState
+    @State private var isTracked: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard !isTracked else { return }
+                isTracked = true
+                appState.beginChildModalPresentation()
+            }
+            .onDisappear {
+                guard isTracked else { return }
+                isTracked = false
+                appState.endChildModalPresentation()
+            }
+    }
+}
+
+extension View {
+    func trackChildModalPresentation(in appState: AppState) -> some View {
+        modifier(ChildModalTrackingModifier(appState: appState))
     }
 }

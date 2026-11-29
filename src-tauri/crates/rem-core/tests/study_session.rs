@@ -776,3 +776,101 @@ fn undo_last_grade_removes_review_log_decrements_daily_stats_and_restores_leech_
         (1, 0)
     );
 }
+
+#[test]
+fn grading_and_undo_update_preexisting_uuid_keyed_daily_stats_row_without_unique_conflict() {
+    let temp = tempdir().unwrap();
+    let db_path = temp.path().join("collection.sqlite3");
+    let collection = Collection::open(&db_path).unwrap();
+    let deck = collection
+        .create_deck("Medicine::Cardiology", NOW - 100)
+        .unwrap();
+    collection
+        .update_deck(
+            &deck.id,
+            DeckPatch {
+                settings: Some(DeckSettings {
+                    learn_steps: String::new(),
+                    relearn_steps: String::new(),
+                    ..deck.settings.clone()
+                }),
+                ..DeckPatch::default()
+            },
+            NOW - 90,
+        )
+        .unwrap();
+
+    let new_card_1 = collection
+        .create_card(
+            &deck.id,
+            "Frank-Starling Law?",
+            "SV increases with preload",
+            vec![],
+            NOW - 80,
+        )
+        .unwrap();
+    let new_card_2 = collection
+        .create_card(&deck.id, "SA node rate?", "60-100 bpm", vec![], NOW - 70)
+        .unwrap();
+    let review_card_1 = collection
+        .create_card(
+            &deck.id,
+            "AV node delay?",
+            "Allows ventricular filling",
+            vec![],
+            NOW - 60,
+        )
+        .unwrap();
+    let review_card_2 = collection
+        .create_card(
+            &deck.id,
+            "Purkinje fibers?",
+            "Fastest conduction",
+            vec![],
+            NOW - 50,
+        )
+        .unwrap();
+    set_scheduling(&collection, &review_card_1.id, scheduling(2, NOW - 10));
+    set_scheduling(&collection, &review_card_2.id, scheduling(2, NOW - 5));
+
+    // Pre-populate daily_stats with a UUID primary key (not "{deck_id}:{day}")
+    // matching seeded/migrated/external collections.
+    let today = local_day(NOW);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO daily_stats(id, deck_id, day, new_introduced, reviews_done)
+             VALUES (?1, ?2, ?3, 2, 2)",
+            rusqlite::params!["121bd9e6-283f-4359-85c7-3b6d5fc666f1", &deck.id, &today],
+        )
+        .unwrap();
+    }
+
+    let mut session =
+        StudySession::start(&collection, StudyRequest::deck(deck.id.clone()), NOW).unwrap();
+    let mut graded_ids = Vec::new();
+    for step in 0..4 {
+        let now = NOW + step * 10;
+        let view = session.reveal(now).unwrap();
+        graded_ids.push(view.current.as_ref().unwrap().id.clone());
+        let outcome = session.grade(&collection, Grade::Good, now + 1).unwrap();
+        assert!(matches!(outcome, StudyGradeOutcome::Graded { .. }));
+    }
+
+    assert_eq!(graded_ids.len(), 4);
+    assert!(graded_ids.contains(&new_card_1.id));
+    assert!(graded_ids.contains(&new_card_2.id));
+    assert!(graded_ids.contains(&review_card_1.id));
+    assert!(graded_ids.contains(&review_card_2.id));
+    assert_eq!(collection.get_daily_stat(&deck.id, &today).unwrap(), (4, 4));
+
+    // Undoing the last graded card must decrement the same UUID-keyed row.
+    let last_id = graded_ids.last().unwrap();
+    let last_was_new = last_id == &new_card_1.id || last_id == &new_card_2.id;
+    let undone = session.undo_last_grade(&collection, NOW + 100).unwrap();
+    assert_eq!(undone.reviewed, 3);
+    assert_eq!(
+        collection.get_daily_stat(&deck.id, &today).unwrap(),
+        if last_was_new { (3, 4) } else { (4, 3) }
+    );
+}

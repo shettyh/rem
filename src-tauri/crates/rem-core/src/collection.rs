@@ -17,7 +17,7 @@ use crate::store::{bump_sync_revision, ensure_ancestor_decks_in_tx};
 use crate::sync_store::is_cloud_sync_enabled;
 use crate::{DeckSettings, FsrsState, Grade};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -104,6 +104,7 @@ impl Collection {
 
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
+        crate::search::register_search_functions(&connection)?;
 
         retry_on_busy(BUSY_TIMEOUT, || {
             let version: u32 =
@@ -329,7 +330,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), rusqlite::Error>
         );
 
         INSERT INTO metadata(key, value) VALUES ('sync_revision', 0);
-        PRAGMA user_version = 8;
+        PRAGMA user_version = 9;
         ",
     )?;
     transaction.execute_batch(CARDS_FTS_DDL)?;
@@ -422,6 +423,12 @@ fn migrate_schema(connection: &mut Connection) -> Result<(), CollectionError> {
         migrate_v7_to_v8_materialize_ancestor_decks(&transaction)?;
         transaction.execute_batch("PRAGMA user_version = 8;")?;
     }
+    if version < 9 {
+        if version >= 5 {
+            rebuild_cards_fts(&transaction)?;
+        }
+        transaction.execute_batch("PRAGMA user_version = 9;")?;
+    }
     transaction.commit()?;
     Ok(())
 }
@@ -490,6 +497,9 @@ const CARDS_FTS_DDL: &str = "
         back,
         tags,
         rationale,
+        front_reading,
+        back_reading,
+        rationale_reading,
         tokenize='unicode61'
     );
 
@@ -506,8 +516,20 @@ const CARDS_FTS_DDL: &str = "
     CREATE TRIGGER IF NOT EXISTS cards_fts_ai AFTER INSERT ON cards BEGIN
         DELETE FROM cards_fts
         WHERE rowid = (SELECT fts_rowid FROM cards_fts_map WHERE card_id = NEW.id);
-        INSERT INTO cards_fts(card_id, front, back, tags, rationale)
-        VALUES (NEW.id, NEW.front, NEW.back, NEW.tags_json, COALESCE(NEW.rationale, ''));
+        INSERT INTO cards_fts(
+            card_id, front, back, tags, rationale,
+            front_reading, back_reading, rationale_reading
+        )
+        VALUES (
+            NEW.id,
+            rem_fts_text(NEW.front),
+            rem_fts_text(NEW.back),
+            rem_fts_tags(NEW.tags_json),
+            rem_fts_text(COALESCE(NEW.rationale, '')),
+            rem_fts_readings(NEW.front),
+            rem_fts_readings(NEW.back),
+            rem_fts_readings(COALESCE(NEW.rationale, ''))
+        );
         INSERT OR REPLACE INTO cards_fts_map(card_id, fts_rowid)
         VALUES (NEW.id, last_insert_rowid());
     END;
@@ -527,8 +549,20 @@ const CARDS_FTS_DDL: &str = "
     BEGIN
         DELETE FROM cards_fts
         WHERE rowid = (SELECT fts_rowid FROM cards_fts_map WHERE card_id = OLD.id);
-        INSERT INTO cards_fts(card_id, front, back, tags, rationale)
-        VALUES (NEW.id, NEW.front, NEW.back, NEW.tags_json, COALESCE(NEW.rationale, ''));
+        INSERT INTO cards_fts(
+            card_id, front, back, tags, rationale,
+            front_reading, back_reading, rationale_reading
+        )
+        VALUES (
+            NEW.id,
+            rem_fts_text(NEW.front),
+            rem_fts_text(NEW.back),
+            rem_fts_tags(NEW.tags_json),
+            rem_fts_text(COALESCE(NEW.rationale, '')),
+            rem_fts_readings(NEW.front),
+            rem_fts_readings(NEW.back),
+            rem_fts_readings(COALESCE(NEW.rationale, ''))
+        );
         INSERT OR REPLACE INTO cards_fts_map(card_id, fts_rowid)
         VALUES (NEW.id, last_insert_rowid());
     END;
@@ -547,8 +581,20 @@ fn rebuild_cards_fts(transaction: &Transaction<'_>) -> Result<(), rusqlite::Erro
     transaction.execute_batch(CARDS_FTS_DDL)?;
     transaction.execute_batch(
         "
-        INSERT INTO cards_fts(card_id, front, back, tags, rationale)
-        SELECT id, front, back, tags_json, COALESCE(rationale, '') FROM cards;
+        INSERT INTO cards_fts(
+            card_id, front, back, tags, rationale,
+            front_reading, back_reading, rationale_reading
+        )
+        SELECT
+            id,
+            rem_fts_text(front),
+            rem_fts_text(back),
+            rem_fts_tags(tags_json),
+            rem_fts_text(COALESCE(rationale, '')),
+            rem_fts_readings(front),
+            rem_fts_readings(back),
+            rem_fts_readings(COALESCE(rationale, ''))
+        FROM cards;
         INSERT INTO cards_fts_map(card_id, fts_rowid)
         SELECT card_id, rowid FROM cards_fts;
         ",

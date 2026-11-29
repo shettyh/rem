@@ -34,6 +34,34 @@
                ReferencedContainer = "container:Rem.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "EF533362E001159F65D67867"
+               BuildableName = "RemShareExtension.appex"
+               BlueprintName = "RemShareExtension"
+               ReferencedContainer = "container:Rem.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D962476C4001BC8C3489EE2B"
+               BuildableName = "RemWidgets.appex"
+               BlueprintName = "RemWidgets"
+               ReferencedContainer = "container:Rem.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
