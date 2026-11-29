@@ -57,6 +57,14 @@ struct TodayView: View {
                 await appState.refreshAll()
             }
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: appState.dataVersion) { _, _ in
+                guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+                let validIds = Set(decks.map(\.id))
+                let pruned = navPath.filter { validIds.contains($0) }
+                if pruned.count != navPath.count {
+                    navPath = pruned
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -390,6 +398,7 @@ struct DeckSummaryRow: View {
     let deck: DeckSummaryDto
     var showChevron: Bool = true
     var displayName: String? = nil
+    var highlightedName: AttributedString? = nil
     var depth: Int = 0
     var hasSubdecks: Bool = false
     var subdeckCount: Int = 0
@@ -426,10 +435,16 @@ struct DeckSummaryRow: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(effectiveName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(RemColor.text)
-                    .lineLimit(1)
+                Group {
+                    if let highlightedName {
+                        Text(highlightedName)
+                    } else {
+                        Text(effectiveName)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(RemColor.text)
+                .lineLimit(1)
 
                 Text(subtitleText)
                     .font(.caption)
