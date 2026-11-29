@@ -108,24 +108,32 @@ impl Collection {
         update_card_row(&transaction, &card, &tags_json, &scheduling_json)?;
 
         if let Some(daily) = commit.daily {
-            let id = format!("{}:{}", commit.deck_id, daily.day);
-            let sql = match daily.field {
+            let update_sql = match daily.field {
                 DailyField::NewIntroduced => {
-                    "INSERT INTO daily_stats(
-                        id, deck_id, day, new_introduced, reviews_done
-                     ) VALUES (?1, ?2, ?3, 1, 0)
-                     ON CONFLICT(id) DO UPDATE SET
-                        new_introduced = new_introduced + 1"
+                    "UPDATE daily_stats
+                     SET new_introduced = new_introduced + 1
+                     WHERE deck_id = ?1 AND day = ?2"
                 }
                 DailyField::ReviewsDone => {
-                    "INSERT INTO daily_stats(
-                        id, deck_id, day, new_introduced, reviews_done
-                     ) VALUES (?1, ?2, ?3, 0, 1)
-                     ON CONFLICT(id) DO UPDATE SET
-                        reviews_done = reviews_done + 1"
+                    "UPDATE daily_stats
+                     SET reviews_done = reviews_done + 1
+                     WHERE deck_id = ?1 AND day = ?2"
                 }
             };
-            transaction.execute(sql, params![id, commit.deck_id, daily.day])?;
+            let updated = transaction.execute(update_sql, params![commit.deck_id, daily.day])?;
+            if updated == 0 {
+                let id = format!("{}:{}", commit.deck_id, daily.day);
+                let (new_introduced, reviews_done) = match daily.field {
+                    DailyField::NewIntroduced => (1_u32, 0_u32),
+                    DailyField::ReviewsDone => (0_u32, 1_u32),
+                };
+                transaction.execute(
+                    "INSERT INTO daily_stats(
+                        id, deck_id, day, new_introduced, reviews_done
+                     ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, commit.deck_id, daily.day, new_introduced, reviews_done],
+                )?;
+            }
         }
 
         let log = commit.fsrs_grade.map(|grade| ReviewLog {
@@ -241,20 +249,19 @@ impl Collection {
         }
 
         if let Some(daily) = &undo.daily {
-            let id = format!("{}:{}", undo.deck_id, daily.day);
             let sql = match daily.field {
                 DailyField::NewIntroduced => {
                     "UPDATE daily_stats
                      SET new_introduced = MAX(0, new_introduced - 1)
-                     WHERE id = ?1"
+                     WHERE deck_id = ?1 AND day = ?2"
                 }
                 DailyField::ReviewsDone => {
                     "UPDATE daily_stats
                      SET reviews_done = MAX(0, reviews_done - 1)
-                     WHERE id = ?1"
+                     WHERE deck_id = ?1 AND day = ?2"
                 }
             };
-            transaction.execute(sql, [id])?;
+            transaction.execute(sql, params![undo.deck_id, daily.day])?;
         }
 
         if is_cloud_sync_enabled(&transaction)? {

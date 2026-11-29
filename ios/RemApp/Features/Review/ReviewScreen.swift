@@ -88,28 +88,36 @@ struct ReviewScreen: View {
                     progressBar
                 }
 
-                if let loadError {
-                    ContentUnavailableView {
-                        Label("Could not start session", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(loadError)
-                    } actions: {
-                        Button("Done") { dismiss() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(RemColor.accent)
-                            .hoverEffect(.highlight)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let viewState {
-                    if let card = viewState.current {
-                        reviewCanvas(card: card, viewState: viewState)
-                        bottomDock(viewState: viewState)
-                    } else {
-                        sessionCompleteView(viewState: viewState)
-                    }
-                } else {
-                    ProgressView()
+                ZStack {
+                    if let loadError {
+                        ContentUnavailableView {
+                            Label("Could not start session", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(loadError)
+                        } actions: {
+                            Button("Done") { dismiss() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(RemColor.accent)
+                                .hoverEffect(.highlight)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let viewState {
+                        if let card = viewState.current {
+                            reviewCanvas(card: card, viewState: viewState)
+                        } else {
+                            sessionCompleteView(viewState: viewState)
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo)
+
+                if let viewState, viewState.current != nil {
+                    bottomDock(viewState: viewState)
+                        .zIndex(1)
                 }
             }
             .background(RemColor.bg)
@@ -214,7 +222,6 @@ struct ReviewScreen: View {
             }
         }
         .tint(RemColor.accent)
-        .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo)
         .task { await startSession() }
         .task(id: timerTaskId) {
             guard let viewState, let card = viewState.current else {

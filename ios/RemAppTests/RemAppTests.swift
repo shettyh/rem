@@ -3179,6 +3179,155 @@ final class RemAppTests: XCTestCase {
             dismiss: { appState.captureRequest = nil }
         )
     }
+
+    func testStudyGradingMultipleCardsWithPreexistingUuidDailyStatsRow() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rem-ios-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbPath = dir.appendingPathComponent("collection.sqlite3").path
+        let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 1000)
+        for i in 1...3 {
+            _ = try await store.createCard(
+                deckId: deck.id,
+                front: "Cardiology question #\(i)",
+                back: "Cardiology answer #\(i)",
+                tags: ["cardiology"],
+                nowMs: now - Int64(100 * i)
+            )
+        }
+
+        // Seed a UUID-keyed daily_stats row for today (not "{deck_id}:{day}") to mirror
+        // seeded/migrated collections that previously triggered UNIQUE(deck_id, day) failures.
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd"
+        let todayKey = formatter.string(from: Date(timeIntervalSince1970: Double(now) / 1000.0))
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let seedSql = "INSERT INTO daily_stats(id, deck_id, day, new_introduced, reviews_done) VALUES ('\(UUID().uuidString)', '\(deck.id)', '\(todayKey)', 2, 2);"
+        XCTAssertEqual(sqlite3_exec(db, seedSql, nil, nil, nil), SQLITE_OK)
+
+        let session = try await store.startStudy(deckId: deck.id, nowMs: now)
+        for step in 0..<3 {
+            let t = now + Int64(step * 100)
+            let revealed = try await store.studyReveal(session: session, nowMs: t)
+            XCTAssertTrue(revealed.revealed)
+            let outcome = try await store.studyGrade(session: session, grade: .easy, nowMs: t + 10)
+            XCTAssertNil(outcome.conflictCardId)
+            XCTAssertEqual(outcome.view.reviewed, UInt32(step + 1))
+        }
+
+        func readDailyStats() -> (Int32, Int32) {
+            var stmt: OpaquePointer?
+            let query = "SELECT new_introduced, reviews_done FROM daily_stats WHERE deck_id = '\(deck.id)' AND day = '\(todayKey)';"
+            XCTAssertEqual(sqlite3_prepare_v2(db, query, -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+            return (sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1))
+        }
+
+        let afterGrading = readDailyStats()
+        XCTAssertEqual(afterGrading.0, 5)
+        XCTAssertEqual(afterGrading.1, 2)
+
+        // Undoing the last grade must also decrement the UUID-keyed row.
+        let undone = try await store.studyUndoLastGrade(session: session, nowMs: now + 500)
+        XCTAssertEqual(undone.reviewed, 2)
+        let afterUndo = readDailyStats()
+        XCTAssertEqual(afterUndo.0, 4)
+        XCTAssertEqual(afterUndo.1, 2)
+    }
+
+    @MainActor
+    func testReviewScreenToastAppearsAboveBottomDock() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 100)
+        _ = try await store.createCard(
+            deckId: deck.id,
+            front: "Frank–Starling Law: How does increased preload affect stroke volume?",
+            back: "Greater venous return stretches cardiac myocytes toward optimal sarcomere overlap.",
+            tags: ["cardiology", "physiology"],
+            nowMs: now - 50
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.toastMessage = "Restored previous card"
+
+        let renderSize = CGSize(width: 960, height: 680)
+        let image = await renderWithHostingController(
+            ReviewScreen(appState: appState, deckId: deck.id),
+            size: renderSize,
+            interfaceStyle: .light,
+            settleMs: 350
+        )
+        _ = try inspectRenderedImage(image, expectedSize: renderSize, label: "ReviewScreen(toast-above-dock)")
+        exportScreenshotIfConfigured(image, filename: "review-toast-above-dock.png")
+
+        // Verify the dark toast pill (#171614) renders cleanly above the bottom dock (height ~83pt)
+        // and does NOT cover the bottom dock button band (bottom 78pt).
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let scale = Int(image.scale.rounded())
+        let pxWidth = cgImage.width
+        let pxHeight = cgImage.height
+        let bytesPerRow = pxWidth * 4
+        var rgba = [UInt8](repeating: 0, count: pxHeight * bytesPerRow)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &rgba,
+            width: pxWidth,
+            height: pxHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: pxWidth, height: pxHeight))
+
+        func darkToastPixelCount(yPtRange: Range<Int>) -> Int {
+            let xStart = max(0, (Int(renderSize.width) / 2 - 120) * scale)
+            let xEnd = min(pxWidth, (Int(renderSize.width) / 2 + 120) * scale)
+            let yStart = max(0, yPtRange.lowerBound * scale)
+            let yEnd = min(pxHeight, yPtRange.upperBound * scale)
+            var count = 0
+            for y in yStart..<yEnd {
+                let rowOffset = y * bytesPerRow
+                for x in xStart..<xEnd {
+                    let i = rowOffset + x * 4
+                    if rgba[i] < 45 && rgba[i + 1] < 45 && rgba[i + 2] < 45 {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+
+        let heightPt = Int(renderSize.height)
+        let darkPixelsAboveDock = darkToastPixelCount(yPtRange: (heightPt - 155)..<(heightPt - 88))
+        let darkPixelsOnBottomDock = darkToastPixelCount(yPtRange: (heightPt - 76)..<(heightPt - 12))
+
+        XCTAssertGreaterThan(
+            darkPixelsAboveDock,
+            200,
+            "Expected dark toast pill to appear cleanly above ReviewScreen's bottom dock"
+        )
+        XCTAssertEqual(
+            darkPixelsOnBottomDock,
+            0,
+            "Toast pill must not overlap ReviewScreen's bottom dock buttons"
+        )
+    }
 }
 
 @MainActor
