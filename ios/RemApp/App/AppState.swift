@@ -122,6 +122,7 @@ final class AppState {
     var pendingBackupImport: PendingBackupImport?
     var pendingApkgImport: PendingApkgImport?
     var queuedApkgImport: PendingApkgImport?
+    var pendingDeepLink: RemDeepLink?
 
     var isImporting: Bool {
         isImportingBackup || isImportingApkg
@@ -319,12 +320,102 @@ final class AppState {
             if !fetchedDecks.isEmpty || status.signedIn {
                 self.hasDismissedOnboarding = true
             }
+            await store.publishSharedSnapshots(
+                summary: summary,
+                decks: fetchedDecks,
+                defaultDeckId: defaultCaptureDeckId,
+                reloadWidgets: enableLivePokeClient
+            )
             await rescheduleReminder()
             reconcilePokeConnection()
         } catch {
             showToast(error.remDisplayMessage)
         }
         self.isLoading = false
+        if let queuedLink = pendingDeepLink {
+            pendingDeepLink = nil
+            applyDeepLink(queuedLink)
+        }
+    }
+
+    /// Lightweight background refresh used when the scene moves to `.background` so mid-review
+    /// swipe-to-home updates WidgetKit's Home/Lock Screen due count immediately.
+    func refreshWidgetSnapshot() async {
+        do {
+            async let summaryTask = store.getTodaySummary()
+            async let decksTask = store.listDecks()
+            let (summary, fetchedDecks) = try await (summaryTask, decksTask)
+            self.todaySummary = summary
+            self.decks = fetchedDecks
+            await store.publishSharedSnapshots(
+                summary: summary,
+                decks: fetchedDecks,
+                defaultDeckId: defaultCaptureDeckId,
+                reloadWidgets: enableLivePokeClient
+            )
+        } catch {
+            // Best-effort background refresh; keep last-known snapshot on error.
+        }
+    }
+
+    // MARK: - Widget Deep Links & Share Extension Ingestion
+
+    /// Handles `rem://today` and `rem://review` (including `rem://review?deck=<id>`) deep links
+    /// from WidgetKit widgets. Returns `false` for non-matching URLs (e.g., OAuth or `.apkg`).
+    @discardableResult
+    func handleDeepLink(_ url: URL) -> Bool {
+        guard let link = RemDeepLink.parse(url) else {
+            return false
+        }
+        if isLoading {
+            pendingDeepLink = link
+        } else {
+            applyDeepLink(link)
+        }
+        return true
+    }
+
+    private func applyDeepLink(_ link: RemDeepLink) {
+        selectedTab = .today
+        switch link {
+        case .today:
+            break
+        case .review(let deckId):
+            guard studyLaunch == nil else { return }
+            guard !decks.isEmpty else { return }
+            hasDismissedOnboarding = true
+            if let deckId {
+                guard decks.contains(where: { $0.id == deckId }) else { return }
+                startStudy(deckId: deckId)
+            } else if let summary = todaySummary, summary.totalDue == 0 {
+                showToast("All caught up for today")
+            } else {
+                startStudy(deckId: nil)
+            }
+        }
+    }
+
+    @discardableResult
+    func ingestPendingShareCaptures(
+        from container: RemSharedContainer? = RemSharedContainer.live(),
+        refreshIfChanged: Bool = true
+    ) async -> ShareCaptureIngestionResult {
+        do {
+            let result = try await store.ingestPendingShareCaptures(from: container)
+            if result.createdCards > 0 {
+                hasDismissedOnboarding = true
+                if refreshIfChanged {
+                    await refreshAll()
+                }
+                let cardWord = result.createdCards == 1 ? "card" : "cards"
+                showToast("Saved \(result.createdCards) shared \(cardWord)")
+                Task { await syncNow(silent: true) }
+            }
+            return result
+        } catch {
+            showToast("Could not import shared capture: \(error.remDisplayMessage)")
+            return .empty
+        }
     }
 
     func setSceneActive(_ active: Bool) {

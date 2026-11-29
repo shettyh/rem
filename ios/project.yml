@@ -29,18 +29,28 @@ targets:
       - path: RemApp
         excludes:
           - "**/*.md"
+      - path: RemShared
+        excludes:
+          - "**/*.md"
     dependencies:
       - framework: Frameworks/RemCore.xcframework
         embed: false
+      - target: RemWidgets
+        embed: true
+      - target: RemShareExtension
+        embed: true
       - sdk: Security.framework
       - sdk: AuthenticationServices.framework
       - sdk: UserNotifications.framework
       - sdk: StoreKit.framework
+      - sdk: WidgetKit.framework
     entitlements:
       path: RemApp/Resources/RemApp.entitlements
       properties:
         com.apple.developer.applesignin:
           - Default
+        com.apple.security.application-groups:
+          - group.com.shettyh.rem
     info:
       path: RemApp/Resources/Info.plist
       properties:
@@ -106,6 +116,70 @@ targets:
           - "-framework"
           - "SystemConfiguration"
 
+  RemWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: RemWidgets
+        excludes:
+          - "**/*.md"
+          - "Resources/Info.plist"
+          - "Resources/*.entitlements"
+      - path: RemShared
+        excludes:
+          - "**/*.md"
+          - "RemDatabaseMigrator.swift"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: RemWidgets/Resources/RemWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.shettyh.rem
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shettyh.rem.widgets
+        PRODUCT_NAME: RemWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: RemWidgets/Resources/Info.plist
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  RemShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: RemShareExtension
+        excludes:
+          - "**/*.md"
+          - "Resources/Info.plist"
+          - "Resources/*.entitlements"
+      - path: RemShared
+        excludes:
+          - "**/*.md"
+          - "RemDatabaseMigrator.swift"
+    dependencies:
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: PDFKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework
+    entitlements:
+      path: RemShareExtension/Resources/RemShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.shettyh.rem
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shettyh.rem.share
+        PRODUCT_NAME: RemShareExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: RemShareExtension/Resources/Info.plist
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+
   RemAppTests:
     type: bundle.unit-test
     platform: iOS
@@ -128,6 +202,8 @@ schemes:
     build:
       targets:
         RemApp: all
+        RemWidgets: all
+        RemShareExtension: all
         RemAppTests: [test]
     run:
       config: Debug
@@ -142,3 +218,11 @@ schemes:
       config: Debug
     archive:
       config: Release
+  RemWidgets:
+    build:
+      targets:
+        RemWidgets: all
+  RemShareExtension:
+    build:
+      targets:
+        RemShareExtension: all

@@ -5,6 +5,7 @@ struct RemApp: App {
     @State private var appState: AppState?
     @State private var bootError: String?
     @State private var pendingIncomingFileURL: URL?
+    @State private var pendingLaunchURL: URL?
 
     var body: some Scene {
         WindowGroup {
@@ -56,13 +57,20 @@ struct RemApp: App {
 
     @MainActor
     private func handleOpenURL(_ url: URL) {
-        guard AppState.isSupportedApkgFileURL(url) else { return }
         if let appState {
+            if appState.handleDeepLink(url) {
+                return
+            }
+            guard AppState.isSupportedApkgFileURL(url) else { return }
             Task {
                 _ = await appState.handleIncomingFileURL(url)
             }
         } else {
-            pendingIncomingFileURL = url
+            if RemDeepLink.parse(url) != nil {
+                pendingLaunchURL = url
+            } else if AppState.isSupportedApkgFileURL(url) {
+                pendingIncomingFileURL = url
+            }
         }
     }
 
@@ -73,12 +81,17 @@ struct RemApp: App {
             let dbPath = try RemStore.defaultDatabasePath()
             let store = try RemStore(dbPath: dbPath)
             let state = AppState(store: store)
+            if let launchURL = pendingLaunchURL {
+                pendingLaunchURL = nil
+                _ = state.handleDeepLink(launchURL)
+            }
             self.appState = state
             let queuedURL = pendingIncomingFileURL
             pendingIncomingFileURL = nil
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 state.startStoreKitListener()
                 Task {
+                    await state.ingestPendingShareCaptures(refreshIfChanged: false)
                     await state.refreshAll()
                     if let queuedURL {
                         _ = await state.handleIncomingFileURL(queuedURL)
@@ -127,12 +140,17 @@ struct RootContainerView: View {
             appState.setSceneActive(phase == .active)
             if phase == .active {
                 Task {
+                    await appState.ingestPendingShareCaptures(refreshIfChanged: false)
                     await appState.refreshAll()
                     if appState.isSyncPaused {
                         await appState.refreshAccount(triggerSyncIfUnlocked: true)
                     } else {
                         await appState.syncNow(silent: true)
                     }
+                }
+            } else if phase == .background {
+                Task {
+                    await appState.refreshWidgetSnapshot()
                 }
             }
         }

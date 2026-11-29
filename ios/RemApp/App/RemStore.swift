@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 
 /// Serial background actor wrapping Rust's `RemClient` so all SQLite and sync I/O stays off `@MainActor`.
 actor RemStore {
@@ -8,8 +9,7 @@ actor RemStore {
         self.client = try RemClient.open(dbPath: dbPath, credentialStore: credentialStore)
     }
 
-    static func defaultDatabasePath() throws -> String {
-        let fileManager = FileManager.default
+    static func legacyDatabaseURL(fileManager: FileManager = .default) throws -> URL {
         let appSupport = try fileManager.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -17,8 +17,23 @@ actor RemStore {
             create: true
         )
         let dir = appSupport.appendingPathComponent("rem", isDirectory: true)
-        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("collection.sqlite3").path
+        return dir.appendingPathComponent("collection.sqlite3", isDirectory: false)
+    }
+
+    /// Resolves the SQLite database path inside the shared App Group container (`group.com.shettyh.rem`),
+    /// running a safe, one-time, idempotent WAL-preserving migration from legacy Application Support
+    /// when needed. Falls back to the legacy path if the App Group container is unavailable.
+    static func defaultDatabasePath(
+        sharedContainer: RemSharedContainer? = RemSharedContainer.live(),
+        fileManager: FileManager = .default
+    ) throws -> String {
+        let legacyURL = try legacyDatabaseURL(fileManager: fileManager)
+        let resolved = try RemDatabaseMigrator.resolveDatabasePath(
+            legacyDatabaseURL: legacyURL,
+            sharedContainer: sharedContainer,
+            fileManager: fileManager
+        )
+        return resolved.path
     }
 
     static func nowMs() -> Int64 {
@@ -344,6 +359,164 @@ actor RemStore {
 
     func deleteCloudAccount(nowMs: Int64 = RemStore.nowMs()) throws {
         try client.deleteCloudAccount(nowMs: nowMs)
+    }
+
+    // MARK: - App Group Widget Snapshots & Share Extension Ingestion
+
+    /// Publishes lightweight atomic JSON snapshots (`widget-snapshot.json` and `decks-snapshot.json`)
+    /// into the shared App Group container and reloads WidgetKit timelines so extensions never need
+    /// to open SQLite directly or exceed iOS extension memory ceilings.
+    func publishSharedSnapshots(
+        summary: TodaySummaryDto,
+        decks: [DeckDto],
+        defaultDeckId: String?,
+        container: RemSharedContainer? = RemSharedContainer.live(),
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        reloadWidgets: Bool = true
+    ) {
+        guard let container else { return }
+
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let topDecks = summary.decks
+            .sorted { lhs, rhs in
+                if lhs.dueCount != rhs.dueCount {
+                    return lhs.dueCount > rhs.dueCount
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+            .prefix(4)
+            .map { deck in
+                WidgetDeckSummary(
+                    id: deck.id,
+                    name: deck.name,
+                    color: deck.color,
+                    dueCount: Int(deck.dueCount),
+                    newDueCount: Int(deck.newDueCount),
+                    totalCards: Int(deck.totalCards)
+                )
+            }
+
+        let widgetSnapshot = WidgetSnapshot(
+            generatedAtMs: nowMs,
+            calendarDay: WidgetSnapshot.localDayString(for: now, calendar: calendar),
+            totalDue: Int(summary.totalDue),
+            newDue: Int(summary.newDue),
+            reviewDue: Int(summary.reviewDue),
+            estimatedMinutes: Int(summary.estimatedMinutes),
+            reviewedToday: Int(summary.reviewedToday),
+            recallTodayPercent: summary.recallTodayPercent.map(Int.init),
+            currentStreakDays: Int(summary.currentStreakDays),
+            totalDecks: decks.count,
+            topDecks: Array(topDecks)
+        )
+
+        let deckOptions = decks
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .map { SharedDeckOption(id: $0.id, name: $0.name, color: $0.color) }
+        let deckListSnapshot = DeckListSnapshot(
+            generatedAtMs: nowMs,
+            defaultDeckId: defaultDeckId,
+            decks: deckOptions
+        )
+
+        try? WidgetSnapshotStore.write(widgetSnapshot, to: container)
+        try? DeckListSnapshotStore.write(deckListSnapshot, to: container)
+
+        if reloadWidgets {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    /// Drains any queued captures written by `RemShareExtension` into SQLite cleanly and
+    /// removes each queue entry (and its sidecar media files) only after card creation succeeds.
+    func ingestPendingShareCaptures(
+        from container: RemSharedContainer? = RemSharedContainer.live(),
+        nowMs: Int64 = RemStore.nowMs()
+    ) throws -> ShareCaptureIngestionResult {
+        guard let container else { return .empty }
+        let pending = ShareCaptureQueue.listPending(in: container)
+        guard !pending.isEmpty else { return .empty }
+
+        var existingDecks = try client.listDecks()
+        var ingestedCaptures = 0
+        var createdCards = 0
+        var failedCaptures = 0
+
+        for capture in pending {
+            do {
+                let targetDeckId = try resolveDeckId(
+                    preferredId: capture.deckId,
+                    preferredName: capture.deckName,
+                    existingDecks: &existingDecks,
+                    nowMs: nowMs
+                )
+
+                var uploadedAssets: [(hash: String, altText: String?, placement: ShareAttachmentPlacement)] = []
+                for attachment in capture.attachments {
+                    guard let mediaURL = ShareCaptureQueue.mediaURL(for: attachment, in: container),
+                          let data = try? Data(contentsOf: mediaURL),
+                          !data.isEmpty
+                    else {
+                        continue
+                    }
+                    let hash = try client.putAsset(mime: attachment.mimeType, bytes: data, nowMs: nowMs)
+                    uploadedAssets.append((hash: hash, altText: attachment.altText, placement: attachment.placement))
+                }
+
+                let composed = ShareCaptureDraftFormatter.composeCardMarkdown(
+                    front: capture.front,
+                    back: capture.back,
+                    sourceURL: capture.sourceURL,
+                    sourceTitle: capture.sourceTitle,
+                    uploadedAssets: uploadedAssets
+                )
+
+                let cards = try client.createCardOrCloze(
+                    deckId: targetDeckId,
+                    front: composed.front,
+                    back: composed.back,
+                    tags: capture.tags,
+                    nowMs: nowMs
+                )
+                createdCards += cards.count
+                ingestedCaptures += 1
+                ShareCaptureQueue.remove(capture: capture, in: container)
+            } catch {
+                failedCaptures += 1
+            }
+        }
+
+        return ShareCaptureIngestionResult(
+            ingestedCaptures: ingestedCaptures,
+            createdCards: createdCards,
+            failedCaptures: failedCaptures
+        )
+    }
+
+    private func resolveDeckId(
+        preferredId: String?,
+        preferredName: String?,
+        existingDecks: inout [DeckDto],
+        nowMs: Int64
+    ) throws -> String {
+        if let preferredId, existingDecks.contains(where: { $0.id == preferredId }) {
+            return preferredId
+        }
+        if let preferredName = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preferredName.isEmpty,
+           let matched = existingDecks.first(where: { $0.name.caseInsensitiveCompare(preferredName) == .orderedSame })
+        {
+            return matched.id
+        }
+        if let first = existingDecks.first {
+            return first.id
+        }
+        let fallbackName = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let createdName = (fallbackName?.isEmpty == false) ? fallbackName! : "Inbox"
+        let created = try client.createDeck(name: createdName, color: "#5a47e8", nowMs: nowMs)
+        existingDecks.append(created)
+        return created.id
     }
 }
 
