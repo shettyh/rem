@@ -25,7 +25,7 @@ struct PremiumPaywallSheet: View {
 
                     // Benefits list
                     VStack(alignment: .leading, spacing: 10) {
-                        benefitRow("Sync Mac, Linux, Windows, CLI & iPhone")
+                        benefitRow("Sync Mac, Linux, Windows, CLI, iPhone & iPad")
                         benefitRow("Isolated per-user sync & 500 MB image storage")
                         benefitRow("All local features stay free · Cancel anytime")
                     }

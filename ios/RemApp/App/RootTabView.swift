@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// Native iOS `TabView` with 4 primary tabs (`Today`, `Decks`, `Stats`, `Settings`)
-/// plus a dedicated `Search` tab using `Tab(role: .search)` on iOS 18+ (detached
-/// floating Liquid Glass search pill on iOS 26+).
+/// Adaptive native iOS `TabView` with 4 primary tabs (`Today`, `Decks`, `Stats`, `Settings`)
+/// plus a dedicated `Search` tab using `Tab(role: .search)` on iOS 18+.
+/// `.tabViewStyle(.sidebarAdaptable)` keeps the bottom tab bar in `.compact` width
+/// (iPhone & folded 5.4" iPhone Duo) and adapts to floating tabs / sidebar in `.regular` width
+/// (iPad & unfolded 7.6" iPhone Duo) without tearing down tab or review state across transitions.
 /// Quick Capture (`+`) lives in the native navigation bar toolbar.
 struct RootTabView: View {
     @Bindable var appState: AppState
@@ -31,6 +33,7 @@ struct RootTabView: View {
                         SearchView(appState: appState)
                     }
                 }
+                .tabViewStyle(.sidebarAdaptable)
                 .modifier(SearchTabActivationModifier())
             } else {
                 TabView(selection: $appState.selectedTab) {

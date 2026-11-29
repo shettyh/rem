@@ -8,6 +8,14 @@ struct StatsView: View {
         let count: Int
     }
 
+    struct ForecastPoint: Identifiable, Equatable {
+        let id: String
+        let date: Date
+        let label: String
+        let count: Int
+        let isToday: Bool
+    }
+
     private static let isoDayParser: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar.current
@@ -22,11 +30,34 @@ struct StatsView: View {
         return formatter
     }()
 
+    private static let shortWeekdayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE"
+        return formatter
+    }()
+
+    static func makeForecastPoints(from entries: [ForecastDayDto]) -> [ForecastPoint] {
+        entries.enumerated().map { index, entry in
+            let date = isoDayParser.date(from: entry.day)
+                ?? Date(timeIntervalSince1970: TimeInterval(entry.timestampMs) / 1000.0)
+            let label = index == 0 ? "Today" : shortWeekdayFormatter.string(from: date)
+            return ForecastPoint(
+                id: entry.day,
+                date: date,
+                label: label,
+                count: Int(entry.count),
+                isToday: index == 0
+            )
+        }
+    }
+
     @Bindable var appState: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var rangeDays: UInt32 = 30
     @State private var selectedDeckId: String? = nil
     @State private var stats: StatsDto?
     @State private var selectedActivityDate: Date? = nil
+    @State private var selectedForecastLabel: String? = nil
 
     private var selectedDeckName: String {
         guard let selectedDeckId,
@@ -43,11 +74,21 @@ struct StatsView: View {
         }
     }
 
+    private var forecastPoints: [ForecastPoint] {
+        guard let stats else { return [] }
+        return Self.makeForecastPoints(from: stats.upcoming7d)
+    }
+
     private var selectedActivityPoint: ActivityPoint? {
         guard let selectedActivityDate else { return nil }
         return activityPoints.first {
             Calendar.current.isDate($0.date, inSameDayAs: selectedActivityDate)
         }
+    }
+
+    private var selectedForecastPoint: ForecastPoint? {
+        guard let selectedForecastLabel else { return nil }
+        return forecastPoints.first { $0.label == selectedForecastLabel }
     }
 
     private var xAxisStrideDays: Int {
@@ -111,7 +152,10 @@ struct StatsView: View {
                     }
 
                     if let stats {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    let kpiColumns = horizontalSizeClass == .regular
+                        ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+                        : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+                    LazyVGrid(columns: kpiColumns, spacing: 10) {
                         kpiCard(value: "\(stats.reviews)", label: "Reviews")
                         kpiCard(value: stats.recallRatePercent.map { "\($0)%" } ?? "—", label: "Recall rate")
                         kpiCard(value: "\(stats.currentStreakDays) \(stats.currentStreakDays == 1 ? "day" : "days")", label: "Current streak")
@@ -194,6 +238,10 @@ struct StatsView: View {
                         }
                     }
 
+                    if !forecastPoints.isEmpty {
+                        upcomingForecastCard(points: forecastPoints)
+                    }
+
                     RemCardSurface(padding: 16) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Grade distribution")
@@ -254,9 +302,10 @@ struct StatsView: View {
                         .frame(maxWidth: .infinity, minHeight: 160)
                 }
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .remReadableMeasure(RemLayout.wideContentMeasure)
             }
             .background(RemColor.groupedBg)
             .navigationTitle("Stats")
@@ -270,8 +319,104 @@ struct StatsView: View {
                     .accessibilityLabel("New card")
                 }
             }
-            .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")") { await loadStats() }
+            .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")-\(appState.dataVersion)") { await loadStats() }
         }
+    }
+
+    private func upcomingForecastCard(points: [ForecastPoint]) -> some View {
+        let upcomingTotal = points.reduce(0) { $0 + $1.count }
+        let maxCount = points.map(\.count).max() ?? 0
+        let yUpperBound = max(4, maxCount + max(1, maxCount / 4))
+        let selected = selectedForecastPoint
+
+        return RemCardSurface(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Upcoming workload")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(RemColor.text)
+                        if let selected {
+                            let datePart = Self.shortDayFormatter.string(from: selected.date)
+                            let cardWord = selected.count == 1 ? "card" : "cards"
+                            Text("\(selected.label) (\(datePart)) · \(selected.count) \(cardWord) due")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(RemColor.accent)
+                        } else if upcomingTotal == 0 {
+                            Text("No scheduled reviews due in the next 7 days")
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                        } else {
+                            Text("Scheduled reviews due over the next 7 days")
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                        }
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("\(upcomingTotal)")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(RemColor.text)
+                        Text("next 7 days")
+                            .font(.caption2)
+                            .foregroundStyle(RemColor.muted)
+                    }
+                }
+
+                Chart {
+                    ForEach(points) { point in
+                        BarMark(
+                            x: .value("Day", point.label),
+                            y: .value("Due", point.count)
+                        )
+                        .foregroundStyle(forecastBarColor(for: point, selected: selected))
+                        .cornerRadius(5)
+                        .annotation(position: .top, spacing: 4) {
+                            if point.count > 0 || selected?.id == point.id {
+                                Text("\(point.count)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(
+                                        selected?.id == point.id || (selected == nil && point.isToday)
+                                            ? RemColor.accent
+                                            : RemColor.muted
+                                    )
+                            }
+                        }
+                    }
+                }
+                .chartXSelection(value: $selectedForecastLabel)
+                .chartYScale(domain: 0...yUpperBound)
+                .chartXAxis {
+                    AxisMarks(values: points.map(\.label)) { value in
+                        AxisValueLabel()
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(
+                                value.as(String.self) == "Today" ? RemColor.text : RemColor.muted
+                            )
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                            .foregroundStyle(RemColor.border)
+                        AxisValueLabel()
+                            .font(.caption2)
+                            .foregroundStyle(RemColor.faint)
+                    }
+                }
+                .frame(height: 144)
+            }
+        }
+    }
+
+    private func forecastBarColor(for point: ForecastPoint, selected: ForecastPoint?) -> Color {
+        if let selected {
+            return selected.id == point.id ? RemColor.accent : RemColor.accent.opacity(0.26)
+        }
+        if point.count == 0 {
+            return RemColor.border
+        }
+        return point.isToday ? RemColor.accent : RemColor.accent.opacity(0.62)
     }
 
     private func kpiCard(value: String, label: String) -> some View {
@@ -314,6 +459,7 @@ struct StatsView: View {
 
     private func loadStats() async {
         selectedActivityDate = nil
+        selectedForecastLabel = nil
         do {
             self.stats = try await appState.store.getStats(deckId: selectedDeckId, days: rangeDays)
         } catch {

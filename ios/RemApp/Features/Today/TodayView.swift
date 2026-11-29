@@ -14,6 +14,7 @@ struct TodayView: View {
     }
 
     @Bindable var appState: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
     @State private var showImportDialog: Bool = false
@@ -43,9 +44,10 @@ struct TodayView: View {
 
                     decksSection
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .remReadableMeasure(RemLayout.readingMeasure)
             }
             .background(RemColor.groupedBg)
             .refreshable {

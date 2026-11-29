@@ -9,28 +9,32 @@ struct ImageLightboxView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black
-                    .opacity(max(0.35, 1.0 - Double(abs(dragDismissOffset)) / 360.0))
-                    .ignoresSafeArea()
+            GeometryReader { geo in
+                let dismissScale = max(240.0, Double(geo.size.height) * 0.45)
+                ZStack {
+                    Color.black
+                        .opacity(max(0.35, 1.0 - Double(abs(dragDismissOffset)) / dismissScale))
+                        .ignoresSafeArea()
 
-                ZoomableImageScrollView(
-                    image: asset.image,
-                    onSwipeDismissChanged: { dy in
-                        dragDismissOffset = dy
-                    },
-                    onSwipeDismissEnded: { shouldDismiss in
-                        if shouldDismiss {
-                            dismiss()
-                        } else {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                dragDismissOffset = 0
+                    ZoomableImageScrollView(
+                        image: asset.image,
+                        containerSize: geo.size,
+                        onSwipeDismissChanged: { dy in
+                            dragDismissOffset = dy
+                        },
+                        onSwipeDismissEnded: { shouldDismiss in
+                            if shouldDismiss {
+                                dismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    dragDismissOffset = 0
+                                }
                             }
                         }
-                    }
-                )
-                .offset(y: dragDismissOffset)
-                .ignoresSafeArea()
+                    )
+                    .offset(y: dragDismissOffset)
+                    .ignoresSafeArea()
+                }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -44,6 +48,7 @@ struct ImageLightboxView: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
+                    .keyboardShortcut(.escape, modifiers: [])
                 }
             }
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -59,8 +64,27 @@ struct ImageLightboxView: View {
     }
 }
 
+private final class AdaptiveZoomScrollView: UIScrollView {
+    private var lastBoundsSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let currentSize = bounds.size
+        guard currentSize.width > 0, currentSize.height > 0 else { return }
+        if lastBoundsSize != .zero,
+           abs(currentSize.width - lastBoundsSize.width) > 1 || abs(currentSize.height - lastBoundsSize.height) > 1 {
+            if zoomScale != minimumZoomScale {
+                setZoomScale(minimumZoomScale, animated: false)
+            }
+            contentOffset = .zero
+        }
+        lastBoundsSize = currentSize
+    }
+}
+
 private struct ZoomableImageScrollView: UIViewRepresentable {
     let image: UIImage
+    let containerSize: CGSize
     let onSwipeDismissChanged: (CGFloat) -> Void
     let onSwipeDismissEnded: (Bool) -> Void
 
@@ -72,7 +96,7 @@ private struct ZoomableImageScrollView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = UIScrollView()
+        let scrollView = AdaptiveZoomScrollView()
         scrollView.delegate = context.coordinator
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = 4.0

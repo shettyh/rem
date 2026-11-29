@@ -338,6 +338,7 @@ struct DeckDetailView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(RemColor.groupedBg)
+        .remReadableListMargins()
         .navigationTitle(leafTitle)
         .navigationBarTitleDisplayMode(.large)
         .searchable(text: $searchText, prompt: "Filter cards in deck")

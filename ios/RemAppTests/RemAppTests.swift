@@ -2280,4 +2280,269 @@ final class RemAppTests: XCTestCase {
         if let rowLight { exportScreenshotIfConfigured(rowLight, filename: "ios-search-row-light.png") }
         if let rowDark { exportScreenshotIfConfigured(rowDark, filename: "ios-search-row-dark.png") }
     }
+
+    @MainActor
+    func testIncomingApkgAndColpkgFileURLHandoffAndModalQueueing() async throws {
+        XCTAssertTrue(AppState.isSupportedApkgFileURL(URL(fileURLWithPath: "/tmp/biology.apkg")))
+        XCTAssertTrue(AppState.isSupportedApkgFileURL(URL(fileURLWithPath: "/tmp/backup.colpkg")))
+        XCTAssertTrue(AppState.isSupportedApkgFileURL(URL(fileURLWithPath: "/tmp/DECK.APKG")))
+        XCTAssertFalse(AppState.isSupportedApkgFileURL(URL(fileURLWithPath: "/tmp/backup.json")))
+        XCTAssertFalse(AppState.isSupportedApkgFileURL(URL(string: "rem://auth/callback?code=1")!))
+        XCTAssertFalse(AppState.isSupportedApkgFileURL(URL(string: "https://example.com/deck.apkg")!))
+
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now: Int64 = 1_764_600_000_000
+        let archiveBytes = try Self.buildRichApkgData(nowMs: now)
+        let colpkgURL = dir.appendingPathComponent("collection.colpkg")
+        try archiveBytes.write(to: colpkgURL)
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = false
+        appState.selectedTab = .today
+
+        // 1. Direct incoming .colpkg handoff dismisses onboarding, switches to Decks, and shows preview alert.
+        let handled = await appState.handleIncomingFileURL(colpkgURL)
+        XCTAssertTrue(handled)
+        XCTAssertTrue(appState.hasDismissedOnboarding)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        let pending = try XCTUnwrap(appState.pendingApkgImport)
+        XCTAssertEqual(pending.tempFileURL.pathExtension, "colpkg")
+        XCTAssertEqual(pending.preview.totalCards, 5)
+        XCTAssertNil(appState.queuedApkgImport)
+        appState.cancelPendingApkgImport(pending)
+
+        // 2. Incoming .apkg while ReviewScreen is presented stages into queuedApkgImport and promotes on dismiss.
+        let apkgURL = dir.appendingPathComponent("incoming.apkg")
+        try archiveBytes.write(to: apkgURL)
+        appState.startStudy(deckId: nil)
+        XCTAssertTrue(appState.isRootAlertBlockedByModal)
+
+        let queuedHandled = await appState.handleIncomingFileURL(apkgURL)
+        XCTAssertTrue(queuedHandled)
+        XCTAssertNil(appState.pendingApkgImport)
+        let queued = try XCTUnwrap(appState.queuedApkgImport)
+        XCTAssertEqual(queued.preview.totalCards, 5)
+        XCTAssertTrue(appState.toastMessage?.contains("ready to import") == true)
+
+        appState.studyLaunch = nil
+        appState.presentQueuedApkgImportIfNeeded(delayMs: 0)
+        XCTAssertNil(appState.queuedApkgImport)
+        XCTAssertEqual(appState.pendingApkgImport?.tempFileURL, queued.tempFileURL)
+        appState.cancelPendingApkgImport()
+    }
+
+    @MainActor
+    func testAdaptiveLayoutMetricsKeyboardShortcutsAndOcclusionAspectFit() async throws {
+        // 1. Readable list margins remain 0 on compact widths and center on regular iPad/Duo widths.
+        XCTAssertEqual(RemLayout.adaptiveHorizontalMargin(for: 393), 0)
+        XCTAssertEqual(RemLayout.adaptiveHorizontalMargin(for: 760), 0)
+        XCTAssertEqual(RemLayout.adaptiveHorizontalMargin(for: 820), 30)
+        XCTAssertEqual(RemLayout.adaptiveHorizontalMargin(for: 1032), 136)
+
+        // 2. Image occlusion editor aspect-fit strictly respects live container bounds across resize poses.
+        let wideFit = ImageOcclusionEditorSheet.aspectFitSize(
+            imageSize: CGSize(width: 1600, height: 900),
+            containerSize: CGSize(width: 720, height: 600)
+        )
+        XCTAssertEqual(wideFit.width, 720)
+        XCTAssertEqual(wideFit.height, 405)
+
+        let tallFit = ImageOcclusionEditorSheet.aspectFitSize(
+            imageSize: CGSize(width: 900, height: 1600),
+            containerSize: CGSize(width: 720, height: 480)
+        )
+        XCTAssertEqual(tallFit.width, 270)
+        XCTAssertEqual(tallFit.height, 480)
+
+        // 3. Hardware keyboard shortcut helpers respect onboarding & modal state.
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let appState = AppState(store: store)
+        appState.isLoading = false
+        appState.hasDismissedOnboarding = false
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+
+        let deck = await appState.createDeck(name: "Systems", color: "#5a47e8")
+        XCTAssertNotNil(deck)
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        let prevToken = appState.searchFocusRequestToken
+        appState.triggerKeyboardSearch()
+        XCTAssertEqual(appState.selectedTab, .search)
+        XCTAssertEqual(appState.searchFocusRequestToken, prevToken + 1)
+
+        appState.triggerKeyboardQuickCapture()
+        XCTAssertNotNil(appState.captureRequest)
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+
+        // While Quick Capture is active, global search shortcut does not hijack focus.
+        let blockedToken = appState.searchFocusRequestToken
+        appState.selectedTab = .today
+        appState.triggerKeyboardSearch()
+        XCTAssertEqual(appState.selectedTab, .today)
+        XCTAssertEqual(appState.searchFocusRequestToken, blockedToken)
+    }
+
+    func testInfoPlistDeclaresUniversalOrientationsAndApkgDocumentTypes() throws {
+        // Read the raw Info.plist from the app bundle so device-modifier keys (~ipad) are preserved
+        // regardless of whether tests execute on an iPhone, iPhone Duo, or iPad Simulator.
+        let plistURL = try XCTUnwrap(Bundle.main.url(forResource: "Info", withExtension: "plist"))
+        let plistData = try Data(contentsOf: plistURL)
+        let info = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any]
+        )
+
+        let deviceFamilies = try XCTUnwrap(info["UIDeviceFamily"] as? [Int])
+        XCTAssertTrue(deviceFamilies.contains(1), "Expected iPhone device family (1)")
+        XCTAssertTrue(deviceFamilies.contains(2), "Expected iPad device family (2)")
+
+        XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
+        XCTAssertEqual(info["UISupportsDocumentBrowser"] as? Bool, false)
+
+        let orientations = try XCTUnwrap(info["UISupportedInterfaceOrientations"] as? [String])
+        XCTAssertTrue(orientations.contains("UIInterfaceOrientationPortrait"))
+        XCTAssertTrue(orientations.contains("UIInterfaceOrientationLandscapeLeft"))
+        XCTAssertTrue(orientations.contains("UIInterfaceOrientationLandscapeRight"))
+
+        let ipadOrientations = try XCTUnwrap(info["UISupportedInterfaceOrientations~ipad"] as? [String])
+        XCTAssertEqual(ipadOrientations.count, 4)
+        XCTAssertTrue(ipadOrientations.contains("UIInterfaceOrientationPortraitUpsideDown"))
+
+        let docTypes = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
+        let contentTypes = docTypes.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }
+        XCTAssertTrue(contentTypes.contains("net.ankiweb.apkg"))
+        XCTAssertTrue(contentTypes.contains("net.ankiweb.colpkg"))
+
+        let importedTypes = try XCTUnwrap(info["UTImportedTypeDeclarations"] as? [[String: Any]])
+        let importedIds = Set(importedTypes.compactMap { $0["UTTypeIdentifier"] as? String })
+        XCTAssertTrue(importedIds.contains("net.ankiweb.apkg"))
+        XCTAssertTrue(importedIds.contains("net.ankiweb.colpkg"))
+    }
+
+    @MainActor
+    func testAdaptiveRootTabAndReviewViewsRenderAcrossCompactAndRegularSizes() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now: Int64 = 1_763_720_000_000
+        let appState = AppState(store: store)
+        let deck = try await store.createDeck(name: "Distributed Systems", color: "#5a47e8", nowMs: now)
+        _ = try await store.createCard(
+            deckId: deck.id,
+            front: "Why does Raft require a leader's log to be at least as up-to-date as a majority?",
+            back: "So committed entries are guaranteed to survive every future leader election.",
+            tags: ["raft", "consensus"],
+            nowMs: now + 10
+        )
+        await appState.refreshAll()
+        appState.selectedTab = .today
+
+        // Compact (iPhone / folded iPhone Duo) -> Regular (unfolded Duo / iPad) preserves tab state.
+        let compactSize = CGSize(width: 393, height: 852)
+        let duoUnfoldedSize = CGSize(width: 820, height: 960)
+        let ipadSize = CGSize(width: 1032, height: 1376)
+
+        let compactImg = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: compactSize,
+            interfaceStyle: .light,
+            settleMs: 220
+        )
+        _ = try inspectRenderedImage(compactImg, expectedSize: compactSize, label: "RootTabView(compact)")
+
+        let duoImg = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: duoUnfoldedSize,
+            interfaceStyle: .light,
+            settleMs: 220
+        )
+        _ = try inspectRenderedImage(duoImg, expectedSize: duoUnfoldedSize, label: "RootTabView(duo-unfolded)")
+
+        let ipadImg = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: ipadSize,
+            interfaceStyle: .dark,
+            settleMs: 220
+        )
+        _ = try inspectRenderedImage(ipadImg, expectedSize: ipadSize, label: "RootTabView(ipad-dark)")
+        XCTAssertEqual(appState.selectedTab, .today)
+
+        let reviewIpad = await renderWithHostingController(
+            ReviewScreen(appState: appState, deckId: deck.id),
+            size: ipadSize,
+            interfaceStyle: .light,
+            settleMs: 250
+        )
+        _ = try inspectRenderedImage(reviewIpad, expectedSize: ipadSize, label: "ReviewScreen(ipad-light)")
+        exportScreenshotIfConfigured(reviewIpad, filename: "ios-ipad-review.png")
+    }
+
+    @MainActor
+    func testStatsUpcoming7dForecastMappingAndChartRendering() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Algorithms", color: "#5a47e8", nowMs: now)
+        let deckB = try await store.createDeck(name: "Rust", color: "#1e9b5e", nowMs: now)
+
+        _ = try await store.createCard(
+            deckId: deckA.id,
+            front: "What is the time complexity of Dijkstra with a binary heap?",
+            back: "O((V + E) log V).",
+            tags: ["graphs"],
+            nowMs: now
+        )
+        _ = try await store.createCard(
+            deckId: deckB.id,
+            front: "What does `Pin<P>` guarantee?",
+            back: "The pointee will not be moved in memory before being dropped.",
+            tags: ["rust"],
+            nowMs: now
+        )
+
+        // Review one card with Again (stays due soon / within 7d) and one with Hard (due within 7d)
+        let session = try await store.startStudy(deckId: nil, nowMs: now + 10)
+        _ = try session.reveal(nowMs: now + 20)
+        _ = try session.grade(grade: .hard, nowMs: now + 30)
+        _ = try session.reveal(nowMs: now + 40)
+        _ = try session.grade(grade: .again, nowMs: now + 50)
+
+        let allStats = try await store.getStats(deckId: nil, days: 30, nowMs: now + 100)
+        XCTAssertEqual(allStats.upcoming7d.count, 7)
+        let allForecastSum = allStats.upcoming7d.reduce(UInt32(0)) { $0 + $1.count }
+        XCTAssertGreaterThanOrEqual(allForecastSum, 1)
+
+        let deckAStats = try await store.getStats(deckId: deckA.id, days: 30, nowMs: now + 100)
+        let deckBStats = try await store.getStats(deckId: deckB.id, days: 30, nowMs: now + 100)
+        XCTAssertEqual(deckAStats.upcoming7d.count, 7)
+        XCTAssertEqual(deckBStats.upcoming7d.count, 7)
+        let combinedDeckSum = deckAStats.upcoming7d.reduce(UInt32(0)) { $0 + $1.count }
+            + deckBStats.upcoming7d.reduce(UInt32(0)) { $0 + $1.count }
+        XCTAssertEqual(combinedDeckSum, allForecastSum)
+
+        let points = StatsView.makeForecastPoints(from: allStats.upcoming7d)
+        XCTAssertEqual(points.count, 7)
+        XCTAssertEqual(points.first?.label, "Today")
+        XCTAssertEqual(points.first?.isToday, true)
+        XCTAssertTrue(points.dropFirst().allSatisfy { !$0.isToday && !$0.label.isEmpty && $0.label != "Today" })
+        XCTAssertEqual(points.map(\.count), allStats.upcoming7d.map { Int($0.count) })
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        let statsIpad = await renderWithHostingController(
+            StatsView(appState: appState),
+            size: CGSize(width: 1032, height: 1376),
+            interfaceStyle: .light,
+            settleMs: 300
+        )
+        _ = try inspectRenderedImage(
+            statsIpad,
+            expectedSize: CGSize(width: 1032, height: 1376),
+            label: "StatsView(ipad-forecast)"
+        )
+        exportScreenshotIfConfigured(statsIpad, filename: "ios-ipad-stats-forecast.png")
+    }
 }

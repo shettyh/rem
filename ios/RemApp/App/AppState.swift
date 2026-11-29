@@ -66,6 +66,7 @@ final class AppState {
     private var pendingPokeSeq: UInt64?
 
     var selectedTab: RemTab = .today
+    var searchFocusRequestToken: Int = 0
     var activeDeckId: String?
     var collapsedDeckPaths: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: "rem.collapsedDeckPaths") ?? []
@@ -120,9 +121,18 @@ final class AppState {
     var deferredImportPicker: DeckImportKind?
     var pendingBackupImport: PendingBackupImport?
     var pendingApkgImport: PendingApkgImport?
+    var queuedApkgImport: PendingApkgImport?
 
     var isImporting: Bool {
         isImportingBackup || isImportingApkg
+    }
+
+    var isRootAlertBlockedByModal: Bool {
+        studyLaunch != nil
+            || captureRequest != nil
+            || editingDeckRequest != nil
+            || showNewDeckSheet
+            || activeImportPicker != nil
     }
 
     var canRequestDeckImport: Bool {
@@ -131,9 +141,25 @@ final class AppState {
             && deferredImportPicker == nil
             && pendingBackupImport == nil
             && pendingApkgImport == nil
+            && queuedApkgImport == nil
             && studyLaunch == nil
             && captureRequest == nil
             && editingDeckRequest == nil
+    }
+
+    var canTriggerGlobalShortcuts: Bool {
+        !shouldShowFirstRun && studyLaunch == nil && captureRequest == nil
+    }
+
+    func triggerKeyboardSearch() {
+        guard canTriggerGlobalShortcuts else { return }
+        selectedTab = .search
+        searchFocusRequestToken &+= 1
+    }
+
+    func triggerKeyboardQuickCapture() {
+        guard canTriggerGlobalShortcuts, !showNewDeckSheet, editingDeckRequest == nil else { return }
+        openQuickCapture()
     }
 
     var hasDismissedOnboarding: Bool {
@@ -181,6 +207,7 @@ final class AppState {
 
     private var toastTask: Task<Void, Never>?
     private var deferredImportTask: Task<Void, Never>?
+    private var queuedApkgPresentationTask: Task<Void, Never>?
 
     init(store: RemStore) {
         self.store = store
@@ -953,6 +980,79 @@ final class AppState {
         }
     }
 
+    static func isSupportedApkgFileURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let ext = url.pathExtension.lowercased()
+        return ext == "apkg" || ext == "colpkg"
+    }
+
+    @discardableResult
+    func handleIncomingFileURL(_ url: URL) async -> Bool {
+        guard Self.isSupportedApkgFileURL(url) else { return false }
+        hasDismissedOnboarding = true
+        selectedTab = .decks
+
+        let shouldDismissTransientSheet = showNewDeckSheet || editingDeckRequest != nil
+        deferredImportPicker = nil
+        activeImportPicker = nil
+        if showNewDeckSheet {
+            showNewDeckSheet = false
+        }
+        if editingDeckRequest != nil {
+            editingDeckRequest = nil
+        }
+
+        let pending = await prepareApkgImport(from: url)
+        Self.cleanupInboxCopyIfNeeded(url)
+
+        guard let pending else { return false }
+        discardPendingApkgImport(pendingApkgImport)
+        discardPendingApkgImport(queuedApkgImport)
+        pendingApkgImport = nil
+        queuedApkgImport = nil
+
+        if studyLaunch != nil || captureRequest != nil {
+            queuedApkgImport = pending
+            showToast("Anki deck ready to import after closing this screen")
+        } else if shouldDismissTransientSheet || isRootAlertBlockedByModal {
+            queuedApkgImport = pending
+            presentQueuedApkgImportIfNeeded(delayMs: 180)
+        } else {
+            pendingApkgImport = pending
+        }
+        return true
+    }
+
+    func presentQueuedApkgImportIfNeeded(delayMs: UInt64 = 150) {
+        guard queuedApkgImport != nil else { return }
+        queuedApkgPresentationTask?.cancel()
+        if delayMs == 0 {
+            guard !isRootAlertBlockedByModal, let queued = queuedApkgImport else { return }
+            queuedApkgImport = nil
+            pendingApkgImport = queued
+            return
+        }
+        queuedApkgPresentationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            guard !self.isRootAlertBlockedByModal, let queued = self.queuedApkgImport else { return }
+            self.queuedApkgImport = nil
+            self.pendingApkgImport = queued
+        }
+    }
+
+    private static func cleanupInboxCopyIfNeeded(_ url: URL) {
+        guard url.isFileURL,
+              let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let inboxPath = docsDir.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+        let candidatePath = url.standardizedFileURL.path
+        if candidatePath.hasPrefix(inboxPath + "/") {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     func handleApkgFileImportResult(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -1084,8 +1184,9 @@ final class AppState {
                            Int64(reportedSize) > maxBytes {
                             throw RemFfiError.InvalidInput(message: sizeLimitMessage)
                         }
+                        let ext = url.pathExtension.lowercased() == "colpkg" ? "colpkg" : "apkg"
                         let destURL = FileManager.default.temporaryDirectory
-                            .appendingPathComponent("rem-import-\(UUID().uuidString).apkg")
+                            .appendingPathComponent("rem-import-\(UUID().uuidString).\(ext)")
                         guard let input = InputStream(url: readableURL) else {
                             throw RemFfiError.InvalidInput(message: "Could not open the selected .apkg file.")
                         }

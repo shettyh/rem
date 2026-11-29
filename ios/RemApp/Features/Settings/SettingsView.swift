@@ -23,6 +23,7 @@ struct SettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(RemColor.groupedBg)
+            .remReadableListMargins()
             .navigationTitle("Settings")
             .onAppear {
                 if appState.expandCustomServerInSettings {
@@ -66,7 +67,7 @@ struct SettingsView: View {
                     appState.pendingAccountSwitch = nil
                 }
             } message: {
-                Text("This iPhone is currently linked to another cloud account. Switching keeps your local cards and connects the new account.")
+                Text("This device is currently linked to another cloud account. Switching keeps your local cards and connects the new account.")
             }
             .sheet(isPresented: $showPremiumPaywall) {
                 PremiumPaywallSheet(appState: appState)
@@ -325,7 +326,7 @@ struct SettingsView: View {
                 Text("Local-only mode")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(RemColor.text)
-                Text("Your decks stay on this iPhone. Sign in to sync decks, study progress, and images across your devices.")
+                Text("Your decks stay on this device. Sign in to sync decks, study progress, and images across your devices.")
                     .font(.footnote)
                     .foregroundStyle(RemColor.muted)
                     .lineSpacing(2)
@@ -479,7 +480,7 @@ struct SettingsView: View {
     private var yourDataSection: some View {
         Section("Your Data") {
             VStack(alignment: .leading, spacing: 2) {
-                Text("On this iPhone")
+                Text("On this device")
                     .foregroundStyle(RemColor.text)
                 Text(storageSubtitle)
                     .font(.caption)
@@ -665,13 +666,13 @@ struct SettingsView: View {
             return "All local features stay free forever. Start a \(trialDays)-day free trial with no card required to sync across your devices."
         case .pastDue:
             if provider == "apple" {
-                return "We couldn't renew your App Store subscription. Your cards stay safely on this iPhone."
+                return "We couldn't renew your App Store subscription. Your cards stay safely on this device."
             }
-            return "There is a billing issue with your rem Premium plan. Your cards stay safely on this iPhone."
+            return "There is a billing issue with your rem Premium plan. Your cards stay safely on this device."
         case .expired:
-            return "Your trial or rem Premium plan has ended. Your cards stay safely on this iPhone, and you can keep studying offline anytime."
+            return "Your trial or rem Premium plan has ended. Your cards stay safely on this device, and you can keep studying offline anytime."
         default:
-            return "Your cards stay safely on this iPhone."
+            return "Your cards stay safely on this device."
         }
     }
 
@@ -712,6 +713,7 @@ struct CloudAccountView: View {
         }
         .scrollContentBackground(.hidden)
         .background(RemColor.groupedBg)
+        .remReadableListMargins()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -735,7 +737,7 @@ struct CloudAccountView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your decks and cards will stay on this iPhone. Cloud sync will pause until you sign in again.")
+            Text("Your decks and cards will stay on this device. Cloud sync will pause until you sign in again.")
         }
         .alert("Delete cloud account?", isPresented: $showDeleteAccountConfirm) {
             Button("Delete cloud data", role: .destructive) {
@@ -749,9 +751,9 @@ struct CloudAccountView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if appState.canShowAppleManageSubscription {
-                Text("Permanently removes your synced data and images from the sync server. Your local cards on this iPhone remain intact. Deleting your cloud account does not cancel your App Store subscription — cancel it in iOS Settings → Apple Account → Subscriptions.")
+                Text("Permanently removes your synced data and images from the sync server. Your local cards on this device remain intact. Deleting your cloud account does not cancel your App Store subscription — cancel it in Settings → Apple Account → Subscriptions.")
             } else {
-                Text("Permanently removes your synced data and images from the sync server. Your local cards on this iPhone remain intact.")
+                Text("Permanently removes your synced data and images from the sync server. Your local cards on this device remain intact.")
             }
         }
         .sheet(isPresented: $showPremiumPaywall) {
@@ -910,7 +912,7 @@ struct CloudAccountView: View {
                 Text("Delete cloud account")
             }
         } footer: {
-            Text("Signing out or deleting your cloud account never deletes cards stored on this iPhone.")
+            Text("Signing out or deleting your cloud account never deletes cards stored on this device.")
                 .font(.caption)
                 .foregroundStyle(RemColor.muted)
         }

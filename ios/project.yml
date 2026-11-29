@@ -14,7 +14,7 @@ settings:
   base:
     SWIFT_VERSION: "5.10"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
@@ -48,10 +48,47 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportsDocumentBrowser: false
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Anki Deck Package
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - net.ankiweb.apkg
+              - net.ankiweb.colpkg
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: net.ankiweb.apkg
+            UTTypeDescription: Anki Deck Package
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - apkg
+              public.mime-type:
+                - application/vnd.anki
+          - UTTypeIdentifier: net.ankiweb.colpkg
+            UTTypeDescription: Anki Collection Package
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - colpkg
+              public.mime-type:
+                - application/vnd.anki
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.shettyh.rem.auth
@@ -61,7 +98,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shettyh.rem
         PRODUCT_NAME: rem
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         OTHER_LDFLAGS:
           - "$(inherited)"
@@ -81,7 +118,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shettyh.rem.tests
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/rem.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/rem"
         BUNDLE_LOADER: "$(TEST_HOST)"

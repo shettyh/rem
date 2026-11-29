@@ -4,6 +4,7 @@ import SwiftUI
 struct RemApp: App {
     @State private var appState: AppState?
     @State private var bootError: String?
+    @State private var pendingIncomingFileURL: URL?
 
     var body: some Scene {
         WindowGroup {
@@ -31,6 +32,37 @@ struct RemApp: App {
                         .task { bootstrap() }
                 }
             }
+            .onOpenURL { url in
+                handleOpenURL(url)
+            }
+        }
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Card") {
+                    appState?.triggerKeyboardQuickCapture()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+            }
+            CommandGroup(after: .textEditing) {
+                Button("Search") {
+                    appState?.triggerKeyboardSearch()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+            }
+        }
+    }
+
+    @MainActor
+    private func handleOpenURL(_ url: URL) {
+        guard AppState.isSupportedApkgFileURL(url) else { return }
+        if let appState {
+            Task {
+                _ = await appState.handleIncomingFileURL(url)
+            }
+        } else {
+            pendingIncomingFileURL = url
         }
     }
 
@@ -42,16 +74,25 @@ struct RemApp: App {
             let store = try RemStore(dbPath: dbPath)
             let state = AppState(store: store)
             self.appState = state
+            let queuedURL = pendingIncomingFileURL
+            pendingIncomingFileURL = nil
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 state.startStoreKitListener()
                 Task {
                     await state.refreshAll()
+                    if let queuedURL {
+                        _ = await state.handleIncomingFileURL(queuedURL)
+                    }
                     if state.syncStatus?.signedIn == true {
                         await state.refreshAccount(triggerSyncIfUnlocked: false)
                         if !state.isSyncPaused {
                             await state.syncNow(silent: true)
                         }
                     }
+                }
+            } else if let queuedURL {
+                Task {
+                    _ = await state.handleIncomingFileURL(queuedURL)
                 }
             }
         } catch {
@@ -96,6 +137,7 @@ struct RootContainerView: View {
             }
         }
         .fullScreenCover(item: $appState.studyLaunch, onDismiss: {
+            appState.presentQueuedApkgImportIfNeeded()
             Task {
                 await appState.refreshAll()
                 await appState.syncNow(silent: true)
@@ -107,7 +149,9 @@ struct RootContainerView: View {
                 customStudy: request.customStudy
             )
         }
-        .sheet(item: $appState.captureRequest) { request in
+        .sheet(item: $appState.captureRequest, onDismiss: {
+            appState.presentQueuedApkgImportIfNeeded()
+        }) { request in
             QuickCaptureSheet(
                 appState: appState,
                 initialDeckId: request.deckId,
@@ -117,10 +161,13 @@ struct RootContainerView: View {
         }
         .sheet(isPresented: $appState.showNewDeckSheet, onDismiss: {
             appState.presentDeferredImportIfNeeded()
+            appState.presentQueuedApkgImportIfNeeded()
         }) {
             NewDeckSheet(appState: appState)
         }
-        .sheet(item: $appState.editingDeckRequest) { request in
+        .sheet(item: $appState.editingDeckRequest, onDismiss: {
+            appState.presentQueuedApkgImportIfNeeded()
+        }) { request in
             DeckOptionsSheet(
                 appState: appState,
                 deckId: request.deckId,

@@ -209,6 +209,7 @@ struct DecksView: View {
                     .listStyle(.insetGrouped)
                     .scrollContentBackground(.hidden)
                     .background(RemColor.groupedBg)
+                    .remReadableListMargins()
                 }
             }
             .navigationTitle("Decks")

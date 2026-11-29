@@ -504,6 +504,7 @@ struct AssetOcclusionImageView: View {
     let revealed: Bool
     var onTapAssetImage: ((CachedAssetImage) -> Void)?
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var loaded: CachedAssetImage?
     @State private var didAttemptLoad: Bool = false
     @State private var peekAll: Bool = false
@@ -548,7 +549,7 @@ struct AssetOcclusionImageView: View {
                             .padding(8)
                     }
                 }
-                .frame(maxHeight: 340)
+                .frame(maxHeight: horizontalSizeClass == .regular ? 460 : 340)
                 .frame(maxWidth: .infinity)
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -759,6 +760,7 @@ struct ImageOcclusionEditorSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
+                    .remReadableMeasure(RemLayout.readingMeasure)
 
                 HStack(spacing: 8) {
                     Picker("Shape", selection: $tool) {
@@ -775,30 +777,37 @@ struct ImageOcclusionEditorSheet: View {
                     .pickerStyle(.segmented)
                 }
                 .padding(.horizontal, 16)
+                .remReadableMeasure(RemLayout.readingMeasure)
 
-                Group {
-                    if let loaded {
-                        let aspect = loaded.image.size.height > 0
-                            ? loaded.image.size.width / loaded.image.size.height
-                            : 1.0
-                        Image(uiImage: loaded.image)
-                            .resizable()
-                            .aspectRatio(aspect, contentMode: .fit)
-                            .overlay {
-                                GeometryReader { geo in
-                                    interactiveOverlay(in: geo.size)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(RemColor.border, lineWidth: 1)
+                GeometryReader { container in
+                    Group {
+                        if let loaded {
+                            let fitted = Self.aspectFitSize(
+                                imageSize: loaded.image.size,
+                                containerSize: CGSize(
+                                    width: max(1, container.size.width - 32),
+                                    height: max(1, container.size.height)
+                                )
                             )
-                            .padding(.horizontal, 16)
-                    } else {
-                        ProgressView()
-                            .frame(maxWidth: .infinity, minHeight: 220)
+                            Image(uiImage: loaded.image)
+                                .resizable()
+                                .frame(width: fitted.width, height: fitted.height)
+                                .overlay {
+                                    GeometryReader { geo in
+                                        interactiveOverlay(in: geo.size)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(RemColor.border, lineWidth: 1)
+                                )
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, minHeight: 220)
+                        }
                     }
+                    .frame(width: container.size.width, height: container.size.height, alignment: .center)
                 }
                 .frame(maxHeight: .infinity)
 
@@ -839,6 +848,7 @@ struct ImageOcclusionEditorSheet: View {
                     .accessibilityLabel("Replace diagram image")
                 }
                 .padding(.horizontal, 16)
+                .remReadableMeasure(RemLayout.readingMeasure)
 
                 Text(
                     block.masks.isEmpty
@@ -1036,5 +1046,17 @@ struct ImageOcclusionEditorSheet: View {
         if let hash = try? await store.putAsset(mime: mime, bytes: data) {
             block.image = "asset:\(hash)"
         }
+    }
+
+    static func aspectFitSize(imageSize: CGSize, containerSize: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return containerSize
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        return CGSize(
+            width: max(1, floor(imageSize.width * scale)),
+            height: max(1, floor(imageSize.height * scale))
+        )
     }
 }

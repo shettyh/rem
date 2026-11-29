@@ -36,6 +36,10 @@ struct ReviewScreen: View {
         scenePhase != .active || editingCard != nil || showCardInfo || lightboxAsset != nil
     }
 
+    private var areReviewShortcutsEnabled: Bool {
+        !isMutating && editingCard == nil && !showCardInfo && lightboxAsset == nil
+    }
+
     private var timerTaskId: String {
         let cardId = viewState?.current?.id ?? ""
         let revealed = viewState?.revealed ?? false
@@ -131,7 +135,8 @@ struct ReviewScreen: View {
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
                         }
-                        .disabled(isMutating)
+                        .disabled(!areReviewShortcutsEnabled)
+                        .keyboardShortcut("z", modifiers: .command)
                         .accessibilityLabel("Undo last grade")
                     }
 
@@ -348,11 +353,12 @@ struct ReviewScreen: View {
                         }
                     }
                     .id(card.id)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: RemLayout.readingMeasure, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.top, viewState.revealed ? 20 : 28)
                     .padding(.bottom, viewState.revealed ? 32 : 76)
                     .frame(
+                        maxWidth: .infinity,
                         minHeight: viewport.size.height,
                         alignment: viewState.revealed ? .top : .center
                     )
@@ -434,7 +440,8 @@ struct ReviewScreen: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isMutating)
+                    .disabled(!areReviewShortcutsEnabled)
+                    .keyboardShortcut(.space, modifiers: [])
                 } else if viewState.preview {
                     Button {
                         Task { await advancePreview() }
@@ -448,7 +455,8 @@ struct ReviewScreen: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isMutating)
+                    .disabled(!areReviewShortcutsEnabled)
+                    .keyboardShortcut(.space, modifiers: [])
                 } else {
                     let intervals = viewState.intervals
                     HStack(spacing: 8) {
@@ -457,14 +465,16 @@ struct ReviewScreen: View {
                             title: "Again",
                             interval: intervals?.again ?? "",
                             color: RemColor.again,
-                            bg: RemColor.againBg
+                            bg: RemColor.againBg,
+                            shortcut: "1"
                         )
                         gradeButton(
                             .hard,
                             title: "Hard",
                             interval: intervals?.hard ?? "",
                             color: RemColor.hard,
-                            bg: RemColor.hardBg
+                            bg: RemColor.hardBg,
+                            shortcut: "2"
                         )
                         gradeButton(
                             .good,
@@ -472,14 +482,16 @@ struct ReviewScreen: View {
                             interval: intervals?.good ?? "",
                             color: RemColor.good,
                             bg: RemColor.goodBg,
-                            emphasized: true
+                            emphasized: true,
+                            shortcut: "3"
                         )
                         gradeButton(
                             .easy,
                             title: "Easy",
                             interval: intervals?.easy ?? "",
                             color: RemColor.easy,
-                            bg: RemColor.easyBg
+                            bg: RemColor.easyBg,
+                            shortcut: "4"
                         )
                     }
                 }
@@ -487,6 +499,7 @@ struct ReviewScreen: View {
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 16)
+            .remReadableMeasure(RemLayout.readingMeasure)
         }
         .background(RemColor.bg)
     }
@@ -497,7 +510,8 @@ struct ReviewScreen: View {
         interval: String,
         color: Color,
         bg: Color,
-        emphasized: Bool = false
+        emphasized: Bool = false,
+        shortcut: KeyEquivalent
     ) -> some View {
         Button {
             Task { await submitGrade(grade) }
@@ -517,7 +531,8 @@ struct ReviewScreen: View {
             .padding(.horizontal, 4)
         }
         .buttonStyle(RemGradeButtonStyle(tint: color, tintBg: bg, emphasized: emphasized))
-        .disabled(isMutating)
+        .disabled(!areReviewShortcutsEnabled)
+        .keyboardShortcut(shortcut, modifiers: [])
     }
 
     private func sessionCompleteView(viewState: StudyViewDto) -> some View {
@@ -551,7 +566,7 @@ struct ReviewScreen: View {
         let elapsedSeconds = max(1, Int(((sessionFinishedAt ?? Date()).timeIntervalSince(sessionStartedAt)).rounded()))
         let syncNote: String = {
             if appState.syncStatus?.signedIn != true {
-                return "Saved locally on this iPhone."
+                return "Saved locally on this device."
             }
             if appState.lastSyncError != nil {
                 return "Saved locally · will sync when online."
@@ -616,6 +631,7 @@ struct ReviewScreen: View {
                 .frame(maxWidth: 240)
                 .padding(.top, 6)
             }
+            .frame(maxWidth: 460)
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {

@@ -173,6 +173,64 @@ enum RemRadius {
     static let lg: CGFloat = 14
 }
 
+enum RemLayout {
+    /// Quiet Paper reading measure for review cards, Today, and capture on 7.6"–13" displays.
+    static let readingMeasure: CGFloat = 680
+    /// Comfortable max width for inset-grouped lists and analytics on iPad / unfolded iPhone Duo.
+    static let wideContentMeasure: CGFloat = 760
+
+    /// Horizontal content margin needed to center content within `maxContentWidth` while
+    /// preserving `minimumPadding` on compact displays (iPhone, folded Duo, narrow Split View).
+    static func adaptiveHorizontalMargin(
+        for containerWidth: CGFloat,
+        maxContentWidth: CGFloat = wideContentMeasure,
+        minimumPadding: CGFloat = 0
+    ) -> CGFloat {
+        guard containerWidth > maxContentWidth else { return minimumPadding }
+        return max(minimumPadding, floor((containerWidth - maxContentWidth) / 2.0))
+    }
+}
+
+struct RemReadableMeasureModifier: ViewModifier {
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+struct RemReadableListMarginsModifier: ViewModifier {
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            let extraMargin = RemLayout.adaptiveHorizontalMargin(
+                for: geo.size.width,
+                maxContentWidth: maxWidth,
+                minimumPadding: 0
+            )
+            if extraMargin > 0 {
+                content
+                    .contentMargins(.horizontal, extraMargin, for: .scrollContent)
+            } else {
+                content
+            }
+        }
+    }
+}
+
+extension View {
+    func remReadableMeasure(_ maxWidth: CGFloat = RemLayout.readingMeasure) -> some View {
+        modifier(RemReadableMeasureModifier(maxWidth: maxWidth))
+    }
+
+    func remReadableListMargins(maxWidth: CGFloat = RemLayout.wideContentMeasure) -> some View {
+        modifier(RemReadableListMarginsModifier(maxWidth: maxWidth))
+    }
+}
+
 enum RemDocs {
     static let selfHostingGuideURL = URL(string: "https://github.com/shettyh/rem/blob/main/sync-server/README.md")!
     static let privacyPolicyURL = URL(string: "https://rem-sync.shettyh.fyi/privacy")!
@@ -332,6 +390,7 @@ struct RemToastOverlayModifier: ViewModifier {
                     .background(RemColor.text)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
+                    .frame(maxWidth: 520)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))

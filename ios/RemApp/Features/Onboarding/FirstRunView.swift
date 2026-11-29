@@ -23,9 +23,9 @@ struct FirstRunView: View {
 
                 VStack(alignment: .leading, spacing: 22) {
                     featureRow(
-                        systemImage: "iphone",
+                        systemImage: "ipad.and.iphone",
                         title: "Private & offline by default",
-                        subtitle: "Your cards live on this iPhone. No account required."
+                        subtitle: "Your cards live on this device. No account required."
                     )
                     featureRow(
                         systemImage: "tray.and.arrow.down",
@@ -35,13 +35,14 @@ struct FirstRunView: View {
                     featureRow(
                         systemImage: "icloud",
                         title: "Optional cloud sync",
-                        subtitle: "Keep decks, progress, and media in sync across desktop, CLI, and iPhone."
+                        subtitle: "Keep decks, progress, and media in sync across desktop, CLI, iPhone, and iPad."
                     )
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 520, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
+            .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {
@@ -69,9 +70,11 @@ struct FirstRunView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
+            .frame(maxWidth: 520)
             .padding(.horizontal, 24)
             .padding(.top, 12)
             .padding(.bottom, 20)
+            .frame(maxWidth: .infinity)
             .background(RemColor.bg)
         }
         .background(RemColor.bg)

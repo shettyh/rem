@@ -94,6 +94,7 @@ struct QuickCaptureSheet: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
+                .remReadableMeasure(RemLayout.readingMeasure)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(RemColor.bg)
@@ -114,6 +115,7 @@ struct QuickCaptureSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -546,6 +548,7 @@ struct QuickCaptureSheet: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 44)
+            .remReadableMeasure(RemLayout.readingMeasure)
             .background(RemColor.chrome)
         }
     }

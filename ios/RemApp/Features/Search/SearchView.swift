@@ -18,6 +18,7 @@ struct SearchView: View {
     @Bindable var appState: AppState
     @State private var navPath: [String] = []
     @State private var searchText: String = ""
+    @State private var isSearchPresented: Bool = false
     @State private var cardEntries: [CardSearchEntry] = []
     @State private var hasMoreCards: Bool = false
     @State private var settledSearchQuery: String = ""
@@ -206,16 +207,23 @@ struct SearchView: View {
                     .listStyle(.insetGrouped)
                     .scrollContentBackground(.hidden)
                     .background(RemColor.groupedBg)
+                    .remReadableListMargins()
                 }
             }
             .navigationTitle("Search")
             .modifier(SearchFieldModifier(
                 text: $searchText,
+                isPresented: $isSearchPresented,
                 prompt: "Search decks, cards, tags…",
                 onSubmit: {
                     scheduleCardSearch(trimmedSearch, debounce: false)
                 }
             ))
+            .onChange(of: appState.searchFocusRequestToken) { _, _ in
+                if appState.selectedTab == .search {
+                    isSearchPresented = true
+                }
+            }
             .onChange(of: trimmedSearch) { _, newValue in
                 if !navPath.isEmpty {
                     navPath.removeAll()
@@ -391,18 +399,20 @@ struct SearchView: View {
 
 private struct SearchFieldModifier: ViewModifier {
     @Binding var text: String
+    @Binding var isPresented: Bool
     let prompt: String
     let onSubmit: () -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content
-                .searchable(text: $text, prompt: prompt)
+                .searchable(text: $text, isPresented: $isPresented, prompt: prompt)
                 .onSubmit(of: .search, onSubmit)
         } else {
             content
                 .searchable(
                     text: $text,
+                    isPresented: $isPresented,
                     placement: .navigationBarDrawer(displayMode: .always),
                     prompt: prompt
                 )
