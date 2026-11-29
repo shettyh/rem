@@ -85,10 +85,22 @@ final class RemExtensionsTests: XCTestCase {
             SQLITE_OK
         )
 
-        // Verify -wal sidecar exists and is non-empty while connection is still open (simulating active WAL frames).
+        // Verify -wal sidecar exists and is non-empty while connection is still open, then snapshot
+        // the uncheckpointed main + WAL files into `legacyDir` and close the writer connection
+        // (simulating an app crash/force-kill prior to launch-time migration without holding open fds).
         let legacyWalPath = legacyDB.path + "-wal"
         let walSize = (try? FileManager.default.attributesOfItem(atPath: legacyWalPath)[.size] as? NSNumber)?.intValue ?? 0
         XCTAssertGreaterThan(walSize, 0, "Expected WAL sidecar to hold uncommitted-to-main frames")
+
+        let snapshotDir = root.appendingPathComponent("legacy-snapshot/rem", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        let snapshotDB = snapshotDir.appendingPathComponent("collection.sqlite3")
+        try FileManager.default.copyItem(at: legacyDB, to: snapshotDB)
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: legacyWalPath),
+            to: URL(fileURLWithPath: snapshotDB.path + "-wal")
+        )
+        sqlite3_close_v2(legacyConn)
 
         let sharedContainer = RemSharedContainer(
             rootDirectory: root.appendingPathComponent("group/rem", isDirectory: true)
@@ -98,17 +110,21 @@ final class RemExtensionsTests: XCTestCase {
         try FileManager.default.createDirectory(at: staleStaging, withIntermediateDirectories: true)
 
         let first = try RemDatabaseMigrator.resolveDatabasePath(
-            legacyDatabaseURL: legacyDB,
+            legacyDatabaseURL: snapshotDB,
             sharedContainer: sharedContainer
         )
-        sqlite3_close_v2(legacyConn)
 
         XCTAssertEqual(
             first.outcome,
-            .migratedFromLegacy(destinationPath: sharedContainer.databaseURL.path, legacyPath: legacyDB.path)
+            .migratedFromLegacy(destinationPath: sharedContainer.databaseURL.path, legacyPath: snapshotDB.path)
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleStaging.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDB.path), "Legacy DB must remain intact as safety backup")
+        // Legacy DB + sidecars are retired after verified migration, and sentinel is written.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotDB.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotDB.path + "-wal"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotDB.path + "-shm"))
+        let sentinelURL = RemDatabaseMigrator.migrationSentinelURL(forLegacyDatabaseURL: snapshotDB)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sentinelURL.path))
 
         // Verify both base-row AND wal-only-row exist in the migrated App Group database.
         XCTAssertEqual(
@@ -116,19 +132,91 @@ final class RemExtensionsTests: XCTestCase {
             ["base-row", "wal-only-row"]
         )
 
-        // Mutate migrated DB and legacy DB separately, then re-run migration -> MUST be strictly idempotent.
+        // Mutate migrated DB and plant a stale legacy DB, then re-run migration -> MUST be strictly idempotent.
         try executeSQL("INSERT INTO notes (id, body) VALUES (3, 'post-migration-row');", at: sharedContainer.databaseURL.path)
-        try executeSQL("INSERT INTO notes (id, body) VALUES (99, 'stale-legacy-row');", at: legacyDB.path)
+        try Data("stale-legacy".utf8).write(to: snapshotDB)
 
         let second = try RemDatabaseMigrator.resolveDatabasePath(
-            legacyDatabaseURL: legacyDB,
+            legacyDatabaseURL: snapshotDB,
             sharedContainer: sharedContainer
         )
         XCTAssertEqual(second.outcome, .alreadyMigrated(destinationPath: sharedContainer.databaseURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotDB.path), "Leftover legacy DB should be retired on alreadyMigrated")
         XCTAssertEqual(
             try queryNoteBodies(at: sharedContainer.databaseURL.path),
             ["base-row", "wal-only-row", "post-migration-row"]
         )
+
+        // If App Group container ever becomes nil AFTER a prior migration, fail loudly instead of split-brain fallback.
+        XCTAssertThrowsError(
+            try RemDatabaseMigrator.resolveDatabasePath(
+                legacyDatabaseURL: snapshotDB,
+                sharedContainer: nil
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? RemDatabaseMigrationError,
+                .sharedContainerUnavailableAfterMigration(legacyPath: snapshotDB.path)
+            )
+        }
+    }
+
+    func testMigrationIgnoresCorruptShmAndClearsOrphanedDestinationSidecars() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let legacyDir = root.appendingPathComponent("legacy/rem", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let legacyDB = legacyDir.appendingPathComponent("collection.sqlite3")
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(legacyDB.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        guard let legacyConn = db else {
+            XCTFail("Failed to open legacy SQLite database")
+            return
+        }
+        XCTAssertEqual(sqlite3_exec(legacyConn, "PRAGMA journal_mode=WAL;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(legacyConn, "PRAGMA wal_autocheckpoint=0;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(legacyConn, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(legacyConn, "INSERT INTO notes (id, body) VALUES (1, 'row-1');", nil, nil, nil), SQLITE_OK)
+        var logFrames: Int32 = 0
+        var checkpointedFrames: Int32 = 0
+        XCTAssertEqual(sqlite3_wal_checkpoint_v2(legacyConn, nil, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &checkpointedFrames), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(legacyConn, "INSERT INTO notes (id, body) VALUES (2, 'wal-row-2');", nil, nil, nil), SQLITE_OK)
+
+        // Copy raw main + wal files to simulate a crash snapshot with a corrupted `-shm` sidecar.
+        let crashDir = root.appendingPathComponent("crash/rem", isDirectory: true)
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        let crashDB = crashDir.appendingPathComponent("collection.sqlite3")
+        try FileManager.default.copyItem(at: legacyDB, to: crashDB)
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: legacyDB.path + "-wal"),
+            to: URL(fileURLWithPath: crashDB.path + "-wal")
+        )
+        try Data(repeating: 0xFF, count: 4096).write(to: URL(fileURLWithPath: crashDB.path + "-shm"))
+        sqlite3_close_v2(legacyConn)
+
+        let sharedContainer = RemSharedContainer(
+            rootDirectory: root.appendingPathComponent("group/rem", isDirectory: true)
+        )
+        try sharedContainer.ensureDirectoriesExist()
+        // Plant orphaned destination sidecars that must be removed before moveItem.
+        let orphanDestWal = URL(fileURLWithPath: sharedContainer.databaseURL.path + "-wal")
+        let orphanDestShm = URL(fileURLWithPath: sharedContainer.databaseURL.path + "-shm")
+        try Data("orphan-wal".utf8).write(to: orphanDestWal)
+        try Data("orphan-shm".utf8).write(to: orphanDestShm)
+
+        let resolved = try RemDatabaseMigrator.resolveDatabasePath(
+            legacyDatabaseURL: crashDB,
+            sharedContainer: sharedContainer
+        )
+        XCTAssertEqual(
+            resolved.outcome,
+            .migratedFromLegacy(destinationPath: sharedContainer.databaseURL.path, legacyPath: crashDB.path)
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanDestWal.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanDestShm.path))
+        XCTAssertEqual(try queryNoteBodies(at: sharedContainer.databaseURL.path), ["row-1", "wal-row-2"])
     }
 
     func testMigrationRejectsCorruptLegacyDatabaseWithoutPoisoningDestination() throws {
@@ -241,11 +329,28 @@ final class RemExtensionsTests: XCTestCase {
         // Same day past maxAge (8h > 6h): stale.
         XCTAssertTrue(loaded.isStale(now: day1Evening, maxAgeSeconds: 6 * 3600, calendar: calendar))
 
-        // Next calendar day: stale, reviewedToday rolls over to 0, streak still shown for yesterday's streak.
+        // Next calendar day: stale, reviewedToday rolls over to 0, streak preserved ONLY when reviewedToday > 0.
         XCTAssertFalse(loaded.isFromToday(now: day2Morning, calendar: calendar))
         XCTAssertTrue(loaded.isStale(now: day2Morning, calendar: calendar))
         XCTAssertEqual(loaded.effectiveReviewedToday(now: day2Morning, calendar: calendar), 0)
         XCTAssertEqual(loaded.effectiveStreakDays(now: day2Morning, calendar: calendar), 9)
+
+        // Yesterday snapshot with reviewedToday == 0 must expire streak to 0 after midnight.
+        let unreviewedYesterday = WidgetSnapshot(
+            generatedAtMs: Int64(day1Noon.timeIntervalSince1970 * 1000),
+            calendarDay: WidgetSnapshot.localDayString(for: day1Noon, calendar: calendar),
+            totalDue: 14,
+            newDue: 4,
+            reviewDue: 10,
+            estimatedMinutes: 3,
+            reviewedToday: 0,
+            recallTodayPercent: nil,
+            currentStreakDays: 9,
+            totalDecks: 2,
+            topDecks: []
+        )
+        XCTAssertEqual(unreviewedYesterday.effectiveStreakDays(now: day1Evening, calendar: calendar), 9)
+        XCTAssertEqual(unreviewedYesterday.effectiveStreakDays(now: day2Morning, calendar: calendar), 0)
 
         // Two days later: streak expired to 0.
         XCTAssertEqual(loaded.effectiveStreakDays(now: day3Morning, calendar: calendar), 0)
@@ -253,6 +358,33 @@ final class RemExtensionsTests: XCTestCase {
         // Corrupt snapshot JSON fails safely to nil.
         try Data("{not valid json".utf8).write(to: container.widgetSnapshotURL)
         XCTAssertNil(WidgetSnapshotStore.read(from: container))
+    }
+
+    func testNextMidnightRolloverDateHandlesDstTransitions() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+
+        // Spring-forward day (2026-03-08 is 23 hours long in America/Los_Angeles).
+        let springDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 10, minute: 30)))
+        let springRollover = WidgetSnapshot.nextMidnightRolloverDate(after: springDay, calendar: calendar)
+        let springComps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: springRollover)
+        XCTAssertEqual(springComps.year, 2026)
+        XCTAssertEqual(springComps.month, 3)
+        XCTAssertEqual(springComps.day, 9)
+        XCTAssertEqual(springComps.hour, 0)
+        XCTAssertEqual(springComps.minute, 0)
+        XCTAssertEqual(springComps.second, 5)
+
+        // Fall-back day (2026-11-01 is 25 hours long in America/Los_Angeles).
+        let fallDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 14, minute: 15)))
+        let fallRollover = WidgetSnapshot.nextMidnightRolloverDate(after: fallDay, calendar: calendar)
+        let fallComps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fallRollover)
+        XCTAssertEqual(fallComps.year, 2026)
+        XCTAssertEqual(fallComps.month, 11)
+        XCTAssertEqual(fallComps.day, 2)
+        XCTAssertEqual(fallComps.hour, 0)
+        XCTAssertEqual(fallComps.minute, 0)
+        XCTAssertEqual(fallComps.second, 5)
     }
 
     func testStorePublishesLiveWidgetAndDeckSnapshots() async throws {
@@ -379,8 +511,32 @@ final class RemExtensionsTests: XCTestCase {
             hasImage: false
         )
         XCTAssertEqual(quoteWithUrl.front, "The Raft Consensus Algorithm")
-        XCTAssertTrue(quoteWithUrl.back.contains("> Raft decomposes consensus"))
-        XCTAssertTrue(quoteWithUrl.back.contains("[The Raft Consensus Algorithm](https://raft.github.io)"))
+        XCTAssertEqual(quoteWithUrl.back, "> Raft decomposes consensus into leader election and log replication.")
+        XCTAssertEqual(quoteWithUrl.sourceURL, "https://raft.github.io")
+        XCTAssertEqual(quoteWithUrl.sourceTitle, "The Raft Consensus Algorithm")
+
+        // When includeSourceLink == false (sourceURL omitted), the URL is absent from composed Markdown.
+        let withoutLink = ShareCaptureDraftFormatter.composeCardMarkdown(
+            front: quoteWithUrl.front,
+            back: quoteWithUrl.back,
+            sourceURL: nil,
+            sourceTitle: nil,
+            uploadedAssets: []
+        )
+        XCTAssertFalse(withoutLink.back.contains("raft.github.io"))
+
+        // When includeSourceLink == true, composeCardMarkdown appends a properly escaped CommonMark link.
+        let withParensUrl = ShareCaptureDraftFormatter.composeCardMarkdown(
+            front: "Raft",
+            back: "> Quote",
+            sourceURL: "https://en.wikipedia.org/wiki/Raft_(algorithm)",
+            sourceTitle: "Raft [Paper]\nSummary",
+            uploadedAssets: []
+        )
+        XCTAssertEqual(
+            withParensUrl.back,
+            "> Quote\n\nSource: [Raft \\[Paper\\] Summary](<https://en.wikipedia.org/wiki/Raft_(algorithm)>)"
+        )
 
         let urlOnly = ShareCaptureDraftFormatter.buildInitialDraft(
             text: nil,
@@ -389,7 +545,9 @@ final class RemExtensionsTests: XCTestCase {
             hasImage: false
         )
         XCTAssertEqual(urlOnly.front, "SQLite WAL")
-        XCTAssertEqual(urlOnly.back, "[SQLite WAL](https://sqlite.org/wal.html)")
+        XCTAssertEqual(urlOnly.back, "")
+        XCTAssertEqual(urlOnly.sourceURL, "https://sqlite.org/wal.html")
+        XCTAssertEqual(urlOnly.sourceTitle, "SQLite WAL")
 
         let imageOnly = ShareCaptureDraftFormatter.buildInitialDraft(
             text: nil,
@@ -399,6 +557,102 @@ final class RemExtensionsTests: XCTestCase {
         )
         XCTAssertEqual(imageOnly.front, "Captured image")
         XCTAssertEqual(imageOnly.back, "")
+    }
+
+    func testShareCaptureQueuePathTraversalQuarantineAndOrphanMediaSweep() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = RemSharedContainer(rootDirectory: root.appendingPathComponent("shared", isDirectory: true))
+        try container.ensureDirectoriesExist()
+
+        // Path-traversal and empty capture IDs must be rejected by envelopeURL and enqueue.
+        for badId in ["", ".", "..", "../escape", "dir/file", "dir\\file", ".hidden"] {
+            XCTAssertNil(ShareCaptureQueue.envelopeURL(forId: badId, in: container), "Expected nil for \(badId)")
+            XCTAssertThrowsError(
+                try ShareCaptureQueue.enqueue(
+                    front: "Test",
+                    back: "",
+                    deckId: nil,
+                    deckName: nil,
+                    in: container,
+                    id: badId
+                )
+            )
+        }
+
+        // Valid capture with media + mismatched-id envelope + corrupt envelope.
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let valid = try ShareCaptureQueue.enqueue(
+            front: "Valid",
+            back: "Back",
+            deckId: nil,
+            deckName: "Inbox",
+            images: [ShareImagePayload(data: pngBytes, mimeType: "image/png", altText: "A")],
+            in: container,
+            id: "valid-1",
+            nowMs: 100
+        )
+
+        let mismatched = PendingShareCapture(
+            id: "real-id",
+            createdAtMs: 200,
+            deckId: nil,
+            deckName: nil,
+            front: "Mismatched",
+            back: ""
+        )
+        let mismatchedData = try JSONEncoder().encode(mismatched)
+        let mismatchedURL = container.pendingCapturesDirectory.appendingPathComponent("wrong-name.json")
+        try mismatchedData.write(to: mismatchedURL)
+
+        let corruptURL = container.pendingCapturesDirectory.appendingPathComponent("corrupt-env.json")
+        try Data("not-json".utf8).write(to: corruptURL)
+
+        let pending = ShareCaptureQueue.listPending(in: container)
+        XCTAssertEqual(pending.map(\.id), ["valid-1"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mismatchedURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corruptURL.path))
+
+        let failedFiles = try FileManager.default.contentsOfDirectory(
+            at: container.failedCapturesDirectory,
+            includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertTrue(failedFiles.contains("wrong-name.json"))
+        XCTAssertTrue(failedFiles.contains("corrupt-env.json"))
+
+        // Orphan media sweep: keep referenced media and fresh orphan, remove stale orphan.
+        let now = Date()
+        let oldOrphan = container.pendingCapturesMediaDirectory.appendingPathComponent("orphan-old.jpg")
+        let freshOrphan = container.pendingCapturesMediaDirectory.appendingPathComponent("orphan-fresh.jpg")
+        try Data([0xFF, 0xD8]).write(to: oldOrphan)
+        try Data([0xFF, 0xD8]).write(to: freshOrphan)
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-7200)],
+            ofItemAtPath: oldOrphan.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-60)],
+            ofItemAtPath: freshOrphan.path
+        )
+
+        let swept = ShareCaptureQueue.sweepOrphanMedia(in: container, olderThan: 3600, now: now)
+        XCTAssertEqual(swept, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldOrphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshOrphan.path))
+        let referencedMedia = try XCTUnwrap(ShareCaptureQueue.mediaURL(for: valid.attachments[0], in: container))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: referencedMedia.path))
+
+        // Explicit quarantine moves envelope + attachment into failed/ with an error reason file.
+        ShareCaptureQueue.quarantine(capture: valid, reason: "Missing asset test", in: container)
+        XCTAssertTrue(ShareCaptureQueue.listPending(in: container).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: referencedMedia.path))
+        let failedAfterQuarantine = try FileManager.default.contentsOfDirectory(
+            at: container.failedCapturesDirectory,
+            includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertTrue(failedAfterQuarantine.contains("valid-1.json"))
+        XCTAssertTrue(failedAfterQuarantine.contains("valid-1-0.png"))
+        XCTAssertTrue(failedAfterQuarantine.contains("valid-1.error.txt"))
     }
 
     func testShareCaptureQueueAndStoreIngestionSupportsTextUrlClozeAndImages() async throws {
@@ -486,7 +740,7 @@ final class RemExtensionsTests: XCTestCase {
 
         let urlCard = try XCTUnwrap(systemCards.first(where: { $0.front.contains("Why WAL mode") }))
         XCTAssertTrue(urlCard.back.contains("Concurrent readers do not block writers."))
-        XCTAssertTrue(urlCard.back.contains("[SQLite WAL](https://sqlite.org/wal.html)"))
+        XCTAssertTrue(urlCard.back.contains("[SQLite WAL](<https://sqlite.org/wal.html>)"))
         XCTAssertEqual(urlCard.tags, ["sqlite"])
 
         let imageCard = try XCTUnwrap(systemCards.first(where: { $0.front.contains("Identify this diagram") }))

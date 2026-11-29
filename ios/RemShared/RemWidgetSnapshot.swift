@@ -112,7 +112,17 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         isFromToday(now: now, calendar: calendar) ? reviewedToday : 0
     }
 
-    /// Streak days adjusted if more than one full calendar day has elapsed since the snapshot.
+    /// Computes the next local midnight rollover (+5s buffer) safely across DST transitions.
+    public static func nextMidnightRolloverDate(after now: Date, calendar: Calendar = .current) -> Date {
+        let startOfToday = calendar.startOfDay(for: now)
+        if let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday) {
+            return startOfTomorrow.addingTimeInterval(5)
+        }
+        return now.addingTimeInterval(6 * 3600)
+    }
+
+    /// Streak days adjusted across calendar day boundaries: if the snapshot is from yesterday,
+    /// preserve the streak only when at least one card was reviewed yesterday (`reviewedToday > 0`).
     public func effectiveStreakDays(now: Date = Date(), calendar: Calendar = .current) -> Int {
         guard currentStreakDays > 0 else { return 0 }
         let today = Self.localDayString(for: now, calendar: calendar)
@@ -122,7 +132,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendarDay == Self.localDayString(for: yesterday, calendar: calendar)
         {
-            return currentStreakDays
+            return reviewedToday > 0 ? currentStreakDays : 0
         }
         return 0
     }
@@ -174,7 +184,10 @@ public enum WidgetSnapshotStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(snapshot)
-        try data.write(to: container.widgetSnapshotURL, options: .atomic)
+        try data.write(
+            to: container.widgetSnapshotURL,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
     }
 
     public static func read(
@@ -236,7 +249,10 @@ public enum DeckListSnapshotStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(snapshot)
-        try data.write(to: container.decksSnapshotURL, options: .atomic)
+        try data.write(
+            to: container.decksSnapshotURL,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
     }
 
     public static func read(

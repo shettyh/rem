@@ -130,6 +130,7 @@ targets:
         excludes:
           - "**/*.md"
           - "RemDatabaseMigrator.swift"
+          - "RemShareCaptureQueue.swift"
     dependencies:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework

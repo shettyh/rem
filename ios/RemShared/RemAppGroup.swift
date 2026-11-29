@@ -64,6 +64,10 @@ public struct RemSharedContainer: Equatable, Sendable {
         pendingCapturesDirectory.appendingPathComponent("media", isDirectory: true)
     }
 
+    public var failedCapturesDirectory: URL {
+        pendingCapturesDirectory.appendingPathComponent("failed", isDirectory: true)
+    }
+
     public func ensureDirectoriesExist(fileManager: FileManager = .default) throws {
         try fileManager.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: pendingCapturesDirectory, withIntermediateDirectories: true)

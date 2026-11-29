@@ -173,6 +173,35 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.match(privacyManifest, /<string>CA92\.1<\/string>/)
   assert.match(privacyManifest, /<string>1C8F\.1<\/string>/)
 
+  // Both extensions must bundle PrivacyInfo.xcprivacy declaring 1C8F.1 (ITMS-91053).
+  for (const extPrivacyRel of [
+    'ios/RemWidgets/Resources/PrivacyInfo.xcprivacy',
+    'ios/RemShareExtension/Resources/PrivacyInfo.xcprivacy',
+  ]) {
+    const extPrivacy = fs.readFileSync(path.join(ROOT_DIR, extPrivacyRel), 'utf8')
+    assert.match(extPrivacy, /<key>NSPrivacyTracking<\/key>\s*<false\/>/, `${extPrivacyRel} must disable tracking`)
+    assert.match(extPrivacy, /<key>NSPrivacyTrackingDomains<\/key>\s*<array\/>/, `${extPrivacyRel} must declare empty tracking domains`)
+    assert.match(extPrivacy, /<key>NSPrivacyCollectedDataTypes<\/key>\s*<array\/>/, `${extPrivacyRel} must declare empty collected data types`)
+    assert.match(extPrivacy, /NSPrivacyAccessedAPICategoryUserDefaults/, `${extPrivacyRel} must declare UserDefaults API usage`)
+    assert.match(extPrivacy, /<string>1C8F\.1<\/string>/, `${extPrivacyRel} must declare reason 1C8F.1`)
+  }
+
+  // Share Extension must use a scoped SUBQUERY activation predicate instead of accepting arbitrary files.
+  const shareExtPlist = fs.readFileSync(
+    path.join(ROOT_DIR, 'ios/RemShareExtension/Resources/Info.plist'),
+    'utf8',
+  )
+  assert.match(
+    shareExtPlist,
+    /<key>NSExtensionActivationRule<\/key>\s*<string>[\s\S]*SUBQUERY\(/,
+    'RemShareExtension must use a SUBQUERY activation rule predicate',
+  )
+  assert.doesNotMatch(
+    shareExtPlist,
+    /NSExtensionActivationSupportsFileWithMaxCount/,
+    'RemShareExtension must not accept arbitrary files via NSExtensionActivationSupportsFileWithMaxCount',
+  )
+
   // App Store Connect (ITMS-90717) rejects 1024x1024 AppIcon PNGs containing an alpha channel.
   // PNG IHDR sits at bytes 8..32; byte 25 is the PNG color type (2 = Truecolour RGB, no alpha).
   const iconPng = fs.readFileSync(
@@ -184,7 +213,15 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.equal(iconPng.readUInt32BE(20), 1024)
   assert.equal(iconPng[25], 2, 'AppIcon-1024.png must be opaque RGB (PNG color type 2) without alpha')
 
-  // RemApp, RemWidgets, and RemShareExtension are universal iPhone + iPad targets ("1,2").
+  // RemApp, RemWidgets, and RemShareExtension are universal iPhone + iPad targets ("1,2"),
+  // each bundles PrivacyInfo.xcprivacy in Resources, and RemWidgets omits RemShareCaptureQueue.swift.
+  const projectYml = fs.readFileSync(path.join(ROOT_DIR, 'ios/project.yml'), 'utf8')
+  assert.match(
+    projectYml,
+    /RemWidgets:[\s\S]*?RemShareCaptureQueue\.swift/,
+    'ios/project.yml must exclude RemShareCaptureQueue.swift from RemWidgets',
+  )
+
   const pbxproj = fs.readFileSync(
     path.join(ROOT_DIR, 'ios/Rem.xcodeproj/project.pbxproj'),
     'utf8',
@@ -198,6 +235,38 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
     pbxproj,
     /TARGETED_DEVICE_FAMILY\s*=\s*"?1"?;/,
     'RemApp targets must not regress to iPhone-only TARGETED_DEVICE_FAMILY = 1',
+  )
+  const privacyBuildFileMatches = pbxproj.match(/\/\* PrivacyInfo\.xcprivacy in Resources \*\/ = \{isa = PBXBuildFile/g) ?? []
+  assert.equal(
+    privacyBuildFileMatches.length,
+    3,
+    'project.pbxproj must bundle PrivacyInfo.xcprivacy into RemApp, RemWidgets, and RemShareExtension',
+  )
+  const queueBuildFileMatches = pbxproj.match(/\/\* RemShareCaptureQueue\.swift in Sources \*\/ = \{isa = PBXBuildFile/g) ?? []
+  assert.equal(
+    queueBuildFileMatches.length,
+    2,
+    'project.pbxproj must compile RemShareCaptureQueue.swift only in RemApp and RemShareExtension (not RemWidgets)',
+  )
+  assert.match(
+    pbxproj,
+    /\/\* rem_ffi\.swift in Sources \*\/ = \{isa = PBXBuildFile/,
+    'project.pbxproj must keep generated rem_ffi.swift in RemApp Sources',
+  )
+
+  const testflightYml = fs.readFileSync(
+    path.join(ROOT_DIR, '.github/workflows/ios-testflight.yml'),
+    'utf8',
+  )
+  assert.match(
+    testflightYml,
+    /ext_privacy="\$ext_path\/PrivacyInfo\.xcprivacy"[\s\S]*test -f "\$ext_privacy"[\s\S]*1C8F\.1/,
+    'ios-testflight.yml must assert PrivacyInfo.xcprivacy with 1C8F.1 inside each archived extension',
+  )
+  assert.match(
+    testflightYml,
+    /ext_device_families=[\s\S]*Print :UIDeviceFamily[\s\S]*test "\$ext_device_families" = "Array\{12\}"/,
+    'ios-testflight.yml must assert universal UIDeviceFamily [1, 2] on each archived extension',
   )
   console.log('ok   - iOS Info.plist, extensions, PrivacyInfo.xcprivacy, Version.xcconfig, universal device family, and opaque AppIcon are TestFlight-ready')
 }

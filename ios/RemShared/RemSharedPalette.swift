@@ -55,19 +55,32 @@ private extension UIColor {
 
 public struct RemSharedLogoMark: View {
     public var size: CGFloat = 20
+    public var isAccented: Bool = false
 
-    public init(size: CGFloat = 20) {
+    public init(size: CGFloat = 20, isAccented: Bool = false) {
         self.size = size
+        self.isAccented = isAccented
     }
 
     public var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                .fill(RemSharedColor.accent)
-            Text("r")
-                .font(.system(size: size * 0.68, weight: .regular, design: .serif))
-                .foregroundStyle(Color.white)
-                .offset(y: -size * 0.03)
+            if isAccented {
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .fill(RemSharedColor.accent.opacity(0.18))
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .strokeBorder(RemSharedColor.accent.opacity(0.75), lineWidth: max(1, size * 0.06))
+                Text("r")
+                    .font(.system(size: size * 0.68, weight: .regular, design: .serif))
+                    .foregroundStyle(RemSharedColor.accent)
+                    .offset(y: -size * 0.03)
+            } else {
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .fill(RemSharedColor.accent)
+                Text("r")
+                    .font(.system(size: size * 0.68, weight: .regular, design: .serif))
+                    .foregroundStyle(Color.white)
+                    .offset(y: -size * 0.03)
+            }
         }
         .frame(width: size, height: size)
     }

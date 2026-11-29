@@ -32,22 +32,16 @@ struct RemWidgetProvider: TimelineProvider {
         let snapshot = Self.loadLiveSnapshot() ?? .empty(now: now)
         var entries = [RemWidgetEntry(date: now, snapshot: snapshot, isPlaceholder: false)]
 
-        let calendar = Calendar.current
-        let nextMidnight = calendar.nextDate(
-            after: now,
-            matching: DateComponents(hour: 0, minute: 0, second: 5),
-            matchingPolicy: .nextTime
-        ) ?? now.addingTimeInterval(6 * 3600)
+        // Compute the next local midnight safely across DST transitions.
+        let nextMidnight = WidgetSnapshot.nextMidnightRolloverDate(after: now, calendar: Calendar.current)
 
-        // Schedule an automatic rollover entry at local midnight so yesterday's reviewed count
-        // never lingers on the Home or Lock Screen.
+        // Schedule an automatic rollover entry at local midnight so yesterday's counts or
+        // "All caught up" state never linger on the Home or Lock Screen.
         if nextMidnight > now {
             entries.append(RemWidgetEntry(date: nextMidnight, snapshot: snapshot, isPlaceholder: false))
         }
 
-        let fourHoursLater = now.addingTimeInterval(4 * 3600)
-        let reloadDate = min(nextMidnight, fourHoursLater)
-        completion(Timeline(entries: entries, policy: .after(reloadDate)))
+        completion(Timeline(entries: entries, policy: .after(nextMidnight)))
     }
 
     private static func loadLiveSnapshot() -> WidgetSnapshot? {
@@ -81,13 +75,18 @@ struct RemDueWidget: Widget {
 
 struct RemDueWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let entry: RemWidgetEntry
 
     private var snapshot: WidgetSnapshot { entry.snapshot }
+    private var isFullColor: Bool { renderingMode == .fullColor }
+    private var isStaleAcrossMidnight: Bool {
+        !entry.isPlaceholder && !snapshot.isFromToday(now: entry.date)
+    }
     private var reviewedToday: Int { snapshot.effectiveReviewedToday(now: entry.date) }
     private var streakDays: Int { snapshot.effectiveStreakDays(now: entry.date) }
     private var primaryDestination: URL {
-        snapshot.totalDue > 0 ? RemDeepLink.reviewURL : RemDeepLink.todayURL
+        (!isStaleAcrossMidnight && snapshot.totalDue > 0) ? RemDeepLink.reviewURL : RemDeepLink.todayURL
     }
 
     var body: some View {
@@ -132,7 +131,7 @@ struct RemDueWidgetView: View {
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                RemSharedLogoMark(size: 18)
+                logoMark(size: 18)
                 Text("rem")
                     .font(.system(size: 13, weight: .semibold, design: .serif))
                     .foregroundStyle(RemSharedColor.text)
@@ -144,7 +143,27 @@ struct RemDueWidgetView: View {
 
             Spacer(minLength: 8)
 
-            if snapshot.totalDue > 0 {
+            if isStaleAcrossMidnight {
+                statusIconBadge(
+                    systemName: "sun.max.fill",
+                    size: 30,
+                    cornerRadius: 9,
+                    iconSize: 14,
+                    tint: RemSharedColor.accent,
+                    bg: RemSharedColor.accentTint
+                )
+                .padding(.bottom, 6)
+
+                Text("New day")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(RemSharedColor.text)
+                    .lineLimit(1)
+
+                Text("Tap to check due")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(RemSharedColor.muted)
+                    .lineLimit(1)
+            } else if snapshot.totalDue > 0 {
                 Text("\(snapshot.totalDue)")
                     .font(.system(size: 38, weight: .bold, design: .rounded))
                     .monospacedDigit()
@@ -162,20 +181,21 @@ struct RemDueWidgetView: View {
                     Image(systemName: "play.fill")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(RemSharedColor.accent)
+                        .widgetAccentable()
                     Text(smallFooterText)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(RemSharedColor.faint)
                         .lineLimit(1)
                 }
             } else if snapshot.isCaughtUp {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(RemSharedColor.goodBg)
-                        .frame(width: 30, height: 30)
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(RemSharedColor.good)
-                }
+                statusIconBadge(
+                    systemName: "checkmark",
+                    size: 30,
+                    cornerRadius: 9,
+                    iconSize: 14,
+                    tint: RemSharedColor.good,
+                    bg: RemSharedColor.goodBg
+                )
                 .padding(.bottom, 6)
 
                 Text("All caught up")
@@ -215,7 +235,7 @@ struct RemDueWidgetView: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    RemSharedLogoMark(size: 18)
+                    logoMark(size: 18)
                     Text("rem")
                         .font(.system(size: 13, weight: .semibold, design: .serif))
                         .foregroundStyle(RemSharedColor.text)
@@ -227,7 +247,21 @@ struct RemDueWidgetView: View {
 
                 Spacer(minLength: 6)
 
-                if snapshot.totalDue > 0 {
+                if isStaleAcrossMidnight {
+                    Text("New day")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(RemSharedColor.text)
+                        .lineLimit(1)
+                    Text("Tap to check due")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(2)
+                        .padding(.top, 2)
+
+                    Spacer(minLength: 8)
+
+                    secondaryActionPill(title: "Open rem", destination: RemDeepLink.todayURL, compact: true)
+                } else if snapshot.totalDue > 0 {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text("\(snapshot.totalDue)")
                             .font(.system(size: 34, weight: .bold, design: .rounded))
@@ -247,24 +281,13 @@ struct RemDueWidgetView: View {
 
                     Spacer(minLength: 8)
 
-                    Link(destination: RemDeepLink.reviewURL) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text("Review")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(RemSharedColor.accent)
-                        .clipShape(Capsule())
-                    }
+                    primaryReviewPill(title: "Review", compact: true)
                 } else if snapshot.isCaughtUp {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(RemSharedColor.good)
+                            .widgetAccentable()
                         Text("All caught up")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(RemSharedColor.text)
@@ -276,15 +299,7 @@ struct RemDueWidgetView: View {
 
                     Spacer(minLength: 8)
 
-                    Link(destination: RemDeepLink.todayURL) {
-                        Text("Open Today")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(RemSharedColor.accent)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(RemSharedColor.accentTint)
-                            .clipShape(Capsule())
-                    }
+                    secondaryActionPill(title: "Open Today", destination: RemDeepLink.todayURL, compact: true)
                 } else {
                     Text("No decks yet")
                         .font(.system(size: 15, weight: .bold))
@@ -300,7 +315,7 @@ struct RemDueWidgetView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 
             Rectangle()
-                .fill(RemSharedColor.border)
+                .fill(dividerColor)
                 .frame(width: 1)
                 .padding(.vertical, 4)
 
@@ -310,7 +325,14 @@ struct RemDueWidgetView: View {
                     .tracking(0.8)
                     .foregroundStyle(RemSharedColor.faint)
 
-                if snapshot.topDecks.isEmpty {
+                if isStaleAcrossMidnight {
+                    Spacer(minLength: 0)
+                    Text("Open rem to refresh today’s due counts.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(3)
+                    Spacer(minLength: 0)
+                } else if snapshot.topDecks.isEmpty {
                     Spacer(minLength: 0)
                     Text(snapshot.totalDecks == 0 ? "Your decks will appear here." : "No cards due across \(snapshot.totalDecks) decks.")
                         .font(.system(size: 11.5))
@@ -327,6 +349,7 @@ struct RemDueWidgetView: View {
                                 Circle()
                                     .fill(RemSharedColor.fromHex(deck.color))
                                     .frame(width: 7, height: 7)
+                                    .widgetAccentable()
                                 Text(deck.name)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(RemSharedColor.text)
@@ -336,6 +359,7 @@ struct RemDueWidgetView: View {
                                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(deck.dueCount > 0 ? RemSharedColor.accent : RemSharedColor.faint)
+                                    .widgetAccentable(deck.dueCount > 0)
                             }
                             .padding(.vertical, 2)
                         }
@@ -352,7 +376,7 @@ struct RemDueWidgetView: View {
     private var largeView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                RemSharedLogoMark(size: 20)
+                logoMark(size: 20)
                 Text("rem")
                     .font(.system(size: 14.5, weight: .semibold, design: .serif))
                     .foregroundStyle(RemSharedColor.text)
@@ -363,7 +387,27 @@ struct RemDueWidgetView: View {
                 widgetPrimaryActionLink(compact: true)
             }
 
-            if snapshot.totalDue > 0 {
+            if isStaleAcrossMidnight {
+                HStack(spacing: 10) {
+                    statusIconBadge(
+                        systemName: "sun.max.fill",
+                        size: 34,
+                        cornerRadius: 10,
+                        iconSize: 15,
+                        tint: RemSharedColor.accent,
+                        bg: RemSharedColor.accentTint
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New day · Open rem")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(RemSharedColor.text)
+                        Text("Tap to check today’s due cards")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(RemSharedColor.muted)
+                            .lineLimit(1)
+                    }
+                }
+            } else if snapshot.totalDue > 0 {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("\(snapshot.totalDue)")
@@ -384,14 +428,14 @@ struct RemDueWidgetView: View {
                 }
             } else if snapshot.isCaughtUp {
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(RemSharedColor.goodBg)
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(RemSharedColor.good)
-                    }
+                    statusIconBadge(
+                        systemName: "checkmark",
+                        size: 34,
+                        cornerRadius: 10,
+                        iconSize: 15,
+                        tint: RemSharedColor.good,
+                        bg: RemSharedColor.goodBg
+                    )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("All caught up")
                             .font(.system(size: 16, weight: .bold))
@@ -415,7 +459,7 @@ struct RemDueWidgetView: View {
             }
 
             Rectangle()
-                .fill(RemSharedColor.border)
+                .fill(dividerColor)
                 .frame(height: 1)
 
             VStack(alignment: .leading, spacing: 8) {
@@ -432,7 +476,18 @@ struct RemDueWidgetView: View {
                     }
                 }
 
-                if snapshot.topDecks.isEmpty {
+                if isStaleAcrossMidnight {
+                    Spacer(minLength: 4)
+                    Text(
+                        snapshot.totalDecks > 0
+                            ? "Open rem to refresh today’s due counts across \(snapshot.totalDecks) \(snapshot.totalDecks == 1 ? "deck" : "decks")."
+                            : "Open rem to check your decks."
+                    )
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(RemSharedColor.muted)
+                    .lineLimit(3)
+                    Spacer(minLength: 4)
+                } else if snapshot.topDecks.isEmpty {
                     Spacer(minLength: 4)
                     Text(snapshot.totalDecks == 0 ? "Your decks will appear here with direct review links." : "No cards due across \(snapshot.totalDecks) decks.")
                         .font(.system(size: 12.5))
@@ -459,7 +514,7 @@ struct RemDueWidgetView: View {
         HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    RemSharedLogoMark(size: 22)
+                    logoMark(size: 22)
                     Text("rem")
                         .font(.system(size: 15.5, weight: .semibold, design: .serif))
                         .foregroundStyle(RemSharedColor.text)
@@ -471,7 +526,33 @@ struct RemDueWidgetView: View {
 
                 Spacer(minLength: 10)
 
-                if snapshot.totalDue > 0 {
+                if isStaleAcrossMidnight {
+                    HStack(spacing: 10) {
+                        statusIconBadge(
+                            systemName: "sun.max.fill",
+                            size: 40,
+                            cornerRadius: 12,
+                            iconSize: 18,
+                            tint: RemSharedColor.accent,
+                            bg: RemSharedColor.accentTint
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("New day")
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(RemSharedColor.text)
+                            Text("Tap to check due")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(RemSharedColor.muted)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Text("Open rem to refresh today’s schedule.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(2)
+                        .padding(.top, 10)
+                } else if snapshot.totalDue > 0 {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text("\(snapshot.totalDue)")
                             .font(.system(size: 46, weight: .bold, design: .rounded))
@@ -501,14 +582,14 @@ struct RemDueWidgetView: View {
                     .padding(.top, 14)
                 } else if snapshot.isCaughtUp {
                     HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(RemSharedColor.goodBg)
-                                .frame(width: 40, height: 40)
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(RemSharedColor.good)
-                        }
+                        statusIconBadge(
+                            systemName: "checkmark",
+                            size: 40,
+                            cornerRadius: 12,
+                            iconSize: 18,
+                            tint: RemSharedColor.good,
+                            bg: RemSharedColor.goodBg
+                        )
                         VStack(alignment: .leading, spacing: 2) {
                             Text("All caught up")
                                 .font(.system(size: 19, weight: .bold))
@@ -546,7 +627,7 @@ struct RemDueWidgetView: View {
             .frame(maxWidth: 256, maxHeight: .infinity, alignment: .leading)
 
             Rectangle()
-                .fill(RemSharedColor.border)
+                .fill(dividerColor)
                 .frame(width: 1)
                 .padding(.vertical, 4)
 
@@ -564,7 +645,14 @@ struct RemDueWidgetView: View {
                     }
                 }
 
-                if snapshot.topDecks.isEmpty {
+                if isStaleAcrossMidnight {
+                    Spacer(minLength: 0)
+                    Text("Open rem to refresh today’s due counts across your decks.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(RemSharedColor.muted)
+                        .lineLimit(3)
+                    Spacer(minLength: 0)
+                } else if snapshot.topDecks.isEmpty {
                     Spacer(minLength: 0)
                     Text(snapshot.totalDecks == 0 ? "Your decks will appear here with direct review links." : "No cards due across \(snapshot.totalDecks) decks.")
                         .font(.system(size: 13))
@@ -611,33 +699,103 @@ struct RemDueWidgetView: View {
 
     @ViewBuilder
     private func widgetPrimaryActionLink(compact: Bool) -> some View {
-        if snapshot.totalDue > 0 {
-            Link(destination: RemDeepLink.reviewURL) {
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: compact ? 9.5 : 10.5, weight: .bold))
-                    Text(compact ? "Review" : "Start review")
-                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
-                }
-                .foregroundStyle(Color.white)
-                .frame(maxWidth: compact ? nil : .infinity)
-                .padding(.horizontal, compact ? 12 : 16)
-                .padding(.vertical, compact ? 6 : 9)
-                .background(RemSharedColor.accent)
-                .clipShape(Capsule())
-            }
+        if isStaleAcrossMidnight {
+            secondaryActionPill(title: "Open rem", destination: RemDeepLink.todayURL, compact: compact)
+        } else if snapshot.totalDue > 0 {
+            primaryReviewPill(title: compact ? "Review" : "Start review", compact: compact)
         } else {
-            Link(destination: RemDeepLink.todayURL) {
-                Text(snapshot.totalDecks == 0 ? "Open rem" : "Open Today")
-                    .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
-                    .foregroundStyle(RemSharedColor.accent)
-                    .frame(maxWidth: compact ? nil : .infinity)
-                    .padding(.horizontal, compact ? 11 : 16)
-                    .padding(.vertical, compact ? 5.5 : 9)
-                    .background(RemSharedColor.accentTint)
-                    .clipShape(Capsule())
-            }
+            secondaryActionPill(
+                title: snapshot.totalDecks == 0 ? "Open rem" : "Open Today",
+                destination: RemDeepLink.todayURL,
+                compact: compact
+            )
         }
+    }
+
+    private func primaryReviewPill(title: String, compact: Bool) -> some View {
+        Link(destination: RemDeepLink.reviewURL) {
+            HStack(spacing: compact ? 5 : 6) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: compact ? 12 : 13, weight: .semibold))
+            }
+            .foregroundStyle(isFullColor ? Color.white : RemSharedColor.accent)
+            .frame(maxWidth: compact ? nil : .infinity)
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 6 : 9)
+            .background(isFullColor ? RemSharedColor.accent : RemSharedColor.accent.opacity(0.18))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isFullColor ? Color.clear : RemSharedColor.accent.opacity(0.75),
+                        lineWidth: 1.2
+                    )
+            )
+            .widgetAccentable(!isFullColor)
+        }
+    }
+
+    private func secondaryActionPill(title: String, destination: URL, compact: Bool) -> some View {
+        Link(destination: destination) {
+            Text(title)
+                .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                .foregroundStyle(RemSharedColor.accent)
+                .frame(maxWidth: compact ? nil : .infinity)
+                .padding(.horizontal, compact ? 11 : 16)
+                .padding(.vertical, compact ? 5.5 : 9)
+                .background(isFullColor ? RemSharedColor.accentTint : RemSharedColor.accent.opacity(0.14))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            isFullColor ? Color.clear : RemSharedColor.accent.opacity(0.55),
+                            lineWidth: 1
+                        )
+                )
+                .widgetAccentable()
+        }
+    }
+
+    private func statusIconBadge(
+        systemName: String,
+        size: CGFloat,
+        cornerRadius: CGFloat,
+        iconSize: CGFloat,
+        tint: Color,
+        bg: Color
+    ) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(isFullColor ? bg : tint.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(isFullColor ? Color.clear : tint.opacity(0.55), lineWidth: 1)
+                )
+                .frame(width: size, height: size)
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .bold))
+                .foregroundStyle(tint)
+        }
+        .widgetAccentable()
+    }
+
+    private func logoMark(size: CGFloat) -> some View {
+        RemSharedLogoMark(size: size, isAccented: !isFullColor)
+            .widgetAccentable(!isFullColor)
+    }
+
+    private var surfaceFill: Color {
+        isFullColor ? RemSharedColor.bgInset : Color.primary.opacity(0.10)
+    }
+
+    private var surfaceStroke: Color {
+        isFullColor ? Color.clear : Color.primary.opacity(0.18)
+    }
+
+    private var dividerColor: Color {
+        isFullColor ? RemSharedColor.border : Color.primary.opacity(0.2)
     }
 
     private func widgetStatTile(value: String, label: String) -> some View {
@@ -656,8 +814,12 @@ struct RemDueWidgetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(RemSharedColor.bgInset)
+        .background(surfaceFill)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(surfaceStroke, lineWidth: 0.75)
+        )
     }
 
     private func largeDeckRow(_ deck: WidgetDeckSummary, showDetailMetadata: Bool) -> some View {
@@ -670,6 +832,7 @@ struct RemDueWidgetView: View {
                 Circle()
                     .fill(RemSharedColor.fromHex(deck.color))
                     .frame(width: 8, height: 8)
+                    .widgetAccentable()
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(deck.name)
@@ -694,8 +857,16 @@ struct RemDueWidgetView: View {
                         .foregroundStyle(RemSharedColor.accent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(RemSharedColor.accentTint)
+                        .background(isFullColor ? RemSharedColor.accentTint : RemSharedColor.accent.opacity(0.14))
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    isFullColor ? Color.clear : RemSharedColor.accent.opacity(0.5),
+                                    lineWidth: 0.9
+                                )
+                        )
+                        .widgetAccentable()
                 } else {
                     Text("Done")
                         .font(.system(size: 11, weight: .medium))
@@ -708,8 +879,12 @@ struct RemDueWidgetView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, showDetailMetadata ? 7 : 6)
-            .background(RemSharedColor.bgInset)
+            .background(surfaceFill)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(surfaceStroke, lineWidth: 0.75)
+            )
         }
     }
 
@@ -724,14 +899,24 @@ struct RemDueWidgetView: View {
 
     private var accessoryCircularView: some View {
         let totalWork = max(1, reviewedToday + snapshot.totalDue)
-        let progress = snapshot.totalDecks == 0
-            ? 0.0
-            : (snapshot.totalDue == 0 ? 1.0 : Double(reviewedToday) / Double(totalWork))
+        let progress: Double
+        if isStaleAcrossMidnight || snapshot.totalDecks == 0 {
+            progress = 0.0
+        } else {
+            progress = snapshot.totalDue == 0 ? 1.0 : Double(reviewedToday) / Double(totalWork)
+        }
 
         return Gauge(value: progress) {
             Text("rem")
         } currentValueLabel: {
-            if snapshot.totalDue > 0 {
+            if isStaleAcrossMidnight {
+                VStack(spacing: -1) {
+                    Image(systemName: "sun.max")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("rem")
+                        .font(.system(size: 8.5, weight: .semibold, design: .serif))
+                }
+            } else if snapshot.totalDue > 0 {
                 VStack(spacing: -2) {
                     Text("\(snapshot.totalDue)")
                         .font(.system(size: 16, weight: .bold, design: .rounded))
@@ -774,7 +959,15 @@ struct RemDueWidgetView: View {
                 Spacer(minLength: 0)
             }
 
-            if snapshot.totalDue > 0 {
+            if isStaleAcrossMidnight {
+                Text("New day · Open rem")
+                    .font(.headline.weight(.bold))
+                    .lineLimit(1)
+                Text("Tap to check due")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if snapshot.totalDue > 0 {
                 Text("\(snapshot.totalDue) \(snapshot.totalDue == 1 ? "card" : "cards") due")
                     .font(.headline.weight(.bold))
                     .monospacedDigit()
@@ -808,7 +1001,13 @@ struct RemDueWidgetView: View {
 
     private var accessoryInlineView: some View {
         Group {
-            if snapshot.totalDue > 0 {
+            if isStaleAcrossMidnight {
+                if streakDays > 0 {
+                    Label("New day · \(streakDays)d · Open rem", systemImage: "sun.max")
+                } else {
+                    Label("New day · Open rem", systemImage: "sun.max")
+                }
+            } else if snapshot.totalDue > 0 {
                 if streakDays > 0 {
                     Label("\(snapshot.totalDue) due · \(streakDays)d streak", systemImage: "rectangle.stack.fill")
                 } else {
@@ -833,6 +1032,7 @@ struct RemDueWidgetView: View {
             Image(systemName: "flame.fill")
                 .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
                 .foregroundStyle(RemSharedColor.hard)
+                .widgetAccentable()
             Text("\(streakDays)d")
                 .font(.system(size: compact ? 10.5 : 11.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
@@ -840,7 +1040,11 @@ struct RemDueWidgetView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2.5)
-        .background(RemSharedColor.bgInset)
+        .background(surfaceFill)
         .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(surfaceStroke, lineWidth: 0.75)
+        )
     }
 }
