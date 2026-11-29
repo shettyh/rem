@@ -18,6 +18,12 @@ struct NewDeckSheet: View {
                 Section {
                     TextField("e.g. Spanish::Verbs, Rust…", text: $name)
                         .foregroundStyle(RemColor.text)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            if canSave {
+                                createDeck()
+                            }
+                        }
                 } header: {
                     Text("Deck Name")
                 } footer: {
@@ -42,6 +48,8 @@ struct NewDeckSheet: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .contentShape(Circle())
+                            .hoverEffect(.highlight)
                             .accessibilityLabel("Color \(hex)")
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
@@ -64,6 +72,7 @@ struct NewDeckSheet: View {
                         }
                     }
                     .disabled(isSaving || !appState.canRequestDeckImport)
+                    .hoverEffect(.highlight)
 
                     Button {
                         appState.requestDeckImport(.backup)
@@ -78,6 +87,7 @@ struct NewDeckSheet: View {
                         }
                     }
                     .disabled(isSaving || !appState.canRequestDeckImport)
+                    .hoverEffect(.highlight)
                 } header: {
                     Text("Or Import")
                 } footer: {
@@ -93,29 +103,50 @@ struct NewDeckSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        isSaving = true
-                        Task {
-                            let created = await appState.createDeck(
-                                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                color: selectedColor
-                            )
-                            isSaving = false
-                            if created != nil {
-                                dismiss()
-                            }
-                        }
+                        createDeck()
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
         .tint(RemColor.accent)
         .remToastOverlay(appState: appState)
-        .presentationDetents([.fraction(0.78), .large])
-        .presentationDragIndicator(.visible)
+        .modifier(NewDeckSheetPresentationModifier())
+    }
+
+    private func createDeck() {
+        guard canSave else { return }
+        isSaving = true
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let created = await appState.createDeck(
+                name: trimmed,
+                color: selectedColor
+            )
+            isSaving = false
+            if created != nil {
+                dismiss()
+            }
+        }
+    }
+}
+
+private struct NewDeckSheetPresentationModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .presentationSizing(.fitted)
+                .presentationDragIndicator(.visible)
+        } else {
+            content
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
     }
 }

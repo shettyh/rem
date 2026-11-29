@@ -16,7 +16,6 @@ struct DecksView: View {
     @Bindable var appState: AppState
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
-    @State private var showImportDialog: Bool = false
 
     private var allDeckSummaries: [DeckSummaryDto] {
         appState.todaySummary?.decks ?? []
@@ -52,15 +51,26 @@ struct DecksView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(RemColor.accent)
+                        .hoverEffect(.lift)
 
-                        Button {
-                            showImportDialog = true
+                        Menu {
+                            Button {
+                                appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                            } label: {
+                                Label("Anki deck (.apkg)", systemImage: "tray.and.arrow.down")
+                            }
+                            Button {
+                                appState.requestDeckImport(.backup, afterDelayMs: 150)
+                            } label: {
+                                Label("rem backup (.json)", systemImage: "square.and.arrow.down")
+                            }
                         } label: {
                             Text(appState.isImporting ? "Importing…" : "Import deck")
                         }
                         .buttonStyle(.bordered)
                         .tint(RemColor.accent)
                         .disabled(!appState.canRequestDeckImport)
+                        .hoverEffect(.lift)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(RemColor.groupedBg)
@@ -82,9 +92,10 @@ struct DecksView: View {
                                                             .font(.system(size: 11, weight: .semibold))
                                                             .foregroundStyle(RemColor.faint)
                                                             .frame(width: 24, height: 32)
-                                                            .contentShape(Rectangle())
+                                                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                                     }
                                                     .buttonStyle(.plain)
+                                                    .hoverEffect(.highlight)
                                                     .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
                                                 } else {
                                                     Color.clear
@@ -105,6 +116,7 @@ struct DecksView: View {
                                                     iconSlotWidth: showTreeGutter ? 16 : nil
                                                 )
                                             }
+                                            .hoverEffect(.highlight)
                                         }
                                         .padding(.leading, CGFloat(min(node.depth, 4)) * 16)
                                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -184,9 +196,19 @@ struct DecksView: View {
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(RemColor.accent)
                             }
+                            .hoverEffect(.highlight)
 
-                            Button {
-                                showImportDialog = true
+                            Menu {
+                                Button {
+                                    appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                                } label: {
+                                    Label("Anki deck (.apkg)", systemImage: "tray.and.arrow.down")
+                                }
+                                Button {
+                                    appState.requestDeckImport(.backup, afterDelayMs: 150)
+                                } label: {
+                                    Label("rem backup (.json)", systemImage: "square.and.arrow.down")
+                                }
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down")
@@ -202,6 +224,7 @@ struct DecksView: View {
                                 .contentShape(Rectangle())
                             }
                             .disabled(!appState.canRequestDeckImport)
+                            .hoverEffect(.highlight)
                         }
                         .listRowBackground(RemColor.surface)
                         .listRowSeparatorTint(RemColor.border)
@@ -223,12 +246,40 @@ struct DecksView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        appState.openQuickCapture()
+                    Menu {
+                        Button {
+                            appState.showNewDeckSheet = true
+                        } label: {
+                            Label("New Deck", systemImage: "folder.badge.plus")
+                        }
+
+                        Button {
+                            appState.openQuickCapture()
+                        } label: {
+                            Label("New Card", systemImage: "square.and.pencil")
+                        }
+
+                        Divider()
+
+                        Menu {
+                            Button {
+                                appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                            } label: {
+                                Label("Anki deck (.apkg)", systemImage: "tray.and.arrow.down")
+                            }
+                            Button {
+                                appState.requestDeckImport(.backup, afterDelayMs: 150)
+                            } label: {
+                                Label("rem backup (.json)", systemImage: "square.and.arrow.down")
+                            }
+                        } label: {
+                            Label("Import Anki / JSON", systemImage: "square.and.arrow.down")
+                        }
+                        .disabled(!appState.canRequestDeckImport)
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .accessibilityLabel("New card")
+                    .accessibilityLabel("New deck, card, or import")
                 }
             }
             .navigationDestination(for: String.self) { deckId in
@@ -265,19 +316,6 @@ struct DecksView: View {
                 }
             } message: {
                 Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
-            }
-            .confirmationDialog(
-                "Import deck",
-                isPresented: $showImportDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Anki deck (.apkg)") {
-                    appState.requestDeckImport(.apkg, afterDelayMs: 150)
-                }
-                Button("rem backup (.json)") {
-                    appState.requestDeckImport(.backup, afterDelayMs: 150)
-                }
-                Button("Cancel", role: .cancel) {}
             }
         }
     }

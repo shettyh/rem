@@ -17,7 +17,6 @@ struct TodayView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
-    @State private var showImportDialog: Bool = false
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -58,6 +57,7 @@ struct TodayView: View {
                 }
                 await appState.refreshAll()
             }
+            .navigationTitle("Today")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: appState.dataVersion) { _, _ in
                 guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
@@ -112,19 +112,6 @@ struct TodayView: View {
             } message: {
                 Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
             }
-            .confirmationDialog(
-                "Import deck",
-                isPresented: $showImportDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Anki deck (.apkg)") {
-                    appState.requestDeckImport(.apkg, afterDelayMs: 150)
-                }
-                Button("rem backup (.json)") {
-                    appState.requestDeckImport(.backup, afterDelayMs: 150)
-                }
-                Button("Cancel", role: .cancel) {}
-            }
         }
     }
 
@@ -132,6 +119,7 @@ struct TodayView: View {
     private var heroSection: some View {
         let summary = appState.todaySummary
         let totalDue = summary?.totalDue ?? 0
+        let isRegular = horizontalSizeClass == .regular
 
         if appState.decks.isEmpty {
             RemCardSurface(padding: 20) {
@@ -143,6 +131,8 @@ struct TodayView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(RemColor.muted)
                         .multilineTextAlignment(.center)
+                        .frame(maxWidth: isRegular ? 420 : .infinity)
+
                     Button {
                         appState.showNewDeckSheet = true
                     } label: {
@@ -153,20 +143,41 @@ struct TodayView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .tint(RemColor.accent)
+                    .frame(maxWidth: isRegular ? 300 : .infinity)
+                    .hoverEffect(.lift)
                     .padding(.top, 4)
 
-                    Button {
-                        showImportDialog = true
+                    Menu {
+                        Button {
+                            appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                        } label: {
+                            Label("Anki deck (.apkg)", systemImage: "tray.and.arrow.down")
+                        }
+                        Button {
+                            appState.requestDeckImport(.backup, afterDelayMs: 150)
+                        } label: {
+                            Label("rem backup (.json)", systemImage: "square.and.arrow.down")
+                        }
                     } label: {
-                        Text(appState.isImporting ? "Importing…" : "Import from Anki or JSON")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 6) {
+                            Text(appState.isImporting ? "Importing…" : "Import from Anki or JSON")
+                                .fontWeight(.semibold)
+                            if !appState.isImporting {
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .opacity(0.7)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                     .tint(RemColor.accent)
                     .disabled(!appState.canRequestDeckImport)
+                    .frame(maxWidth: isRegular ? 300 : .infinity)
+                    .hoverEffect(.lift)
                 }
+                .frame(maxWidth: .infinity)
             }
         } else if totalDue == 0 {
             RemCardSurface(padding: 22) {
@@ -190,55 +201,97 @@ struct TodayView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(RemColor.muted)
                     } else {
-                        Text("Tap + above whenever you want to capture a new card.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(RemColor.muted)
+                        Text(
+                            isRegular
+                                ? "Use the toolbar or press ⌘N anytime to capture a new card."
+                                : "Use the + button in the toolbar to capture a new card."
+                        )
+                        .font(.system(size: 13))
+                        .foregroundStyle(RemColor.muted)
+                        .multilineTextAlignment(.center)
                     }
                 }
                 .frame(maxWidth: .infinity)
             }
         } else if let summary {
             RemCardSurface(padding: 16) {
-                VStack(spacing: 14) {
-                    HStack(alignment: .center) {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text("\(summary.totalDue)")
-                                .font(.system(size: 40, weight: .bold))
-                                .tracking(-1.4)
-                                .foregroundStyle(RemColor.text)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(summary.totalDue == 1 ? "card due" : "cards due")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(RemColor.text)
-                                Text("\(summary.newDue) new · \(summary.reviewDue) review · ~\(summary.estimatedMinutes) min")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(RemColor.muted)
+                if isRegular {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 16) {
+                            dueSummaryHeader(summary: summary, inlineStreak: true)
+                            Spacer(minLength: 12)
+                            startReviewButton(fullWidth: false)
+                        }
+
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(alignment: .center) {
+                                dueSummaryHeader(summary: summary, inlineStreak: false)
+                                Spacer()
+                                if summary.currentStreakDays > 0 {
+                                    RemPillBadge(text: "\(summary.currentStreakDays)d streak", tone: .neutral)
+                                }
+                            }
+                            startReviewButton(fullWidth: true)
+                                .frame(maxWidth: 300)
+                        }
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        HStack(alignment: .center) {
+                            dueSummaryHeader(summary: summary, inlineStreak: false)
+                            Spacer()
+                            if summary.currentStreakDays > 0 {
+                                RemPillBadge(text: "\(summary.currentStreakDays)d streak", tone: .neutral)
                             }
                         }
-                        Spacer()
-                        if summary.currentStreakDays > 0 {
-                            RemPillBadge(text: "\(summary.currentStreakDays)d streak", tone: .neutral)
-                        }
-                    }
 
-                    Button {
-                        appState.startStudy(deckId: nil)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("Start review")
-                                .fontWeight(.semibold)
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.semibold))
-                                .opacity(0.85)
-                        }
-                        .frame(maxWidth: .infinity)
+                        startReviewButton(fullWidth: true)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(RemColor.accent)
                 }
             }
         }
+    }
+
+    private func dueSummaryHeader(summary: TodaySummaryDto, inlineStreak: Bool) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("\(summary.totalDue)")
+                .font(.system(size: 40, weight: .bold))
+                .tracking(-1.4)
+                .foregroundStyle(RemColor.text)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(summary.totalDue == 1 ? "card due" : "cards due")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(RemColor.text)
+                    if inlineStreak && summary.currentStreakDays > 0 {
+                        RemPillBadge(text: "\(summary.currentStreakDays)d streak", tone: .neutral)
+                    }
+                }
+                Text("\(summary.newDue) new · \(summary.reviewDue) review · ~\(summary.estimatedMinutes) min")
+                    .font(.system(size: 12))
+                    .foregroundStyle(RemColor.muted)
+            }
+        }
+    }
+
+    private func startReviewButton(fullWidth: Bool) -> some View {
+        Button {
+            appState.startStudy(deckId: nil)
+        } label: {
+            HStack(spacing: 8) {
+                Text("Start review")
+                    .fontWeight(.semibold)
+                Image(systemName: "arrow.right")
+                    .font(.subheadline.weight(.semibold))
+                    .opacity(0.85)
+            }
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .padding(.horizontal, fullWidth ? 0 : 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .tint(RemColor.accent)
+        .hoverEffect(.lift)
     }
 
     @ViewBuilder
@@ -280,9 +333,10 @@ struct TodayView: View {
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .foregroundStyle(RemColor.faint)
                                                 .frame(width: 24, height: 36)
-                                                .contentShape(Rectangle())
+                                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         }
                                         .buttonStyle(.plain)
+                                        .hoverEffect(.highlight)
                                         .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
                                     } else {
                                         Color.clear
@@ -308,6 +362,7 @@ struct TodayView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .hoverEffect(.highlight)
                             }
                             .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
                             .contextMenu {
@@ -464,6 +519,8 @@ struct DeckSummaryRow: View {
                         statusPill
                     }
                     .buttonStyle(.plain)
+                    .contentShape(Capsule())
+                    .hoverEffect(.lift)
                     .accessibilityLabel("Study \(effectiveDue) due in \(effectiveName)")
                 } else {
                     statusPill
@@ -555,6 +612,7 @@ struct VirtualDeckFolderRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
     }
 }
@@ -584,6 +642,8 @@ struct SyncStatusChip: View {
             }
         }
         .buttonStyle(.plain)
+        .contentShape(Capsule())
+        .hoverEffect(.highlight)
         .accessibilityHint(isCloud && !isPaused ? "Sync now" : "Open sync settings")
     }
 
