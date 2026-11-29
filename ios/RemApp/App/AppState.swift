@@ -10,6 +10,14 @@ enum RemTab: Hashable {
     case search
 }
 
+enum RemSidebarItem: Hashable {
+    case today
+    case allDecks
+    case stats
+    case settings
+    case deck(String)
+}
+
 struct CustomStudySpec {
     let mode: CustomStudyModeDto
     let amount: UInt32
@@ -65,9 +73,70 @@ final class AppState {
     private var isSceneActive: Bool = false
     private var pendingPokeSeq: UInt64?
 
-    var selectedTab: RemTab = .today
+    var selectedTab: RemTab = .today {
+        didSet {
+            guard selectedTab != oldValue else { return }
+            syncSidebarSelectionFromTab(selectedTab)
+        }
+    }
+    var sidebarSelection: RemSidebarItem? = .today {
+        didSet {
+            guard sidebarSelection != oldValue else { return }
+            syncTabFromSidebarSelection(sidebarSelection)
+        }
+    }
+    var globalSearchText: String = ""
+    var isGlobalSearchPresented: Bool = false
     var searchFocusRequestToken: Int = 0
     var activeDeckId: String?
+
+    private func syncSidebarSelectionFromTab(_ tab: RemTab) {
+        switch tab {
+        case .today:
+            if sidebarSelection != .today {
+                sidebarSelection = .today
+            }
+        case .decks:
+            if case .deck = sidebarSelection {
+                break
+            }
+            if sidebarSelection != .allDecks {
+                sidebarSelection = .allDecks
+            }
+        case .stats:
+            if sidebarSelection != .stats {
+                sidebarSelection = .stats
+            }
+        case .settings:
+            if sidebarSelection != .settings {
+                sidebarSelection = .settings
+            }
+        case .search:
+            break
+        }
+    }
+
+    private func syncTabFromSidebarSelection(_ selection: RemSidebarItem?) {
+        guard let selection else { return }
+        switch selection {
+        case .today:
+            if selectedTab != .today { selectedTab = .today }
+        case .allDecks:
+            if selectedTab != .decks { selectedTab = .decks }
+        case .deck(let deckId):
+            activeDeckId = deckId
+            if selectedTab != .decks { selectedTab = .decks }
+        case .stats:
+            if selectedTab != .stats { selectedTab = .stats }
+        case .settings:
+            if selectedTab != .settings { selectedTab = .settings }
+        }
+    }
+
+    func selectSidebarDeck(_ deckId: String) {
+        activeDeckId = deckId
+        sidebarSelection = .deck(deckId)
+    }
     var collapsedDeckPaths: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: "rem.collapsedDeckPaths") ?? []
     )
@@ -149,18 +218,50 @@ final class AppState {
     }
 
     var canTriggerGlobalShortcuts: Bool {
-        !shouldShowFirstRun && studyLaunch == nil && captureRequest == nil
+        !shouldShowFirstRun
+            && studyLaunch == nil
+            && captureRequest == nil
+            && !showNewDeckSheet
+            && editingDeckRequest == nil
     }
 
     func triggerKeyboardSearch() {
         guard canTriggerGlobalShortcuts else { return }
         selectedTab = .search
+        isGlobalSearchPresented = true
         searchFocusRequestToken &+= 1
     }
 
     func triggerKeyboardQuickCapture() {
-        guard canTriggerGlobalShortcuts, !showNewDeckSheet, editingDeckRequest == nil else { return }
+        guard canTriggerGlobalShortcuts else { return }
         openQuickCapture()
+    }
+
+    func triggerKeyboardNewDeck() {
+        guard canTriggerGlobalShortcuts else { return }
+        showNewDeckSheet = true
+    }
+
+    func triggerKeyboardSelectTab(_ tab: RemTab) {
+        guard canTriggerGlobalShortcuts else { return }
+        isGlobalSearchPresented = false
+        globalSearchText = ""
+        switch tab {
+        case .today:
+            sidebarSelection = .today
+            selectedTab = .today
+        case .decks:
+            sidebarSelection = .allDecks
+            selectedTab = .decks
+        case .stats:
+            sidebarSelection = .stats
+            selectedTab = .stats
+        case .settings:
+            sidebarSelection = .settings
+            selectedTab = .settings
+        case .search:
+            triggerKeyboardSearch()
+        }
     }
 
     var hasDismissedOnboarding: Bool {
@@ -301,6 +402,10 @@ final class AppState {
             )
             self.todaySummary = summary
             self.decks = fetchedDecks
+            if case .deck(let selectedId) = self.sidebarSelection,
+               !fetchedDecks.contains(where: { $0.id == selectedId }) {
+                self.sidebarSelection = .allDecks
+            }
             self.syncStatus = status
             self.storageSummary = storage
             self.dataVersion &+= 1
@@ -347,6 +452,10 @@ final class AppState {
             let (summary, fetchedDecks) = try await (summaryTask, decksTask)
             self.todaySummary = summary
             self.decks = fetchedDecks
+            if case .deck(let selectedId) = self.sidebarSelection,
+               !fetchedDecks.contains(where: { $0.id == selectedId }) {
+                self.sidebarSelection = .allDecks
+            }
             await store.publishSharedSnapshots(
                 summary: summary,
                 decks: fetchedDecks,
@@ -376,6 +485,7 @@ final class AppState {
     }
 
     private func applyDeepLink(_ link: RemDeepLink) {
+        isGlobalSearchPresented = false
         selectedTab = .today
         switch link {
         case .today:
@@ -1439,6 +1549,9 @@ final class AppState {
             if activeDeckId == id {
                 activeDeckId = nil
             }
+            if sidebarSelection == .deck(id) {
+                sidebarSelection = .allDecks
+            }
             await refreshAll()
             showToast("Deck deleted")
             Task { await syncNow(silent: true) }
@@ -1454,6 +1567,9 @@ final class AppState {
             pruneCollapsedDeckPaths(removing: [path])
             if let activeDeckId, deletedIds.contains(activeDeckId) {
                 self.activeDeckId = nil
+            }
+            if case .deck(let selectedId) = sidebarSelection, deletedIds.contains(selectedId) {
+                sidebarSelection = .allDecks
             }
             await refreshAll()
             showToast(deletedIds.count == 1 ? "Deck deleted" : "Deleted \(deletedIds.count) decks")

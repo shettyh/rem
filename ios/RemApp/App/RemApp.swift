@@ -44,12 +44,56 @@ struct RemApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("New Deck") {
+                    appState?.triggerKeyboardNewDeck()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
-            CommandGroup(after: .textEditing) {
-                Button("Search") {
+            CommandGroup(replacing: .textEditing) {
+                Button("Find") {
+                    appState?.triggerKeyboardSearch()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Quick Search") {
                     appState?.triggerKeyboardSearch()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+            }
+            CommandGroup(after: .sidebar) {
+                Button("Today") {
+                    appState?.triggerKeyboardSelectTab(.today)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Decks") {
+                    appState?.triggerKeyboardSelectTab(.decks)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Stats") {
+                    appState?.triggerKeyboardSelectTab(.stats)
+                }
+                .keyboardShortcut("3", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Settings") {
+                    appState?.triggerKeyboardSelectTab(.settings)
+                }
+                .keyboardShortcut("4", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    appState?.triggerKeyboardSelectTab(.settings)
+                }
+                .keyboardShortcut(",", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
         }
@@ -117,6 +161,7 @@ struct RemApp: App {
 struct RootContainerView: View {
     @Bindable var appState: AppState
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         Group {
@@ -128,7 +173,8 @@ struct RootContainerView: View {
         }
         .remToastOverlay(
             appState: appState,
-            enabled: appState.studyLaunch == nil && appState.captureRequest == nil
+            enabled: appState.studyLaunch == nil && appState.captureRequest == nil,
+            bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 64 : 16
         )
         .onAppear {
             appState.setSceneActive(scenePhase == .active)

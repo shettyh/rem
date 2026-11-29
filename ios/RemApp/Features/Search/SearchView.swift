@@ -1,6 +1,121 @@
 import SwiftUI
 
 struct SearchView: View {
+    @Bindable var appState: AppState
+    @State private var navPath: [String] = []
+    @State private var isSearchPresented: Bool = false
+    @State private var handledSearchFocusToken: Int = 0
+    @State private var submitToken: Int = 0
+    @State private var hasAutoFocusedOnAppear: Bool = false
+    @FocusState private var isSearchFocused: Bool
+
+    private var trimmedSearch: String {
+        appState.globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack(path: $navPath) {
+            SearchResultsContent(
+                appState: appState,
+                searchText: $appState.globalSearchText,
+                onSelectDeck: nil,
+                immediateSearchToken: submitToken,
+                isActive: appState.selectedTab == .search
+            )
+            .navigationTitle("Search")
+            .modifier(SearchFieldModifier(
+                text: $appState.globalSearchText,
+                isPresented: $isSearchPresented,
+                isFocused: $isSearchFocused,
+                prompt: "Search decks, cards, tags…",
+                onSubmit: {
+                    submitToken &+= 1
+                }
+            ))
+            .onChange(of: appState.searchFocusRequestToken) { _, _ in
+                consumePendingSearchFocusIfNeeded()
+            }
+            .onChange(of: trimmedSearch) { _, _ in
+                if !navPath.isEmpty {
+                    navPath.removeAll()
+                }
+            }
+            .onChange(of: appState.selectedTab) { _, tab in
+                if tab == .search {
+                    consumePendingSearchFocusIfNeeded()
+                    activateSearchFocus()
+                } else {
+                    isSearchFocused = false
+                }
+            }
+            .onChange(of: appState.dataVersion) { _, _ in
+                pruneStaleNavPath()
+            }
+            .onAppear {
+                pruneStaleNavPath()
+                consumePendingSearchFocusIfNeeded()
+                if appState.selectedTab == .search && !hasAutoFocusedOnAppear {
+                    hasAutoFocusedOnAppear = true
+                    activateSearchFocus()
+                }
+            }
+            .navigationDestination(for: String.self) { deckId in
+                DeckDetailView(appState: appState, deckId: deckId) { targetId in
+                    if let existingIndex = navPath.firstIndex(of: targetId) {
+                        navPath.removeSubrange((existingIndex + 1)..<navPath.count)
+                    } else {
+                        navPath.append(targetId)
+                    }
+                }
+            }
+        }
+    }
+
+    private func activateSearchFocus() {
+        isSearchPresented = true
+        isSearchFocused = true
+        Task { @MainActor in
+            await Task.yield()
+            if appState.selectedTab == .search {
+                isSearchPresented = true
+                isSearchFocused = true
+            }
+        }
+    }
+
+    private func consumePendingSearchFocusIfNeeded() {
+        guard Self.shouldConsumeSearchFocus(
+            selectedTab: appState.selectedTab,
+            pendingToken: appState.searchFocusRequestToken,
+            handledToken: handledSearchFocusToken
+        ) else {
+            return
+        }
+        handledSearchFocusToken = appState.searchFocusRequestToken
+        activateSearchFocus()
+    }
+
+    static func shouldConsumeSearchFocus(
+        selectedTab: RemTab,
+        pendingToken: Int,
+        handledToken: Int
+    ) -> Bool {
+        selectedTab == .search && pendingToken != handledToken
+    }
+
+    private func pruneStaleNavPath() {
+        guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+        let validIds = Set(decks.map(\.id))
+        let pruned = navPath.filter { validIds.contains($0) }
+        if pruned.count != navPath.count {
+            navPath = pruned
+        }
+    }
+}
+
+/// Reusable live search results content shared between compact `SearchView` and regular-width
+/// `NavigationSplitView` global search.
+struct SearchResultsContent: View {
     private static let emptyDeckLimit = 6
     private static let cardSearchLimit: UInt32 = 40
 
@@ -16,10 +131,15 @@ struct SearchView: View {
     }
 
     @Bindable var appState: AppState
-    @State private var navPath: [String] = []
-    @State private var searchText: String = ""
-    @State private var isSearchPresented: Bool = false
-    @State private var handledSearchFocusToken: Int = 0
+    @Binding var searchText: String
+    /// When set (e.g. inside `NavigationSplitView`), selecting a deck invokes this closure
+    /// instead of pushing via `NavigationLink(value:)`.
+    var onSelectDeck: ((String) -> Void)? = nil
+    /// Incrementing this token triggers an immediate (non-debounced) card search.
+    var immediateSearchToken: Int = 0
+    /// Gates background refresh when `appState.dataVersion` changes.
+    var isActive: Bool = true
+
     @State private var cardEntries: [CardSearchEntry] = []
     @State private var hasMoreCards: Bool = false
     @State private var settledSearchQuery: String = ""
@@ -94,182 +214,146 @@ struct SearchView: View {
         let highlightTerms = query.isEmpty ? [] : CardSearchResultMeta.deckHighlightTerms(from: query)
         let summaryFooter = resultsSummaryFooter(deckCount: filteredItems.count)
 
-        NavigationStack(path: $navPath) {
-            Group {
-                if !query.isEmpty && filteredItems.isEmpty && cardEntries.isEmpty && !isSearchPending && searchError == nil {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(RemColor.groupedBg)
-                } else if query.isEmpty && sortedItems.isEmpty {
-                    ContentUnavailableView {
-                        Label("Search your collection", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("Create a deck or capture cards to search across fronts, backs, tags, and rationale.")
-                    } actions: {
-                        Button("Create new deck") {
-                            appState.showNewDeckSheet = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(RemColor.accent)
-                    }
+        Group {
+            if !query.isEmpty && filteredItems.isEmpty && cardEntries.isEmpty && !isSearchPending && searchError == nil {
+                ContentUnavailableView.search(text: query)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(RemColor.groupedBg)
-                } else {
-                    List {
-                        if query.isEmpty {
-                            let suggested = Array(sortedItems.prefix(Self.emptyDeckLimit))
-                            let suggestedHasSubdecks = suggested.contains { $0.hasSubdecks }
+            } else if query.isEmpty && sortedItems.isEmpty {
+                ContentUnavailableView {
+                    Label("Search your collection", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Create a deck or capture cards to search across fronts, backs, tags, and rationale.")
+                } actions: {
+                    Button("Create new deck") {
+                        appState.showNewDeckSheet = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(RemColor.accent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RemColor.groupedBg)
+            } else {
+                List {
+                    if query.isEmpty {
+                        let suggested = Array(sortedItems.prefix(Self.emptyDeckLimit))
+                        let suggestedHasSubdecks = suggested.contains { $0.hasSubdecks }
+                        Section {
+                            ForEach(suggested) { item in
+                                deckResultRow(
+                                    item: item,
+                                    iconSlotWidth: suggestedHasSubdecks ? 16 : nil,
+                                    highlightTerms: []
+                                )
+                            }
+                        } header: {
+                            Text("Jump to deck")
+                        } footer: {
+                            Text("Search across all decks, cards, tags, and rationale.")
+                        }
+                        .listRowBackground(RemColor.surface)
+                        .listRowSeparatorTint(RemColor.border)
+                    } else {
+                        if !filteredItems.isEmpty {
+                            let searchHasSubdecks = filteredItems.contains { $0.hasSubdecks }
                             Section {
-                                ForEach(suggested) { item in
+                                ForEach(filteredItems) { item in
                                     deckResultRow(
                                         item: item,
-                                        iconSlotWidth: suggestedHasSubdecks ? 16 : nil,
-                                        highlightTerms: []
+                                        iconSlotWidth: searchHasSubdecks ? 16 : nil,
+                                        highlightTerms: highlightTerms
                                     )
                                 }
                             } header: {
-                                Text("Jump to deck")
+                                Text("Decks")
                             } footer: {
-                                Text("Search across all decks, cards, tags, and rationale.")
+                                if cardEntries.isEmpty && !isSearchPending && searchError == nil,
+                                   let footer = summaryFooter {
+                                    Text(footer)
+                                }
                             }
                             .listRowBackground(RemColor.surface)
                             .listRowSeparatorTint(RemColor.border)
-                        } else {
-                            if !filteredItems.isEmpty {
-                                let searchHasSubdecks = filteredItems.contains { $0.hasSubdecks }
-                                Section {
-                                    ForEach(filteredItems) { item in
-                                        deckResultRow(
-                                            item: item,
-                                            iconSlotWidth: searchHasSubdecks ? 16 : nil,
-                                            highlightTerms: highlightTerms
-                                        )
-                                    }
-                                } header: {
-                                    Text("Decks")
-                                } footer: {
-                                    if cardEntries.isEmpty && !isSearchPending && searchError == nil,
-                                       let footer = summaryFooter {
-                                        Text(footer)
-                                    }
-                                }
-                                .listRowBackground(RemColor.surface)
-                                .listRowSeparatorTint(RemColor.border)
-                            }
+                        }
 
-                            if isSearchPending || searchError != nil || !cardEntries.isEmpty {
-                                Section {
-                                    if isSearchPending && cardEntries.isEmpty {
-                                        HStack(spacing: 10) {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                            Text("Searching cards…")
-                                                .font(.subheadline)
-                                                .foregroundStyle(RemColor.muted)
-                                        }
-                                        .padding(.vertical, 4)
-                                    } else if let error = searchError, cardEntries.isEmpty {
-                                        HStack(spacing: 12) {
-                                            Text(error)
-                                                .font(.subheadline)
-                                                .foregroundStyle(RemColor.muted)
-                                            Spacer(minLength: 8)
-                                            Button("Retry") {
-                                                scheduleCardSearch(query, debounce: false)
-                                            }
-                                            .font(.subheadline.weight(.medium))
-                                            .tint(RemColor.accent)
-                                        }
-                                        .padding(.vertical, 4)
-                                    } else {
-                                        ForEach(cardEntries) { entry in
-                                            CardSearchResultRow(entry: entry) {
-                                                appState.openQuickCapture(
-                                                    deckId: entry.hit.card.deckId,
-                                                    editingCard: entry.hit.card
-                                                )
-                                            }
-                                            .opacity(isSearchPending ? 0.55 : 1)
-                                            .disabled(isSearchPending)
-                                        }
+                        if isSearchPending || searchError != nil || !cardEntries.isEmpty {
+                            Section {
+                                if isSearchPending && cardEntries.isEmpty {
+                                    HStack(spacing: 10) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("Searching cards…")
+                                            .font(.subheadline)
+                                            .foregroundStyle(RemColor.muted)
                                     }
-                                } header: {
-                                    Text("Cards")
-                                } footer: {
-                                    if let footer = summaryFooter {
-                                        Text(footer)
+                                    .padding(.vertical, 4)
+                                } else if let error = searchError, cardEntries.isEmpty {
+                                    HStack(spacing: 12) {
+                                        Text(error)
+                                            .font(.subheadline)
+                                            .foregroundStyle(RemColor.muted)
+                                        Spacer(minLength: 8)
+                                        Button("Retry") {
+                                            scheduleCardSearch(query, debounce: false)
+                                        }
+                                        .font(.subheadline.weight(.medium))
+                                        .tint(RemColor.accent)
+                                    }
+                                    .padding(.vertical, 4)
+                                } else {
+                                    ForEach(cardEntries) { entry in
+                                        CardSearchResultRow(entry: entry) {
+                                            appState.openQuickCapture(
+                                                deckId: entry.hit.card.deckId,
+                                                editingCard: entry.hit.card
+                                            )
+                                        }
+                                        .hoverEffect(.highlight)
+                                        .opacity(isSearchPending ? 0.55 : 1)
+                                        .disabled(isSearchPending)
                                     }
                                 }
-                                .listRowBackground(RemColor.surface)
-                                .listRowSeparatorTint(RemColor.border)
+                            } header: {
+                                Text("Cards")
+                            } footer: {
+                                if let footer = summaryFooter {
+                                    Text(footer)
+                                }
                             }
+                            .listRowBackground(RemColor.surface)
+                            .listRowSeparatorTint(RemColor.border)
                         }
                     }
-                    .listStyle(.insetGrouped)
-                    .scrollContentBackground(.hidden)
-                    .background(RemColor.groupedBg)
-                    .remReadableListMargins()
                 }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(RemColor.groupedBg)
+                .remReadableListMargins()
             }
-            .navigationTitle("Search")
-            .modifier(SearchFieldModifier(
-                text: $searchText,
-                isPresented: $isSearchPresented,
-                prompt: "Search decks, cards, tags…",
-                onSubmit: {
-                    scheduleCardSearch(trimmedSearch, debounce: false)
-                }
-            ))
-            .onChange(of: appState.searchFocusRequestToken) { _, _ in
-                consumePendingSearchFocusIfNeeded()
-            }
-            .onChange(of: trimmedSearch) { _, newValue in
-                if !navPath.isEmpty {
-                    navPath.removeAll()
-                }
-                scheduleCardSearch(newValue, debounce: true)
-            }
-            .onChange(of: appState.selectedTab) { _, tab in
-                if tab == .search {
-                    consumePendingSearchFocusIfNeeded()
-                    refreshActiveSearchIfNeeded()
-                }
-            }
-            .onChange(of: appState.dataVersion) { _, _ in
-                pruneStaleNavPath()
-                if appState.selectedTab == .search {
-                    refreshActiveSearchIfNeeded()
-                }
-            }
-            .onAppear {
-                pruneStaleNavPath()
-                consumePendingSearchFocusIfNeeded()
+        }
+        .onChange(of: trimmedSearch) { _, newValue in
+            scheduleCardSearch(newValue, debounce: true)
+        }
+        .onChange(of: immediateSearchToken) { _, _ in
+            scheduleCardSearch(trimmedSearch, debounce: false)
+        }
+        .onChange(of: isActive) { _, active in
+            if active {
                 refreshActiveSearchIfNeeded()
             }
-            .onDisappear {
-                searchTask?.cancel()
-                searchTask = nil
-                isSearching = false
+        }
+        .onChange(of: appState.dataVersion) { _, _ in
+            if isActive {
+                refreshActiveSearchIfNeeded()
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        appState.openQuickCapture()
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("New card")
-                }
-            }
-            .navigationDestination(for: String.self) { deckId in
-                DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                    if let existingIndex = navPath.firstIndex(of: targetId) {
-                        navPath.removeSubrange((existingIndex + 1)..<navPath.count)
-                    } else {
-                        navPath.append(targetId)
-                    }
-                }
-            }
+        }
+        .onAppear {
+            refreshActiveSearchIfNeeded()
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
+            isSearching = false
         }
     }
 
@@ -285,20 +369,44 @@ struct SearchView: View {
             ? nil
             : CardSearchResultMeta.highlighted(displayName, terms: highlightTerms)
 
-        NavigationLink(value: deck.id) {
-            DeckSummaryRow(
-                deck: deck,
-                showChevron: false,
-                displayName: displayName,
-                highlightedName: highlightedName,
-                hasSubdecks: item.hasSubdecks,
-                subdeckCount: item.subdeckCount,
-                dueOverride: item.dueCount,
-                newDueOverride: item.newDueCount,
-                totalOverride: item.totalCards,
-                iconSlotWidth: iconSlotWidth
-            )
+        Group {
+            if let onSelectDeck {
+                Button {
+                    onSelectDeck(deck.id)
+                } label: {
+                    DeckSummaryRow(
+                        deck: deck,
+                        showChevron: true,
+                        displayName: displayName,
+                        highlightedName: highlightedName,
+                        hasSubdecks: item.hasSubdecks,
+                        subdeckCount: item.subdeckCount,
+                        dueOverride: item.dueCount,
+                        newDueOverride: item.newDueCount,
+                        totalOverride: item.totalCards,
+                        iconSlotWidth: iconSlotWidth
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink(value: deck.id) {
+                    DeckSummaryRow(
+                        deck: deck,
+                        showChevron: false,
+                        displayName: displayName,
+                        highlightedName: highlightedName,
+                        hasSubdecks: item.hasSubdecks,
+                        subdeckCount: item.subdeckCount,
+                        dueOverride: item.dueCount,
+                        newDueOverride: item.newDueCount,
+                        totalOverride: item.totalCards,
+                        iconSlotWidth: iconSlotWidth
+                    )
+                }
+            }
         }
+        .hoverEffect(.highlight)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if item.dueCount > 0 {
                 Button {
@@ -322,35 +430,6 @@ struct SearchView: View {
             } label: {
                 Label("Edit deck", systemImage: "slider.horizontal.3")
             }
-        }
-    }
-
-    private func consumePendingSearchFocusIfNeeded() {
-        guard Self.shouldConsumeSearchFocus(
-            selectedTab: appState.selectedTab,
-            pendingToken: appState.searchFocusRequestToken,
-            handledToken: handledSearchFocusToken
-        ) else {
-            return
-        }
-        handledSearchFocusToken = appState.searchFocusRequestToken
-        isSearchPresented = true
-    }
-
-    static func shouldConsumeSearchFocus(
-        selectedTab: RemTab,
-        pendingToken: Int,
-        handledToken: Int
-    ) -> Bool {
-        selectedTab == .search && pendingToken != handledToken
-    }
-
-    private func pruneStaleNavPath() {
-        guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
-        let validIds = Set(decks.map(\.id))
-        let pruned = navPath.filter { validIds.contains($0) }
-        if pruned.count != navPath.count {
-            navPath = pruned
         }
     }
 
@@ -421,6 +500,7 @@ struct SearchView: View {
 private struct SearchFieldModifier: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
+    var isFocused: FocusState<Bool>.Binding
     let prompt: String
     let onSubmit: () -> Void
 
@@ -428,6 +508,17 @@ private struct SearchFieldModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             content
                 .searchable(text: $text, isPresented: $isPresented, prompt: prompt)
+                .searchFocused(isFocused)
+                .onSubmit(of: .search, onSubmit)
+        } else if #available(iOS 18.0, *) {
+            content
+                .searchable(
+                    text: $text,
+                    isPresented: $isPresented,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: prompt
+                )
+                .searchFocused(isFocused)
                 .onSubmit(of: .search, onSubmit)
         } else {
             content
