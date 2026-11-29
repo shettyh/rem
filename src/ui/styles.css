@@ -1756,6 +1756,46 @@ select.text-input,
   cursor: pointer;
   text-align: left;
 }
+.card-row-main.has-thumb {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.card-row-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.card-io-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+}
+.card-io-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.card-io-thumb-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .card-row-main:focus-visible {
   outline-offset: -2px;
   border-radius: 6px;
@@ -4181,6 +4221,19 @@ select:focus-visible {
   font-size: 11px;
   font-weight: 600;
   vertical-align: baseline;
+}
+
+.card-cloze-highlight {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+[data-theme='dark'] .card-cloze-highlight {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .editor-cloze-hint {

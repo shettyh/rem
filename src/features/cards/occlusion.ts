@@ -300,6 +300,16 @@ export function composeOcclusionDocument(
   return parts.join('\n\n')
 }
 
+/** Human-readable plain-text summary for an image occlusion block (no square brackets, actual mask count). */
+export function formatOcclusionLabel(block: Pick<OcclusionBlock, 'alt' | 'masks'>): string {
+  const alt = block.alt?.trim()
+  if (alt) return `Image occlusion: ${alt}`
+  const maskCount = block.masks.length
+  if (maskCount === 1) return 'Image occlusion · 1 mask'
+  if (maskCount > 1) return `Image occlusion · ${maskCount} masks`
+  return 'Image occlusion'
+}
+
 export function stripOcclusionMarkup(markdown: string): string {
   const spans = parseOcclusionBlocks(markdown)
   if (spans.length === 0) return markdown
@@ -307,19 +317,30 @@ export function stripOcclusionMarkup(markdown: string): string {
   let cursor = 0
   for (const span of spans) {
     out += markdown.slice(cursor, span.start)
-    const groups = new Set(span.block.masks.map((m) => m.id)).size
-    const label = span.block.alt
-      ? `[Image occlusion: ${span.block.alt}]`
-      : groups === 1
-        ? '[Image occlusion · 1 mask]'
-        : groups > 1
-          ? `[Image occlusion · ${groups} masks]`
-          : '[Image occlusion]'
-    out += `${label}\n`
+    out += `${formatOcclusionLabel(span.block)}\n`
     cursor = span.end
   }
   out += markdown.slice(cursor)
   return out.trim()
+}
+
+/**
+ * Return an `IO <N>` badge only when the ordinal distinguishes multiple cards
+ * generated from the same occlusion diagram. Single-card Anki IO Enhanced notes
+ * always have `clozeIndex = 1`, no siblings (`siblingCount <= 1`), and at most 2
+ * distinct mask IDs (1 = active, 2 = inactive), so repeating `IO 1` on every row
+ * adds noise without distinguishing cards.
+ */
+export function occlusionBadgeLabel(
+  markdown: string,
+  clozeIndex?: number | null,
+  siblingCount = 1,
+): string | null {
+  if (!clozeIndex || clozeIndex < 1) return null
+  if (!hasImageOcclusion(markdown)) return null
+  if (clozeIndex > 1 || siblingCount > 1) return `IO ${clozeIndex}`
+  const distinctGroupCount = extractOcclusionIndices(markdown).length
+  return distinctGroupCount >= 3 ? `IO ${clozeIndex}` : null
 }
 
 export function nextOcclusionMaskId(masks: OcclusionMask[]): number {

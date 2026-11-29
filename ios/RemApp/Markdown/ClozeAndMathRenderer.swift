@@ -16,6 +16,8 @@ enum ClozeRenderer {
     static let blankSuffix = "\u{E001}"
     static let revealPrefix = "\u{E002}"
     static let revealSuffix = "\u{E003}"
+    static let previewStartSentinel = "\u{E004}"
+    static let previewEndSentinel = "\u{E005}"
 
     static func stripSentinels(_ text: String) -> String {
         text
@@ -23,6 +25,8 @@ enum ClozeRenderer {
             .replacingOccurrences(of: blankSuffix, with: "")
             .replacingOccurrences(of: revealPrefix, with: "")
             .replacingOccurrences(of: revealSuffix, with: "")
+            .replacingOccurrences(of: previewStartSentinel, with: "")
+            .replacingOccurrences(of: previewEndSentinel, with: "")
     }
 
     private static func isEscaped(_ text: String, at pos: String.Index) -> Bool {
@@ -179,6 +183,32 @@ enum ClozeRenderer {
             cursor = span.range.upperBound
         }
         out += text[cursor...]
+        return out
+    }
+
+    /// Strips cloze markup like `stripMarkup(_:)`, wrapping active spans matching `activeIndex`
+    /// in private-use sentinels so preview builders can locate exact active answer ranges after
+    /// downstream markdown/ruby cleaning.
+    static func stripMarkupMarkingActive(_ text: String, activeIndex: UInt32) -> String {
+        let sanitized = text
+            .replacingOccurrences(of: previewStartSentinel, with: "")
+            .replacingOccurrences(of: previewEndSentinel, with: "")
+        let spans = parseSpans(sanitized)
+        guard !spans.isEmpty else { return sanitized }
+        var out = ""
+        var cursor = sanitized.startIndex
+        for span in spans {
+            out += sanitized[cursor..<span.range.lowerBound]
+            if span.index == activeIndex,
+               !span.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                out += "\(previewStartSentinel)\(span.answer)\(previewEndSentinel)"
+            } else {
+                out += span.answer
+            }
+            cursor = span.range.upperBound
+        }
+        out += sanitized[cursor...]
         return out
     }
 

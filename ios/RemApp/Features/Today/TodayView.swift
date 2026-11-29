@@ -409,6 +409,7 @@ struct DeckSummaryRow: View {
     var totalOverride: UInt32? = nil
     var leadingInset: CGFloat? = nil
     var iconSlotWidth: CGFloat? = nil
+    var titleLineLimit: Int = 2
     var onStudy: (() -> Void)? = nil
 
     private var effectiveName: String { displayName ?? deck.name }
@@ -446,7 +447,9 @@ struct DeckSummaryRow: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(RemColor.text)
-                .lineLimit(1)
+                .lineLimit(titleLineLimit)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Text(subtitleText)
                     .font(.caption)
@@ -527,7 +530,9 @@ struct VirtualDeckFolderRow: View {
                         Text(node.label)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(RemColor.text)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         let countLabel = "\(node.totalCards) \(node.totalCards == 1 ? "card" : "cards")"
                         let newPart = node.newDueCount > 0 ? " · \(node.newDueCount) new" : ""
                         Text("\(countLabel)\(newPart)")

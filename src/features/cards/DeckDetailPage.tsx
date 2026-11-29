@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
@@ -13,9 +13,21 @@ import {
   summarizeDeckSubtree,
   type DeckTreeNode,
 } from '../decks/deckTree'
+import { useAssetState } from './assetUrl'
 import { userTags } from './cardTags'
-import { stripClozeMarkup } from './cloze'
-import { hasImageOcclusion, stripOcclusionMarkup } from './occlusion'
+import {
+  buildClozePreview,
+  stripClozeMarkup,
+  type ClozePreviewSegment,
+} from './cloze'
+import { parseAssetSrc } from './imageSrc'
+import {
+  extractOcclusionDocument,
+  formatOcclusionLabel,
+  hasImageOcclusion,
+  occlusionBadgeLabel,
+  stripOcclusionMarkup,
+} from './occlusion'
 import { stripRubyMarkup } from './ruby'
 
 /** Clean a single line of markdown into plain preview text. */
@@ -31,8 +43,12 @@ function cleanMarkdownLine(line: string): string {
     .trim()
 }
 
-/** First non-empty line of markdown, reduced to plain text; skips fenced code openers. */
-export function cardPreview(md: string): string {
+/** First non-empty line of markdown, reduced to plain text; windows around the active cloze when `clozeIndex` matches. */
+export function cardPreview(md: string, clozeIndex?: number | null): string {
+  if (clozeIndex && clozeIndex >= 1 && !hasImageOcclusion(md)) {
+    const cloze = buildClozePreview(md, clozeIndex)
+    if (cloze) return cloze.text
+  }
   return cardSnippet(md).text
 }
 
@@ -58,6 +74,118 @@ export function cardSnippet(md: string): { text: string; lang: string | null } {
   }
 
   return { text: cleanMarkdownLine(first), lang: null }
+}
+
+export interface CardRowPreview {
+  badge: string | null
+  frontSegments: ClozePreviewSegment[]
+  backText: string
+  backLang: string | null
+  occlusionAssetHash: string | null
+}
+
+/** Build the structured card-row preview (badge, highlighted cloze segments, IO back fallback, and optional diagram hash). */
+export function cardRowPreview(
+  card: Pick<Card, 'front' | 'back' | 'clozeIndex'>,
+  siblingCount = 1,
+): CardRowPreview {
+  const backSnippet = cardSnippet(card.back)
+  const occDoc = extractOcclusionDocument(card.front)
+
+  if (occDoc) {
+    const badge = occlusionBadgeLabel(card.front, card.clozeIndex, siblingCount)
+    const occlusionAssetHash = parseAssetSrc(occDoc.block.image)?.hash ?? null
+    const occLabel = formatOcclusionLabel(occDoc.block)
+    const headerText = occDoc.header ? cardPreview(occDoc.header) : ''
+    const footerText = occDoc.footer ? cardPreview(occDoc.footer) : ''
+
+    if (headerText) {
+      return {
+        badge,
+        frontSegments: [{ text: headerText, active: false }],
+        backText: backSnippet.text,
+        backLang: backSnippet.lang,
+        occlusionAssetHash,
+      }
+    }
+    if (occDoc.block.alt?.trim()) {
+      return {
+        badge,
+        frontSegments: [{ text: occLabel, active: false }],
+        backText: backSnippet.text,
+        backLang: backSnippet.lang,
+        occlusionAssetHash,
+      }
+    }
+    if (footerText) {
+      return {
+        badge,
+        frontSegments: [{ text: footerText, active: false }],
+        backText: backSnippet.text,
+        backLang: backSnippet.lang,
+        occlusionAssetHash,
+      }
+    }
+    if (backSnippet.text) {
+      return {
+        badge,
+        frontSegments: [{ text: backSnippet.text, active: false }],
+        backText: occLabel,
+        backLang: null,
+        occlusionAssetHash,
+      }
+    }
+    return {
+      badge,
+      frontSegments: [{ text: occLabel, active: false }],
+      backText: '',
+      backLang: null,
+      occlusionAssetHash,
+    }
+  }
+
+  if (card.clozeIndex && card.clozeIndex >= 1) {
+    const cloze = buildClozePreview(card.front, card.clozeIndex)
+    const frontSegments = cloze
+      ? cloze.segments
+      : (() => {
+          const text = cardPreview(card.front)
+          return text ? [{ text, active: false }] : []
+        })()
+    return {
+      badge: `c${card.clozeIndex}`,
+      frontSegments,
+      backText: backSnippet.text,
+      backLang: backSnippet.lang,
+      occlusionAssetHash: null,
+    }
+  }
+
+  const frontText = cardPreview(card.front)
+  return {
+    badge: null,
+    frontSegments: frontText ? [{ text: frontText, active: false }] : [],
+    backText: backSnippet.text,
+    backLang: backSnippet.lang,
+    occlusionAssetHash: null,
+  }
+}
+
+function OcclusionThumb({ hash }: { hash: string }) {
+  const { asset } = useAssetState(hash)
+  return (
+    <span className="card-io-thumb" aria-hidden="true">
+      {asset ? (
+        <img className="card-io-thumb-img" src={asset.url} alt="" />
+      ) : (
+        <svg className="card-io-thumb-icon" viewBox="0 0 16 16">
+          <rect x="2" y="3" width="12" height="10" rx="1.8" />
+          <circle cx="5.5" cy="6.5" r="1.1" />
+          <path d="M2.5 11.2 6 8l2.5 2.4 2-1.8 3 2.6" />
+        </svg>
+      )}
+    </span>
+  )
 }
 
 /** A card's management status; suspension/leech metadata takes priority over scheduling. */
@@ -232,6 +360,16 @@ export function DeckDetailPage() {
   const tagOptions = [...new Set(cards.flatMap((card) => userTags(card.tags)))]
     .sort((a, b) => a.localeCompare(b))
   const needle = query.trim().toLowerCase()
+
+  const siblingGroupCounts = new Map<string, number>()
+  for (const card of cards) {
+    if (card.siblingGroupId) {
+      siblingGroupCounts.set(
+        card.siblingGroupId,
+        (siblingGroupCounts.get(card.siblingGroupId) ?? 0) + 1,
+      )
+    }
+  }
 
   const visibleCards = cards.filter((card) => {
     if (tagFilter && !card.tags.includes(tagFilter)) return false
@@ -663,33 +801,50 @@ export function DeckDetailPage() {
                 {visibleCards.map((card) => {
                   const status = cardStatus(card, now)
                   const tags = userTags(card.tags)
-                  const backSnippet = cardSnippet(card.back)
-                  const frontText = cardPreview(card.front)
+                  const siblingCount = card.siblingGroupId
+                    ? (siblingGroupCounts.get(card.siblingGroupId) ?? 1)
+                    : 1
+                  const preview = cardRowPreview(card, siblingCount)
                   return (
                     <div key={card.id} className="card-row">
                       <button
                         type="button"
-                        className="card-row-main"
+                        className={`card-row-main${preview.occlusionAssetHash ? ' has-thumb' : ''}`}
                         onClick={() => navigate(`/decks/${deckId}/cards/${card.id}/edit`)}
                       >
-                        <span className="card-front">
-                          {card.clozeIndex && (
-                            <span className="card-cloze-badge">
-                              {hasImageOcclusion(card.front) ? `IO ${card.clozeIndex}` : `c${card.clozeIndex}`}
+                        {preview.occlusionAssetHash && (
+                          <OcclusionThumb hash={preview.occlusionAssetHash} />
+                        )}
+                        <span className="card-row-content">
+                          <span className="card-front">
+                            {preview.badge && (
+                              <span className="card-cloze-badge">{preview.badge}</span>
+                            )}
+                            {preview.frontSegments.length > 0 ? (
+                              preview.frontSegments.map((seg, idx) =>
+                                seg.active ? (
+                                  <mark key={idx} className="card-cloze-highlight">
+                                    {seg.text}
+                                  </mark>
+                                ) : (
+                                  <Fragment key={idx}>{seg.text}</Fragment>
+                                ),
+                              )
+                            ) : (
+                              <span className="muted">Untitled card</span>
+                            )}
+                          </span>
+                          {(preview.backText || preview.backLang) && (
+                            <span className="card-back">
+                              {preview.backLang && (
+                                <span className="card-lang-pill">{preview.backLang}</span>
+                              )}
+                              <span className={preview.backLang ? 'card-back-code' : 'card-back-text'}>
+                                {preview.backText}
+                              </span>
                             </span>
                           )}
-                          {frontText || <span className="muted">Untitled card</span>}
                         </span>
-                        {(backSnippet.text || backSnippet.lang) && (
-                          <span className="card-back">
-                            {backSnippet.lang && (
-                              <span className="card-lang-pill">{backSnippet.lang}</span>
-                            )}
-                            <span className={backSnippet.lang ? 'card-back-code' : 'card-back-text'}>
-                              {backSnippet.text}
-                            </span>
-                          </span>
-                        )}
                       </button>
 
                       <div className="card-row-actions">

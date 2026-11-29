@@ -2556,4 +2556,404 @@ final class RemAppTests: XCTestCase {
         )
         exportScreenshotIfConfigured(statsIpad, filename: "ios-ipad-stats-forecast.png")
     }
+
+    func testClozeAwarePreviewWindowingAndHighlighting() {
+        let anatomyFront = """
+        Name - **Vastus Medialis**. Origin - Intertrochanteric line and medial lip of linea aspera. \
+        Insertion - Patella and tibial tuberosity via patellar ligament. Action - Extends knee. \
+        Artery - {{c4::Femoral artery}}. Nerve - {{c5::Femoral nerve (L2-L4)}}. \
+        Clinical - {{c7::Prevents lateral tracking of patella}}.
+        """
+
+        // Deep cloze c4 windows around "Femoral artery" with both ellipses and highlights the active span.
+        let c4 = MarkdownBlockParser.clozeAwarePreview(anatomyFront, activeClozeIndex: 4, maxLength: 100)
+        XCTAssertTrue(c4.text.hasPrefix("…"), "Expected leading ellipsis for deep cloze c4: \(c4.text)")
+        XCTAssertTrue(c4.text.hasSuffix("…"), "Expected trailing ellipsis for middle cloze c4: \(c4.text)")
+        XCTAssertLessThanOrEqual(c4.text.count, 100)
+        XCTAssertEqual(c4.activeRanges.count, 1)
+        XCTAssertEqual(String(c4.text[c4.activeRanges[0]]), "Femoral artery")
+        XCTAssertEqual(String(c4.attributed.characters), c4.text)
+        let c4Highlighted = c4.attributed.runs.filter { $0.backgroundColor != nil }
+        XCTAssertEqual(c4Highlighted.count, 1)
+        XCTAssertEqual(String(c4.attributed[c4Highlighted[0].range].characters), "Femoral artery")
+
+        // Siblings c4, c5, c7 produce distinct previews showing what each card tests.
+        let c5 = MarkdownBlockParser.clozeAwarePreview(anatomyFront, activeClozeIndex: 5, maxLength: 100)
+        let c7 = MarkdownBlockParser.clozeAwarePreview(anatomyFront, activeClozeIndex: 7, maxLength: 100)
+        XCTAssertNotEqual(c4.text, c5.text)
+        XCTAssertNotEqual(c5.text, c7.text)
+        XCTAssertTrue(c5.text.contains("Femoral nerve (L2-L4)"))
+        XCTAssertTrue(c7.text.hasPrefix("…"))
+        XCTAssertFalse(c7.text.hasSuffix("…"), "End-of-note cloze c7 should reach the end without trailing ellipsis: \(c7.text)")
+        XCTAssertEqual(c7.activeRanges.count, 1)
+        XCTAssertEqual(String(c7.text[c7.activeRanges[0]]), "Prevents lateral tracking of patella")
+
+        // Early cloze near the start keeps the opening prefix with no leading ellipsis.
+        let earlyFront = "Name - {{c1::Vastus Medialis}}. Origin - Intertrochanteric line and medial lip of linea aspera. Insertion - Patella and tibial tuberosity."
+        let c1 = MarkdownBlockParser.clozeAwarePreview(earlyFront, activeClozeIndex: 1, maxLength: 90)
+        XCTAssertFalse(c1.text.hasPrefix("…"))
+        XCTAssertTrue(c1.text.hasSuffix("…"))
+        XCTAssertTrue(c1.text.hasPrefix("Name - Vastus Medialis."))
+        XCTAssertEqual(c1.activeRanges.count, 1)
+        XCTAssertEqual(String(c1.text[c1.activeRanges[0]]), "Vastus Medialis")
+
+        // Short cloze card stays intact with no ellipses.
+        let shortCloze = MarkdownBlockParser.clozeAwarePreview("Capital of France is {{c1::Paris}}.", activeClozeIndex: 1, maxLength: 100)
+        XCTAssertEqual(shortCloze.text, "Capital of France is Paris.")
+        XCTAssertEqual(shortCloze.activeRanges.count, 1)
+        XCTAssertEqual(String(shortCloze.text[shortCloze.activeRanges[0]]), "Paris")
+
+        // Multiple spans with the same clozeIndex are all highlighted.
+        let multi = MarkdownBlockParser.clozeAwarePreview("Both {{c2::alpha}} and {{c2::beta}} matter.", activeClozeIndex: 2, maxLength: 100)
+        XCTAssertEqual(multi.activeRanges.count, 2)
+        XCTAssertEqual(multi.activeRanges.map { String(multi.text[$0]) }, ["alpha", "beta"])
+
+        // CardSearchResultMeta preserves cloze-aware windowing AND overlays search term highlighting.
+        let now: Int64 = 1_764_900_000_000
+        let c4Card = CardDto(
+            id: "card-c4",
+            deckId: "deck-1",
+            front: anatomyFront,
+            back: "Anterior compartment of thigh",
+            tags: ["anatomy"],
+            suspended: false,
+            createdAt: now,
+            updatedAt: now,
+            due: now,
+            state: 0,
+            reps: 0,
+            lapses: 0,
+            assetHashes: [],
+            rationale: nil,
+            sources: [],
+            proposedBy: nil,
+            siblingGroupId: "grp-vastus",
+            clozeIndex: 4
+        )
+        let searchMeta = CardSearchResultMeta.build(
+            hit: CardSearchHitDto(card: c4Card, deckName: "Lower Limb::Anatomy", deckColor: "#5a47e8"),
+            query: "artery"
+        )
+        XCTAssertEqual(searchMeta.clozeBadge, "c4")
+        XCTAssertTrue(searchMeta.clozeBadgeEmphasized)
+        XCTAssertTrue(searchMeta.frontPreview.hasPrefix("…"))
+        XCTAssertTrue(searchMeta.frontPreview.contains("Femoral artery"))
+        let highlightedFragments = searchMeta.highlightedFront.runs
+            .filter { $0.backgroundColor != nil }
+            .map { String(searchMeta.highlightedFront[$0.range].characters) }
+        XCTAssertTrue(
+            highlightedFragments.contains { $0.localizedCaseInsensitiveContains("Artery") },
+            "Expected search term 'Artery' to be highlighted in \(highlightedFragments)"
+        )
+        XCTAssertTrue(
+            highlightedFragments.contains { $0.localizedCaseInsensitiveContains("Femoral") },
+            "Expected active cloze 'Femoral artery' to remain highlighted in \(highlightedFragments)"
+        )
+    }
+
+    func testImageOcclusionPreviewMaskCountBackFallbackAndBadges() {
+        let hash = String(repeating: "b", count: 64)
+        let now: Int64 = 1_764_900_000_000
+
+        // Anki IO Enhanced hide-all card: 1 active mask (id=1) + 4 inactive masks (id=2) = 5 total masks.
+        let ioEnhancedBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(hash)",
+            mode: .hideAll,
+            alt: nil,
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.1, y: 0.1, w: 0.2, h: 0.1),
+                OcclusionMask(id: 2, type: .rect, x: 0.1, y: 0.25, w: 0.2, h: 0.1),
+                OcclusionMask(id: 2, type: .rect, x: 0.1, y: 0.4, w: 0.2, h: 0.1),
+                OcclusionMask(id: 2, type: .rect, x: 0.1, y: 0.55, w: 0.2, h: 0.1),
+                OcclusionMask(id: 2, type: .rect, x: 0.1, y: 0.7, w: 0.2, h: 0.1),
+            ]
+        )
+        let untitledIOFront = ImageOcclusionParser.serializeBlock(ioEnhancedBlock)
+
+        // stripMarkup drops brackets and reports total mask count (5), not distinct group count (2).
+        let strippedUntitled = ImageOcclusionParser.stripMarkup(untitledIOFront)
+        XCTAssertEqual(strippedUntitled, "Image occlusion · 5 masks")
+        XCTAssertFalse(strippedUntitled.contains("["))
+        XCTAssertFalse(strippedUntitled.contains("]"))
+
+        // Single mask singularization & zero masks fallback.
+        let oneMaskFront = ImageOcclusionParser.serializeBlock(
+            OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideOne, alt: nil, masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.2, y: 0.2, w: 0.3, h: 0.2),
+            ])
+        )
+        XCTAssertEqual(ImageOcclusionParser.stripMarkup(oneMaskFront), "Image occlusion · 1 mask")
+        let zeroMaskFront = ImageOcclusionParser.serializeBlock(
+            OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, alt: nil, masks: [])
+        )
+        XCTAssertEqual(ImageOcclusionParser.stripMarkup(zeroMaskFront), "Image occlusion")
+
+        // Header does not duplicate matching alt in stripMarkup.
+        let titledBlock = OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, alt: "Brachial Plexus", masks: ioEnhancedBlock.masks)
+        let titledFront = ImageOcclusionParser.composeDocument(header: "Brachial Plexus", block: titledBlock)
+        XCTAssertEqual(ImageOcclusionParser.stripMarkup(titledFront), "Brachial Plexus")
+
+        // cardPreviewText fallback chain: header -> footer -> alt -> back/remarks -> mask count.
+        XCTAssertEqual(
+            ImageOcclusionParser.cardPreviewText(front: titledFront, back: "Extra remarks"),
+            "Brachial Plexus"
+        )
+        let altOnlyFront = ImageOcclusionParser.serializeBlock(titledBlock)
+        XCTAssertEqual(
+            ImageOcclusionParser.cardPreviewText(front: altOnlyFront, back: "Extra remarks"),
+            "Brachial Plexus"
+        )
+        XCTAssertEqual(
+            ImageOcclusionParser.cardPreviewText(front: untitledIOFront, back: "**Femoral triangle** boundaries"),
+            "Femoral triangle boundaries"
+        )
+        XCTAssertEqual(
+            ImageOcclusionParser.cardPreviewText(front: untitledIOFront, back: ""),
+            "Image occlusion · 5 masks"
+        )
+
+        func makeCard(front: String, back: String = "", siblingGroupId: String?, clozeIndex: UInt32?) -> CardDto {
+            CardDto(
+                id: UUID().uuidString,
+                deckId: "deck-io",
+                front: front,
+                back: back,
+                tags: ["anatomy"],
+                suspended: false,
+                createdAt: now,
+                updatedAt: now,
+                due: now,
+                state: 0,
+                reps: 0,
+                lapses: 0,
+                assetHashes: [hash],
+                rationale: nil,
+                sources: [],
+                proposedBy: nil,
+                siblingGroupId: siblingGroupId,
+                clozeIndex: clozeIndex
+            )
+        }
+
+        // Badge logic: single-card IO Enhanced note gets subtle "IO" (not loud "IO 1").
+        let ioEnhancedCard = makeCard(front: untitledIOFront, back: "Femoral triangle remarks", siblingGroupId: nil, clozeIndex: 1)
+        XCTAssertEqual(
+            ImageOcclusionParser.badgeDescriptor(for: ioEnhancedCard),
+            ImageOcclusionParser.CardBadgeDescriptor(text: "IO", isEmphasized: false)
+        )
+
+        // Single-group native IO also gets subtle "IO".
+        let singleGroupNative = makeCard(front: oneMaskFront, siblingGroupId: "grp-single", clozeIndex: 1)
+        XCTAssertEqual(
+            ImageOcclusionParser.badgeDescriptor(for: singleGroupNative),
+            ImageOcclusionParser.CardBadgeDescriptor(text: "IO", isEmphasized: false)
+        )
+
+        // Multi-group native IO cards keep distinct emphasized "IO 1", "IO 2", "IO 3" badges.
+        let multiGroupBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(hash)",
+            mode: .hideAll,
+            alt: "Anterior Thigh",
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.1, y: 0.1, w: 0.2, h: 0.1),
+                OcclusionMask(id: 2, type: .rect, x: 0.1, y: 0.3, w: 0.2, h: 0.1),
+                OcclusionMask(id: 3, type: .rect, x: 0.1, y: 0.5, w: 0.2, h: 0.1),
+            ]
+        )
+        let multiGroupFront = ImageOcclusionParser.composeDocument(header: "Anterior Thigh", block: multiGroupBlock)
+        let nativeIO1 = makeCard(front: multiGroupFront, siblingGroupId: "grp-native", clozeIndex: 1)
+        let nativeIO2 = makeCard(front: multiGroupFront, siblingGroupId: "grp-native", clozeIndex: 2)
+        XCTAssertEqual(
+            ImageOcclusionParser.badgeDescriptor(for: nativeIO1),
+            ImageOcclusionParser.CardBadgeDescriptor(text: "IO 1", isEmphasized: true)
+        )
+        XCTAssertEqual(
+            ImageOcclusionParser.badgeDescriptor(for: nativeIO2),
+            ImageOcclusionParser.CardBadgeDescriptor(text: "IO 2", isEmphasized: true)
+        )
+
+        // Regular cloze card keeps "c4" emphasized, basic card has nil badge.
+        let clozeCard = makeCard(front: "Artery - {{c4::Femoral artery}}", siblingGroupId: "grp-c", clozeIndex: 4)
+        XCTAssertEqual(
+            ImageOcclusionParser.badgeDescriptor(for: clozeCard),
+            ImageOcclusionParser.CardBadgeDescriptor(text: "c4", isEmphasized: true)
+        )
+        let basicCard = makeCard(front: "Basic question", siblingGroupId: nil, clozeIndex: nil)
+        XCTAssertNil(ImageOcclusionParser.badgeDescriptor(for: basicCard))
+
+        // Search meta for untitled IO Enhanced card uses back fallback without duplicating backPreview.
+        let ioSearchMeta = CardSearchResultMeta.build(
+            hit: CardSearchHitDto(card: ioEnhancedCard, deckName: "Anatomy::Lower Limb", deckColor: "#1e9b5e"),
+            query: "femoral"
+        )
+        XCTAssertEqual(ioSearchMeta.frontPreview, "Femoral triangle remarks")
+        XCTAssertNil(ioSearchMeta.backPreview)
+        XCTAssertEqual(ioSearchMeta.clozeBadge, "IO")
+        XCTAssertFalse(ioSearchMeta.clozeBadgeEmphasized)
+    }
+
+    @MainActor
+    func testDeckDetailClozeOcclusionAndLayoutPolishRender() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now: Int64 = 1_764_950_000_000
+        let phoneSize = CGSize(width: 393, height: 852)
+
+        // Seed realistic diagram image in store + warm AssetImageCache
+        let diagramImage = Self.makeSyntheticDiagramImage()
+        let diagramPng = try XCTUnwrap(diagramImage.pngData())
+        let diagramHash = try await store.putAsset(mime: "image/png", bytes: diagramPng, nowMs: now)
+        let cached = await AssetImageCache.shared.load(hash: diagramHash, store: store)
+        XCTAssertNotNil(cached)
+
+        let parentDeck = try await store.createDeck(name: "Lower Limb Anatomy Cloze", color: "#5a47e8", nowMs: now)
+        let clozeSubdeck = try await store.createDeck(
+            name: "Lower Limb Anatomy Cloze::1. Name, Origin, Insertion, Action",
+            color: "#5a47e8",
+            nowMs: now + 1
+        )
+        _ = try await store.createDeck(
+            name: "Lower Limb Anatomy Cloze::2. Innervation, Blood Supply & Clinical Correlations",
+            color: "#1e9b5e",
+            nowMs: now + 2
+        )
+        let ioSubdeck = try await store.createDeck(
+            name: "Lower Limb Anatomy Cloze::3. Image Occlusion Diagrams",
+            color: "#d97914",
+            nowMs: now + 3
+        )
+
+        // Seed multi-cloze Anatomy note (c4, c5, c7) + an image-bearing card in clozeSubdeck
+        let anatomyClozeFront = """
+        Name - Vastus Medialis. Origin - Intertrochanteric line and medial lip of linea aspera. \
+        Insertion - Patella and tibial tuberosity via patellar ligament. Action - Extends knee. \
+        Artery - {{c4::Femoral artery}}. Nerve - {{c5::Femoral nerve (L2-L4)}}. \
+        Clinical - {{c7::Prevents lateral tracking of patella}}.
+        """
+        let createdCloze = try await store.createCardOrCloze(
+            deckId: clozeSubdeck.id,
+            front: anatomyClozeFront,
+            back: "Anterior compartment of thigh",
+            tags: ["anatomy", "lower-limb"],
+            nowMs: now + 10
+        )
+        XCTAssertEqual(createdCloze.compactMap(\.clozeIndex), [4, 5, 7])
+        _ = try await store.createCard(
+            deckId: clozeSubdeck.id,
+            front: "Name - Rectus Femoris. Origin - AIIS and ilium above acetabulum.\n![Anterior thigh](asset:\(diagramHash))",
+            back: "Extends knee and flexes hip.",
+            tags: ["anatomy"],
+            nowMs: now + 11
+        )
+
+        // Seed IO cards in ioSubdeck:
+        // 1) Untitled IO Enhanced card (5 masks, empty back, siblingGroupId: nil, clozeIndex: 1) via backup import
+        // 2) Untitled IO Enhanced card with back remarks
+        // 3) Native multi-group IO note ("Anterior Thigh Muscles" -> IO 1, IO 2)
+        let ioEnhancedBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(diagramHash)",
+            mode: .hideAll,
+            alt: nil,
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.08, y: 0.12, w: 0.35, h: 0.16),
+                OcclusionMask(id: 2, type: .rect, x: 0.08, y: 0.32, w: 0.35, h: 0.16),
+                OcclusionMask(id: 2, type: .rect, x: 0.08, y: 0.52, w: 0.35, h: 0.16),
+                OcclusionMask(id: 2, type: .rect, x: 0.54, y: 0.18, w: 0.35, h: 0.16),
+                OcclusionMask(id: 2, type: .rect, x: 0.54, y: 0.44, w: 0.35, h: 0.16),
+            ]
+        )
+        let untitledIOFront = ImageOcclusionParser.serializeBlock(ioEnhancedBlock)
+        let escapedUntitledFront = String(
+            data: try JSONEncoder().encode(untitledIOFront),
+            encoding: .utf8
+        )!
+        let ioBackupJson = """
+        {
+          "format": "rem-backup",
+          "version": 1,
+          "decks": [{
+            "name": "Lower Limb Anatomy Cloze::3. Image Occlusion Diagrams",
+            "color": "#d97914",
+            "createdAt": \(now + 3),
+            "cards": [
+              {
+                "front": \(escapedUntitledFront),
+                "back": "",
+                "tags": ["io-enhanced"],
+                "createdAt": \(now + 20),
+                "updatedAt": \(now + 20),
+                "scheduling": { "repetitions": 0, "intervalDays": 0, "easeFactor": 2.5, "due": \(now + 20) },
+                "clozeIndex": 1
+              },
+              {
+                "front": \(escapedUntitledFront),
+                "back": "Femoral triangle: inguinal ligament, sartorius, and adductor longus.",
+                "tags": ["io-enhanced"],
+                "createdAt": \(now + 21),
+                "updatedAt": \(now + 21),
+                "scheduling": { "repetitions": 0, "intervalDays": 0, "easeFactor": 2.5, "due": \(now + 21) },
+                "clozeIndex": 1
+              }
+            ]
+          }]
+        }
+        """
+        _ = try await store.importBackupJson(json: ioBackupJson, nowMs: now + 22)
+
+        // Add native multi-group IO cards to the same IO subdeck
+        let nativeIOBlock = OcclusionBlock(
+            v: 1,
+            image: "asset:\(diagramHash)",
+            mode: .hideAll,
+            alt: "Anterior Thigh Muscles",
+            masks: [
+                OcclusionMask(id: 1, type: .rect, x: 0.1, y: 0.12, w: 0.36, h: 0.2),
+                OcclusionMask(id: 2, type: .ellipse, x: 0.52, y: 0.52, w: 0.36, h: 0.2),
+            ]
+        )
+        let nativeIOFront = ImageOcclusionParser.composeDocument(header: "Anterior Thigh Muscles", block: nativeIOBlock)
+        let refreshedDecks = try await store.listDecks()
+        let resolvedIoDeck = try XCTUnwrap(refreshedDecks.first { $0.name == ioSubdeck.name })
+        _ = try await store.createCardOrCloze(
+            deckId: resolvedIoDeck.id,
+            front: nativeIOFront,
+            back: "Quadriceps femoris group",
+            tags: ["anatomy"],
+            nowMs: now + 25
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        // 1. Parent DeckDetailView showing 2-line subdeck titles
+        let parentView = NavigationStack {
+            DeckDetailView(appState: appState, deckId: parentDeck.id) { _ in }
+        }
+        let parentLight = await renderWithHostingController(parentView, size: phoneSize, interfaceStyle: .light, settleMs: 300)
+        _ = try inspectRenderedImage(parentLight, expectedSize: phoneSize, label: "DeckDetailParentSubdecks(light)")
+        exportScreenshotIfConfigured(parentLight, filename: "ios-deck-detail-subdecks.png")
+
+        // 2. Cloze subdeck DeckDetailView showing unclipped parent breadcrumb + c4/c5/c7 windowed & highlighted cloze previews + full-width separators
+        let clozeView = NavigationStack {
+            DeckDetailView(appState: appState, deckId: clozeSubdeck.id) { _ in }
+        }
+        let clozeLight = await renderWithHostingController(clozeView, size: phoneSize, interfaceStyle: .light, settleMs: 300)
+        let clozeDark = await renderWithHostingController(clozeView, size: phoneSize, interfaceStyle: .dark, settleMs: 300)
+        let clozeLightLum = try inspectRenderedImage(clozeLight, expectedSize: phoneSize, label: "DeckDetailCloze(light)")
+        let clozeDarkLum = try inspectRenderedImage(clozeDark, expectedSize: phoneSize, label: "DeckDetailCloze(dark)")
+        XCTAssertGreaterThan(clozeLightLum, clozeDarkLum + 40)
+        exportScreenshotIfConfigured(clozeLight, filename: "ios-deck-detail-cloze-previews.png")
+
+        // 3. IO subdeck DeckDetailView showing diagram thumbnails, clean mask counts, back fallback, subtle IO vs IO 1/IO 2 badges, and full-width separators
+        let ioView = NavigationStack {
+            DeckDetailView(appState: appState, deckId: resolvedIoDeck.id) { _ in }
+        }
+        let ioLight = await renderWithHostingController(ioView, size: phoneSize, interfaceStyle: .light, settleMs: 300)
+        _ = try inspectRenderedImage(ioLight, expectedSize: phoneSize, label: "DeckDetailIO(light)")
+        exportScreenshotIfConfigured(ioLight, filename: "ios-deck-detail-io-thumbnails.png")
+    }
 }

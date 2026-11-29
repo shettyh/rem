@@ -374,6 +374,11 @@ enum ImageOcclusionParser {
         return parts.joined(separator: "\n\n")
     }
 
+    struct CardBadgeDescriptor: Equatable {
+        let text: String
+        let isEmphasized: Bool
+    }
+
     static func stripMarkup(_ markdown: String) -> String {
         let normalized = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -381,21 +386,36 @@ enum ImageOcclusionParser {
         let lines = normalized.components(separatedBy: "\n")
         let spans = findSpans(in: lines)
         guard !spans.isEmpty else { return markdown }
+
+        var surroundingChunks: [String] = []
+        var scanCursor = 0
+        for span in spans {
+            if span.startLine > scanCursor {
+                surroundingChunks.append(contentsOf: lines[scanCursor..<span.startLine])
+            }
+            scanCursor = span.endLine
+        }
+        if scanCursor < lines.count {
+            surroundingChunks.append(contentsOf: lines[scanCursor..<lines.count])
+        }
+        let surroundingText = surroundingChunks
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSurroundingText = !surroundingText.isEmpty
+
         var out: [String] = []
         var cursor = 0
         for span in spans {
             if span.startLine > cursor {
                 out.append(contentsOf: lines[cursor..<span.startLine])
             }
-            let groups = Set(span.block.masks.map(\.id)).count
-            if let alt = span.block.alt, !alt.isEmpty {
-                out.append("[Image occlusion: \(alt)]")
-            } else if groups == 1 {
-                out.append("[Image occlusion · 1 mask]")
-            } else if groups > 1 {
-                out.append("[Image occlusion · \(groups) masks]")
-            } else {
-                out.append("[Image occlusion]")
+            let alt = span.block.alt?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let alt, !alt.isEmpty {
+                if !hasSurroundingText || surroundingText.range(of: alt, options: .caseInsensitive) == nil {
+                    out.append(alt)
+                }
+            } else if !hasSurroundingText {
+                out.append(maskCountSummary(span.block.masks.count))
             }
             cursor = span.endLine
         }
@@ -403,6 +423,57 @@ enum ImageOcclusionParser {
             out.append(contentsOf: lines[cursor..<lines.count])
         }
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func maskCountSummary(_ maskCount: Int) -> String {
+        if maskCount == 1 {
+            return "Image occlusion · 1 mask"
+        } else if maskCount > 1 {
+            return "Image occlusion · \(maskCount) masks"
+        }
+        return "Image occlusion"
+    }
+
+    /// Resolves a clean user-facing preview string for an image occlusion card:
+    /// header text → footer text → alt text → back/remarks plain-text preview → mask-count fallback.
+    static func cardPreviewText(front: String, back: String) -> String? {
+        guard let doc = extractDocument(front) else { return nil }
+        if !doc.header.isEmpty {
+            let headerPlain = MarkdownBlockParser.plainTextPreview(doc.header)
+            if !headerPlain.isEmpty { return headerPlain }
+        }
+        if !doc.footer.isEmpty {
+            let footerPlain = MarkdownBlockParser.plainTextPreview(doc.footer)
+            if !footerPlain.isEmpty { return footerPlain }
+        }
+        if let alt = doc.block.alt?.trimmingCharacters(in: .whitespacesAndNewlines), !alt.isEmpty {
+            return alt
+        }
+        if !back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let backPlain = MarkdownBlockParser.plainTextPreview(back)
+            if !backPlain.isEmpty { return backPlain }
+        }
+        return maskCountSummary(doc.block.masks.count)
+    }
+
+    /// Resolves the compact cloze / image-occlusion badge for a card row.
+    /// Shows `"IO <idx>"` only for multi-group native occlusion cards (or `clozeIndex > 1`),
+    /// while single-card Anki IO Enhanced notes and single-group IO notes show a subtle `"IO"` badge.
+    static func badgeDescriptor(for card: CardDto) -> CardBadgeDescriptor? {
+        let blocks = parseBlocks(card.front)
+        if !blocks.isEmpty {
+            let distinctGroups = Set(blocks.flatMap { $0.masks.map(\.id) }).count
+            if let clozeIdx = card.clozeIndex, clozeIdx > 0 {
+                if clozeIdx > 1 || (card.siblingGroupId != nil && distinctGroups > 1) {
+                    return CardBadgeDescriptor(text: "IO \(clozeIdx)", isEmphasized: true)
+                }
+            }
+            return CardBadgeDescriptor(text: "IO", isEmphasized: false)
+        }
+        if let clozeIdx = card.clozeIndex, clozeIdx > 0 {
+            return CardBadgeDescriptor(text: "c\(clozeIdx)", isEmphasized: true)
+        }
+        return nil
     }
 
     static func nextMaskId(in masks: [OcclusionMask]) -> UInt32 {
@@ -492,6 +563,65 @@ enum ImageOcclusionParser {
                     path.stroke()
                 }
             }
+        }
+    }
+}
+
+/// Compact rounded diagram thumbnail for image occlusion cards in deck card lists.
+struct OcclusionRowThumbnail: View {
+    let block: OcclusionBlock
+    let store: RemStore?
+    var size: CGFloat = 46
+
+    @State private var loaded: CachedAssetImage?
+
+    init(block: OcclusionBlock, store: RemStore?, size: CGFloat = 46) {
+        self.block = block
+        self.store = store
+        self.size = size
+        if let hash = block.assetHash, let cached = AssetImageCache.shared.cached(for: hash) {
+            _loaded = State(initialValue: cached)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let loaded {
+                Image(uiImage: loaded.image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+            } else {
+                ZStack {
+                    RemColor.bgInset
+                    Image(systemName: "photo")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(RemColor.faint)
+                }
+                .frame(width: size, height: size)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(RemColor.border, lineWidth: 1)
+        )
+        .accessibilityHidden(true)
+        .task(id: block.image) {
+            guard let hash = block.assetHash else {
+                loaded = nil
+                return
+            }
+            if let cached = AssetImageCache.shared.cached(for: hash) {
+                loaded = cached
+                return
+            }
+            guard let store else {
+                loaded = nil
+                return
+            }
+            loaded = await AssetImageCache.shared.load(hash: hash, store: store)
         }
     }
 }
