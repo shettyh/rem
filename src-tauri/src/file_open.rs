@@ -4,8 +4,11 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::State;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub const OPEN_APKG_EVENT: &str = "rem://open-apkg";
 const MAX_APKG_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TRACKED_FILES: usize = 64;
