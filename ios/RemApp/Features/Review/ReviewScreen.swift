@@ -45,20 +45,6 @@ struct ReviewScreen: View {
         editingCard == nil && !showCardInfo && lightboxAsset == nil
     }
 
-    private var showCardInfoPopover: Binding<Bool> {
-        Binding(
-            get: { showCardInfo && horizontalSizeClass == .regular },
-            set: { if !$0 { showCardInfo = false } }
-        )
-    }
-
-    private var showCardInfoSheet: Binding<Bool> {
-        Binding(
-            get: { showCardInfo && horizontalSizeClass != .regular },
-            set: { if !$0 { showCardInfo = false } }
-        )
-    }
-
     private var timerTaskId: String {
         let cardId = viewState?.current?.id ?? ""
         let revealed = viewState?.revealed ?? false
@@ -212,9 +198,9 @@ struct ReviewScreen: View {
                         .disabled(isMutating)
                         .hoverEffect(.highlight)
                         .accessibilityLabel("Card and session options")
-                        .popover(isPresented: showCardInfoPopover) {
+                        .popover(isPresented: $showCardInfo) {
                             if let card = viewState?.current {
-                                ReviewCardInfoSheet(card: card, deckName: viewState?.deckName, isPopover: true)
+                                ReviewCardInfoSheet(card: card, deckName: viewState?.deckName)
                             }
                         }
                     }
@@ -239,11 +225,6 @@ struct ReviewScreen: View {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 cardElapsedSeconds += 1
-            }
-        }
-        .sheet(isPresented: showCardInfoSheet) {
-            if let card = viewState?.current {
-                ReviewCardInfoSheet(card: card, deckName: viewState?.deckName, isPopover: false)
             }
         }
         .sheet(item: $editingCard) { card in

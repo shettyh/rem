@@ -28,8 +28,15 @@ export interface ReminderContextValue {
   supported: boolean
   enabled: boolean
   time: string
+  lastError: string | null
   setEnabled: (enabled: boolean) => void
   setTime: (time: string) => void
+}
+
+function formatReminderError(err: unknown): string {
+  if (err instanceof Error && err.message.trim()) return err.message
+  if (typeof err === 'string' && err.trim()) return err
+  return 'Could not send daily reminder notification.'
 }
 
 const ReminderContext = createContext<ReminderContextValue | null>(null)
@@ -52,6 +59,7 @@ export function ReminderProvider({
 }) {
   const storage = useStorage()
   const [prefs, setPrefs] = useState<DailyReminderPrefs>(() => getDailyReminderPrefs())
+  const [lastError, setLastError] = useState<string | null>(null)
 
   const prefsRef = useRef(prefs)
   prefsRef.current = prefs
@@ -66,6 +74,7 @@ export function ReminderProvider({
   }, [])
 
   const setEnabled = useCallback((enabled: boolean) => {
+    setLastError(null)
     setPrefs((prev) => setDailyReminderPrefs({ ...prev, enabled }))
   }, [])
 
@@ -73,6 +82,7 @@ export function ReminderProvider({
     (rawTime: string) => {
       const normalized = normalizeReminderTime(rawTime)
       const currentNow = now()
+      setLastError(null)
       // If the user moves the reminder to a later time today, allow today's new slot to fire.
       if (todayReminderTargetMs(currentNow, normalized) > currentNow) {
         setLastReminderSentDate(null)
@@ -115,11 +125,23 @@ export function ReminderProvider({
         return
       }
       if (checkingRef.current) {
-        armNextTick()
         return
       }
 
       const todayKey = localDateKey(currentNow)
+      if (
+        localDateKey(scheduledAt) !== todayKey &&
+        currentNow < todayReminderTargetMs(currentNow, prefsRef.current.time)
+      ) {
+        scheduledAt = computeNextReminderAt(
+          currentNow,
+          prefsRef.current.time,
+          getLastReminderSentDate(),
+        )
+        armNextTick()
+        return
+      }
+
       if (getLastReminderSentDate() === todayKey) {
         scheduledAt = computeNextReminderAt(currentNow, prefsRef.current.time, todayKey)
         armNextTick()
@@ -132,10 +154,15 @@ export function ReminderProvider({
         if (cancelled || !mountedRef.current || !prefsRef.current.enabled) return
         if (summary.totalDue > 0) {
           await client.notifyIfDue(currentNow, summary.totalDue)
+          if (cancelled || !mountedRef.current || !prefsRef.current.enabled) return
         }
         setLastReminderSentDate(todayKey)
-      } catch {
-        // Non-fatal: avoid tight retry loops if OS notification delivery fails.
+        setLastError(null)
+      } catch (err) {
+        // Non-fatal: surface the error and avoid tight retry loops if OS notification delivery fails.
+        if (!cancelled && mountedRef.current && prefsRef.current.enabled) {
+          setLastError(formatReminderError(err))
+        }
       } finally {
         checkingRef.current = false
         scheduledAt = computeNextReminderAt(now(), prefsRef.current.time, todayKey)
@@ -166,10 +193,11 @@ export function ReminderProvider({
       supported: client.supported,
       enabled: prefs.enabled,
       time: prefs.time,
+      lastError,
       setEnabled,
       setTime,
     }),
-    [client.supported, prefs.enabled, prefs.time, setEnabled, setTime],
+    [client.supported, lastError, prefs.enabled, prefs.time, setEnabled, setTime],
   )
 
   return <ReminderContext.Provider value={value}>{children}</ReminderContext.Provider>

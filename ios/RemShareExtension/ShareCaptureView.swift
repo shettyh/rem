@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 import UIKit
 
-struct ShareDraftImage: Identifiable {
+struct ShareDraftImage: Identifiable, Sendable {
     let id = UUID()
     let data: Data
     let mimeType: String
@@ -26,6 +26,7 @@ final class ShareCaptureViewModel {
     var isSaving: Bool = false
     var didSave: Bool = false
     var errorMessage: String?
+    var noticeMessage: String?
 
     var selectedDeck: SharedDeckOption? {
         decks.first(where: { $0.id == selectedDeckId })
@@ -55,6 +56,23 @@ struct ShareCaptureView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.red.opacity(0.08))
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else if let noticeMessage = model.noticeMessage,
+                              !model.isExtracting,
+                              !model.canSave
+                    {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(RemSharedColor.muted)
+                                .padding(.top, 1)
+                            Text(noticeMessage)
+                                .font(.footnote)
+                                .foregroundStyle(RemSharedColor.muted)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RemSharedColor.bgInset)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     if model.isExtracting {
@@ -81,6 +99,7 @@ struct ShareCaptureView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: onCancel)
                         .foregroundStyle(RemSharedColor.muted)
+                        .disabled(model.isSaving || model.didSave)
                         .keyboardShortcut(.escape, modifiers: [])
                 }
                 ToolbarItem(placement: .principal) {

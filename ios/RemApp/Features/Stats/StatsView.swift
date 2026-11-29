@@ -16,37 +16,75 @@ struct StatsView: View {
         let isToday: Bool
     }
 
-    private static let isoDayParser: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar.current
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+    static func parseIsoDay(
+        _ day: String,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> Date? {
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let dayNum = Int(parts[2]) else {
+            return nil
+        }
+        var cal = calendar
+        if cal.timeZone != calendar.timeZone {
+            cal.timeZone = calendar.timeZone
+        }
+        var comps = DateComponents()
+        comps.calendar = cal
+        comps.timeZone = cal.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = dayNum
+        return cal.date(from: comps)
+    }
 
-    private static let shortDayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return formatter
-    }()
+    static func isoDayString(
+        for date: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+    }
 
-    private static let shortWeekdayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEE"
-        return formatter
-    }()
+    private static func formatShortDay(
+        _ date: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
 
-    static func makeForecastPoints(from entries: [ForecastDayDto]) -> [ForecastPoint] {
-        entries.enumerated().map { index, entry in
-            let date = isoDayParser.date(from: entry.day)
+    private static func formatShortWeekday(
+        _ date: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated)
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
+
+    static func makeForecastPoints(
+        from entries: [ForecastDayDto],
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> [ForecastPoint] {
+        let todayIso = isoDayString(for: now, calendar: calendar)
+        return entries.map { entry in
+            let date = parseIsoDay(entry.day, calendar: calendar)
                 ?? Date(timeIntervalSince1970: TimeInterval(entry.timestampMs) / 1000.0)
-            let label = index == 0 ? "Today" : shortWeekdayFormatter.string(from: date)
+            let isToday = entry.day == todayIso
+            let label = isToday ? "Today" : formatShortWeekday(date, calendar: calendar)
             return ForecastPoint(
                 id: entry.day,
                 date: date,
                 label: label,
                 count: Int(entry.count),
-                isToday: index == 0
+                isToday: isToday
             )
         }
     }
@@ -56,7 +94,7 @@ struct StatsView: View {
     @State private var selectedDeckId: String? = nil
     @State private var stats: StatsDto?
     @State private var selectedActivityDate: Date? = nil
-    @State private var selectedForecastLabel: String? = nil
+    @State private var selectedForecastDayId: String? = nil
     @State private var containerWidth: CGFloat = 0
 
     private static let wideLayoutThreshold: CGFloat = 720
@@ -75,8 +113,9 @@ struct StatsView: View {
 
     private var activityPoints: [ActivityPoint] {
         guard let stats else { return [] }
+        let calendar = Calendar.autoupdatingCurrent
         return stats.dailyActivity.compactMap { entry in
-            guard let date = Self.isoDayParser.date(from: entry.day) else { return nil }
+            guard let date = Self.parseIsoDay(entry.day, calendar: calendar) else { return nil }
             return ActivityPoint(id: entry.day, date: date, count: Int(entry.count))
         }
     }
@@ -89,13 +128,13 @@ struct StatsView: View {
     private var selectedActivityPoint: ActivityPoint? {
         guard let selectedActivityDate else { return nil }
         return activityPoints.first {
-            Calendar.current.isDate($0.date, inSameDayAs: selectedActivityDate)
+            Calendar.autoupdatingCurrent.isDate($0.date, inSameDayAs: selectedActivityDate)
         }
     }
 
     private var selectedForecastPoint: ForecastPoint? {
-        guard let selectedForecastLabel else { return nil }
-        return forecastPoints.first { $0.label == selectedForecastLabel }
+        guard let selectedForecastDayId else { return nil }
+        return forecastPoints.first { $0.id == selectedForecastDayId }
     }
 
     private var xAxisStrideDays: Int {
@@ -234,7 +273,7 @@ struct StatsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(RemColor.text)
                         if let selected {
-                            Text("\(Self.shortDayFormatter.string(from: selected.date)) · \(selected.count) \(selected.count == 1 ? "review" : "reviews")")
+                            Text("\(Self.formatShortDay(selected.date)) · \(selected.count) \(selected.count == 1 ? "review" : "reviews")")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(RemColor.accent)
                         } else if stats.reviews == 0 {
@@ -271,6 +310,8 @@ struct StatsView: View {
                                 : RemColor.accent.opacity(0.32)
                         )
                         .cornerRadius(3)
+                        .accessibilityLabel(Self.formatShortDay(point.date))
+                        .accessibilityValue("\(point.count) \(point.count == 1 ? "review" : "reviews")")
                     }
                 }
                 .chartXSelection(value: $selectedActivityDate)
@@ -366,6 +407,7 @@ struct StatsView: View {
         let maxCount = points.map(\.count).max() ?? 0
         let yUpperBound = max(4, maxCount + max(1, maxCount / 4))
         let selected = selectedForecastPoint
+        let pointsById = Dictionary(uniqueKeysWithValues: points.map { ($0.id, $0) })
 
         return RemCardSurface(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
@@ -375,7 +417,7 @@ struct StatsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(RemColor.text)
                         if let selected {
-                            let datePart = Self.shortDayFormatter.string(from: selected.date)
+                            let datePart = Self.formatShortDay(selected.date)
                             let cardWord = selected.count == 1 ? "card" : "cards"
                             Text("\(selected.label) (\(datePart)) · \(selected.count) \(cardWord) due")
                                 .font(.caption.weight(.semibold))
@@ -404,7 +446,7 @@ struct StatsView: View {
                 Chart {
                     ForEach(points) { point in
                         BarMark(
-                            x: .value("Day", point.label),
+                            x: .value("Day", point.id),
                             y: .value("Due", point.count)
                         )
                         .foregroundStyle(forecastBarColor(for: point, selected: selected))
@@ -420,17 +462,25 @@ struct StatsView: View {
                                     )
                             }
                         }
+                        .accessibilityLabel(
+                            point.isToday
+                                ? "Today, \(Self.formatShortDay(point.date))"
+                                : "\(point.label), \(Self.formatShortDay(point.date))"
+                        )
+                        .accessibilityValue("\(point.count) \(point.count == 1 ? "card" : "cards") due")
                     }
                 }
-                .chartXSelection(value: $selectedForecastLabel)
+                .chartXSelection(value: $selectedForecastDayId)
                 .chartYScale(domain: 0...yUpperBound)
                 .chartXAxis {
-                    AxisMarks(values: points.map(\.label)) { value in
-                        AxisValueLabel()
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(
-                                value.as(String.self) == "Today" ? RemColor.text : RemColor.muted
-                            )
+                    AxisMarks(values: points.map(\.id)) { value in
+                        if let id = value.as(String.self), let point = pointsById[id] {
+                            AxisValueLabel {
+                                Text(point.label)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(point.isToday ? RemColor.text : RemColor.muted)
+                            }
+                        }
                     }
                 }
                 .chartYAxis {
@@ -502,7 +552,7 @@ struct StatsView: View {
 
     private func loadStats() async {
         selectedActivityDate = nil
-        selectedForecastLabel = nil
+        selectedForecastDayId = nil
         do {
             self.stats = try await appState.store.getStats(deckId: selectedDeckId, days: rangeDays)
         } catch {

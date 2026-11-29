@@ -73,10 +73,10 @@ export function getDailyReminderPrefs(): DailyReminderPrefs {
     enabled: false,
     time: DEFAULT_DAILY_REMINDER_TIME,
   }
-  if (typeof localStorage === 'undefined') return defaults
-  const raw = localStorage.getItem(DAILY_REMINDER_KEY)
-  if (!raw) return defaults
   try {
+    if (typeof localStorage === 'undefined') return defaults
+    const raw = localStorage.getItem(DAILY_REMINDER_KEY)
+    if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<DailyReminderPrefs> | null
     if (!parsed || typeof parsed !== 'object') return defaults
     return {
@@ -93,23 +93,35 @@ export function setDailyReminderPrefs(prefs: DailyReminderPrefs): DailyReminderP
     enabled: Boolean(prefs.enabled),
     time: normalizeReminderTime(prefs.time),
   }
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(DAILY_REMINDER_KEY, JSON.stringify(normalized))
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DAILY_REMINDER_KEY, JSON.stringify(normalized))
+    }
+  } catch {
+    // Non-fatal: ignore storage errors in restricted webviews or quota exhaustion.
   }
   return normalized
 }
 
 export function getLastReminderSentDate(): string | null {
-  if (typeof localStorage === 'undefined') return null
-  const value = localStorage.getItem(DAILY_REMINDER_LAST_SENT_KEY)
-  return value && value.trim().length > 0 ? value.trim() : null
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const value = localStorage.getItem(DAILY_REMINDER_LAST_SENT_KEY)
+    return value && value.trim().length > 0 ? value.trim() : null
+  } catch {
+    return null
+  }
 }
 
 export function setLastReminderSentDate(dateKey: string | null): void {
-  if (typeof localStorage === 'undefined') return
-  if (dateKey === null) {
-    localStorage.removeItem(DAILY_REMINDER_LAST_SENT_KEY)
-  } else {
-    localStorage.setItem(DAILY_REMINDER_LAST_SENT_KEY, dateKey)
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (dateKey === null) {
+      localStorage.removeItem(DAILY_REMINDER_LAST_SENT_KEY)
+    } else {
+      localStorage.setItem(DAILY_REMINDER_LAST_SENT_KEY, dateKey)
+    }
+  } catch {
+    // Non-fatal: ignore storage errors in restricted webviews or quota exhaustion.
   }
 }

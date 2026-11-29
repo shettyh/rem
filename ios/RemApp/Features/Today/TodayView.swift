@@ -59,6 +59,13 @@ struct TodayView: View {
             }
             .navigationTitle("Today")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: navPath) { oldPath, newPath in
+                if let topId = newPath.last {
+                    appState.activeDeckId = topId
+                } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
+                    appState.activeDeckId = nil
+                }
+            }
             .onChange(of: appState.dataVersion) { _, _ in
                 guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
                 let validIds = Set(decks.map(\.id))

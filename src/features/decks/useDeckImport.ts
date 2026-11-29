@@ -29,7 +29,9 @@ export function formatBackupReplaceDescription(pending: PendingBackupImport): st
 export function formatApkgReplaceDescription(preview: ApkgImportPreview, fileName?: string): string {
   const parts = [`${preview.totalCards} card${preview.totalCards === 1 ? '' : 's'}`]
   if (preview.mediaCount > 0) parts.push(`${preview.mediaCount} media`)
-  if (preview.reviewLogs > 0) parts.push(`${preview.reviewLogs} review logs`)
+  if (preview.reviewLogs > 0) {
+    parts.push(`${preview.reviewLogs} review log${preview.reviewLogs === 1 ? '' : 's'}`)
+  }
   const addedNote =
     preview.added.length > 0
       ? ` (adding ${preview.added.length} new deck${preview.added.length === 1 ? '' : 's'})`
@@ -43,7 +45,9 @@ export function formatApkgReplaceDescription(preview: ApkgImportPreview, fileNam
 export function formatApkgPreviewDescription(preview: ApkgImportPreview, fileName?: string): string {
   const parts = [`${preview.totalCards} card${preview.totalCards === 1 ? '' : 's'}`]
   if (preview.mediaCount > 0) parts.push(`${preview.mediaCount} media`)
-  if (preview.reviewLogs > 0) parts.push(`${preview.reviewLogs} review logs`)
+  if (preview.reviewLogs > 0) {
+    parts.push(`${preview.reviewLogs} review log${preview.reviewLogs === 1 ? '' : 's'}`)
+  }
   const deckList =
     preview.added.length > 0
       ? ` into ${preview.added.length === 1 ? 'deck' : `${preview.added.length} decks`}: ${preview.added.join(', ')}`

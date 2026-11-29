@@ -32,7 +32,10 @@ struct QuickCaptureSheet: View {
 
     @State private var frontController = MarkdownFieldController()
     @State private var backController = MarkdownFieldController()
-    @State private var isShortViewport: Bool = false
+
+    private var areCaptureShortcutsEnabled: Bool {
+        occlusionEditorDraft == nil && !showDeleteConfirm
+    }
 
     enum ActiveEditorField {
         case front
@@ -102,12 +105,6 @@ struct QuickCaptureSheet: View {
                 }
                 .environment(\.remViewportHeight, geo.size.height)
                 .scrollDismissesKeyboard(.interactively)
-                .onAppear {
-                    isShortViewport = shortHeight
-                }
-                .onChange(of: shortHeight) { _, next in
-                    isShortViewport = next
-                }
             }
             .background(RemColor.bg)
             .background {
@@ -120,7 +117,7 @@ struct QuickCaptureSheet: View {
                         dismissKeyboard()
                         dismiss()
                     }
-                    .keyboardShortcut(.escape, modifiers: [])
+                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 }
                 ToolbarItem(placement: .principal) {
                     deckPickerPill
@@ -131,7 +128,7 @@ struct QuickCaptureSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -145,7 +142,7 @@ struct QuickCaptureSheet: View {
         }
         .tint(RemColor.accent)
         .modifier(QuickCapturePresentationSizingModifier())
-        .remToastOverlay(appState: appState)
+        .remToastOverlay(appState: appState, bottomPadding: showKeyboardBar ? 58 : 16)
         .onAppear {
             if let card = editingCard {
                 selectedDeckId = card.deckId
@@ -478,7 +475,7 @@ struct QuickCaptureSheet: View {
         .buttonStyle(.plain)
         .contentShape(Capsule())
         .hoverEffect(.highlight)
-        .keyboardShortcut("p", modifiers: .command)
+        .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut("p", modifiers: .command) : nil)
     }
 
     private var tagsRow: some View {
@@ -580,12 +577,10 @@ struct QuickCaptureSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Single-Row Morphing Keyboard Bar (44pt compact / 38–42pt regular)
+    // MARK: - Single-Row Morphing Keyboard Bar (44pt compact / 42pt regular)
 
     private var morphingKeyboardBar: some View {
-        let barHeight: CGFloat = horizontalSizeClass == .regular
-            ? (isShortViewport ? 38 : 42)
-            : 44
+        let barHeight: CGFloat = horizontalSizeClass == .regular ? 42 : 44
         return VStack(spacing: 0) {
             Divider().overlay(RemColor.border)
             HStack(spacing: 4) {

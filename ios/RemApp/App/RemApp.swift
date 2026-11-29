@@ -51,7 +51,7 @@ struct RemApp: App {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
-            CommandGroup(replacing: .textEditing) {
+            CommandGroup(after: .textEditing) {
                 Button("Find") {
                     appState?.triggerKeyboardSearch()
                 }
@@ -121,6 +121,9 @@ struct RemApp: App {
     @MainActor
     private func bootstrap() {
         guard appState == nil else { return }
+        Task.detached(priority: .utility) {
+            AppState.sweepStaleImportTempFiles()
+        }
         do {
             let dbPath = try RemStore.defaultDatabasePath()
             let store = try RemStore(dbPath: dbPath)
@@ -129,9 +132,13 @@ struct RemApp: App {
                 pendingLaunchURL = nil
                 _ = state.handleDeepLink(launchURL)
             }
-            self.appState = state
             let queuedURL = pendingIncomingFileURL
             pendingIncomingFileURL = nil
+            if queuedURL != nil {
+                state.hasDismissedOnboarding = true
+                state.selectedTab = .decks
+            }
+            self.appState = state
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 state.startStoreKitListener()
                 Task {
@@ -177,9 +184,11 @@ struct RootContainerView: View {
             bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 64 : 16
         )
         .onAppear {
+            appState.isRootContainerMounted = true
             appState.setSceneActive(scenePhase == .active)
         }
         .onDisappear {
+            appState.isRootContainerMounted = false
             appState.setSceneActive(false)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -196,12 +205,12 @@ struct RootContainerView: View {
                 }
             } else if phase == .background {
                 Task {
-                    await appState.refreshWidgetSnapshot()
+                    await appState.refreshWidgetSnapshotInBackground()
                 }
             }
         }
         .fullScreenCover(item: $appState.studyLaunch, onDismiss: {
-            appState.presentQueuedApkgImportIfNeeded()
+            appState.handleRootModalDismissed()
             Task {
                 await appState.refreshAll()
                 await appState.syncNow(silent: true)
@@ -214,7 +223,7 @@ struct RootContainerView: View {
             )
         }
         .sheet(item: $appState.captureRequest, onDismiss: {
-            appState.presentQueuedApkgImportIfNeeded()
+            appState.handleRootModalDismissed()
         }) { request in
             QuickCaptureSheet(
                 appState: appState,
@@ -224,13 +233,12 @@ struct RootContainerView: View {
             )
         }
         .sheet(isPresented: $appState.showNewDeckSheet, onDismiss: {
-            appState.presentDeferredImportIfNeeded()
-            appState.presentQueuedApkgImportIfNeeded()
+            appState.handleRootModalDismissed()
         }) {
             NewDeckSheet(appState: appState)
         }
         .sheet(item: $appState.editingDeckRequest, onDismiss: {
-            appState.presentQueuedApkgImportIfNeeded()
+            appState.handleRootModalDismissed()
         }) { request in
             DeckOptionsSheet(
                 appState: appState,

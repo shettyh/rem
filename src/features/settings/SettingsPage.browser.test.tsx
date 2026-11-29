@@ -14,6 +14,7 @@ import {
   type SyncClient,
   type SyncStatus,
 } from '../../data/SyncClient'
+import type { ReminderClient } from '../../data/ReminderClient'
 import type { CliStatus, PendingUpdateHandle, UpdaterClient } from '../../data/UpdaterClient'
 import packageInfo from '../../../package.json'
 
@@ -23,6 +24,12 @@ function renderSettings(
   updaterClient?: UpdaterClient,
   autoSync = false,
   updaterOpts: { autoCheck?: boolean; updaterStartupDelayMs?: number } = {},
+  reminderOpts: {
+    reminderClient?: ReminderClient
+    autoReminder?: boolean
+    reminderNow?: () => number
+    reminderCheckIntervalMs?: number
+  } = {},
 ) {
   return renderRoute({
     storage,
@@ -31,6 +38,10 @@ function renderSettings(
     updaterClient,
     autoCheck: updaterOpts.autoCheck,
     updaterStartupDelayMs: updaterOpts.updaterStartupDelayMs,
+    reminderClient: reminderOpts.reminderClient,
+    autoReminder: reminderOpts.autoReminder,
+    reminderNow: reminderOpts.reminderNow,
+    reminderCheckIntervalMs: reminderOpts.reminderCheckIntervalMs,
     entry: '/settings',
     path: '/settings',
     element: <SettingsPage />,
@@ -731,12 +742,38 @@ test('keeps Local only and Cloud sync toggle buttons on a single line when switc
   }
 })
 
-test('defaults daily study reminder to off and persists toggling and time selection', async () => {
+function makeMockReminderClient(
+  overrides: Partial<ReminderClient> = {},
+): ReminderClient {
+  return {
+    supported: true,
+    notifyIfDue: vi.fn(async (_now: number, dueCount: number) => ({
+      sent: dueCount > 0,
+      dueCount,
+    })),
+    ...overrides,
+  }
+}
+
+test('hides daily study reminder controls when reminder client is unsupported', async () => {
+  const storage = freshStorage()
+  const unsupportedClient = makeMockReminderClient({ supported: false })
+  renderSettings(storage, undefined, undefined, false, {}, { reminderClient: unsupportedClient })
+
+  await expect.element(page.getByRole('heading', { name: 'Reading & interface' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Reminders' })).not.toBeInTheDocument()
+  await expect
+    .element(page.getByRole('checkbox', { name: /Daily study reminder/ }))
+    .not.toBeInTheDocument()
+})
+
+test('defaults daily study reminder to off, persists toggling/time, and ignores empty time input', async () => {
   localStorage.removeItem('rem-daily-reminder')
   localStorage.removeItem('rem-daily-reminder-last-sent')
   try {
     const storage = freshStorage()
-    renderSettings(storage)
+    const reminderClient = makeMockReminderClient()
+    renderSettings(storage, undefined, undefined, false, {}, { reminderClient })
 
     await expect.element(page.getByRole('heading', { name: 'Reminders' })).toBeVisible()
     const toggle = page.getByRole('checkbox', { name: /Daily study reminder/ })
@@ -760,6 +797,13 @@ test('defaults daily study reminder to off and persists toggling and time select
       time: '20:30',
     })
 
+    // Clearing the time input does not snap back to 09:00.
+    await timeInput.fill('')
+    expect(JSON.parse(localStorage.getItem('rem-daily-reminder')!)).toEqual({
+      enabled: true,
+      time: '20:30',
+    })
+
     await toggle.click()
     await expect.element(toggle).not.toBeChecked()
     await expect.element(page.getByLabelText('Reminder time')).not.toBeInTheDocument()
@@ -767,6 +811,74 @@ test('defaults daily study reminder to off and persists toggling and time select
       enabled: false,
       time: '20:30',
     })
+  } finally {
+    localStorage.removeItem('rem-daily-reminder')
+    localStorage.removeItem('rem-daily-reminder-last-sent')
+  }
+})
+
+test('displays daily reminder delivery errors in Settings and clears on preference change', async () => {
+  localStorage.setItem('rem-daily-reminder', JSON.stringify({ enabled: true, time: '09:00' }))
+  localStorage.removeItem('rem-daily-reminder-last-sent')
+  try {
+    const storage = freshStorage()
+    const deck = await storage.createDeck('ReminderTest')
+    await storage.createCard(deck.id, 'Front', 'Back')
+
+    // Use a future day relative to now so the newly created card is guaranteed to be due.
+    const tomorrow = new Date(Date.now() + 2 * 86_400_000)
+    let currentMs = new Date(
+      tomorrow.getFullYear(),
+      tomorrow.getMonth(),
+      tomorrow.getDate(),
+      8,
+      59,
+      50,
+      0,
+    ).getTime()
+    const reminderClient = makeMockReminderClient({
+      notifyIfDue: vi.fn(async () => {
+        throw new Error('Desktop notification permission denied.')
+      }),
+    })
+
+    await renderSettings(
+      storage,
+      undefined,
+      undefined,
+      false,
+      {},
+      {
+        reminderClient,
+        autoReminder: true,
+        reminderNow: () => currentMs,
+        reminderCheckIntervalMs: 60_000,
+      },
+    )
+
+    await expect.element(page.getByRole('heading', { name: 'Reminders' })).toBeVisible()
+
+    // Advance injected wall clock past 09:00 and trigger a focus tick.
+    currentMs = new Date(
+      tomorrow.getFullYear(),
+      tomorrow.getMonth(),
+      tomorrow.getDate(),
+      9,
+      0,
+      5,
+      0,
+    ).getTime()
+    window.dispatchEvent(new Event('focus'))
+
+    await expect
+      .element(page.getByText('Desktop notification permission denied.'))
+      .toBeVisible()
+
+    // Changing the reminder time clears the error banner.
+    await page.getByLabelText('Reminder time').fill('10:00')
+    await expect
+      .element(page.getByText('Desktop notification permission denied.'))
+      .not.toBeInTheDocument()
   } finally {
     localStorage.removeItem('rem-daily-reminder')
     localStorage.removeItem('rem-daily-reminder-last-sent')

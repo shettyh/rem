@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { useReminderOptional } from '../../data/ReminderContext'
 import { useStorage } from '../../data/StorageContext'
 import { useSync } from '../../data/SyncContext'
 import { useUpdaterOptional } from '../../data/UpdaterContext'
@@ -133,6 +134,7 @@ type AccountMismatchInfo = Extract<SignInOutcome, { status: 'accountMismatch' }>
 export function SettingsPage() {
   const storage = useStorage()
   const sync = useSync()
+  const reminder = useReminderOptional()
   const updater = useUpdaterOptional()
   const decks = useStorageQuery(() => storage.listDecks(), [])
 
@@ -1096,7 +1098,7 @@ export function SettingsPage() {
                         ? `, ${deckImport.pendingApkg.preview.mediaCount} media`
                         : ''}
                       {deckImport.pendingApkg.preview.reviewLogs > 0
-                        ? `, ${deckImport.pendingApkg.preview.reviewLogs} review logs`
+                        ? `, ${deckImport.pendingApkg.preview.reviewLogs} review log${deckImport.pendingApkg.preview.reviewLogs === 1 ? '' : 's'}`
                         : ''}
                       {deckImport.pendingApkg.preview.added.length > 0
                         ? ` (adding ${deckImport.pendingApkg.preview.added.length} new deck${deckImport.pendingApkg.preview.added.length === 1 ? '' : 's'})`
@@ -1175,7 +1177,7 @@ export function SettingsPage() {
           </div>
         </section>
 
-        <DailyReminderSection />
+        {reminder?.supported && <DailyReminderSection />}
 
         {updater?.supported && (
           <section className="settings-group" aria-labelledby="app-updates-heading">

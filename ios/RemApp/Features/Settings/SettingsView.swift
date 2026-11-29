@@ -68,7 +68,7 @@ struct SettingsView: View {
                 "Switch cloud account?",
                 isPresented: Binding(
                     get: { appState.pendingAccountSwitch != nil },
-                    set: { if !$0 { appState.pendingAccountSwitch = nil } }
+                    set: { if !$0 { appState.dismissPendingAccountSwitch() } }
                 )
             ) {
                 if let mismatch = appState.pendingAccountSwitch {
@@ -80,13 +80,14 @@ struct SettingsView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) {
-                    appState.pendingAccountSwitch = nil
+                    appState.dismissPendingAccountSwitch()
                 }
             } message: {
                 Text("This device is currently linked to another cloud account. Switching keeps your local cards and connects the new account.")
             }
             .sheet(isPresented: $showPremiumPaywall) {
                 PremiumPaywallSheet(appState: appState)
+                    .trackChildModalPresentation(in: appState)
             }
         }
     }
@@ -527,11 +528,15 @@ struct SettingsView: View {
                 )
             ) {
                 HStack {
-                    Text("Export backup")
+                    Text(appState.isExportingBackup ? "Exporting backup…" : "Export backup")
                         .foregroundStyle(appState.canRequestDeckImport ? RemColor.text : RemColor.muted)
                     Spacer()
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundStyle(RemColor.muted)
+                    if appState.isExportingBackup {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(RemColor.muted)
+                    }
                 }
             }
             .disabled(!appState.canRequestDeckImport)
@@ -785,6 +790,7 @@ struct CloudAccountView: View {
         }
         .sheet(isPresented: $showPremiumPaywall) {
             PremiumPaywallSheet(appState: appState)
+                .trackChildModalPresentation(in: appState)
         }
     }
 

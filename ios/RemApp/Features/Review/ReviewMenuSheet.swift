@@ -4,9 +4,9 @@ import SwiftUI
 struct ReviewCardInfoSheet: View {
     let card: CardDto
     let deckName: String?
-    var isPopover: Bool = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         NavigationStack {
@@ -72,7 +72,7 @@ struct ReviewCardInfoSheet: View {
         }
         .tint(RemColor.accent)
         .modifier(ReviewCardInfoPresentationModifier(
-            isPopover: isPopover,
+            isRegularWidth: horizontalSizeClass == .regular,
             hasProvenance: card.hasProvenance
         ))
     }
@@ -113,11 +113,11 @@ struct ReviewCardInfoSheet: View {
 }
 
 private struct ReviewCardInfoPresentationModifier: ViewModifier {
-    let isPopover: Bool
+    let isRegularWidth: Bool
     let hasProvenance: Bool
 
     func body(content: Content) -> some View {
-        if isPopover {
+        if isRegularWidth {
             content
                 .frame(
                     minWidth: 340,

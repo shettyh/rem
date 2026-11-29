@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import { StrictMode, type ReactElement } from 'react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { render } from 'vitest-browser-react'
 import { Layout } from '../ui/Layout'
@@ -46,6 +46,8 @@ export function renderRoute(opts: {
   element: ReactElement
   /** Optional additional routes registered alongside the primary one. */
   extraRoutes?: { path: string; element: ReactElement }[]
+  /** Wrap the rendered tree in React.StrictMode (default false). */
+  strictMode?: boolean
 }) {
   const router = createMemoryRouter(
     [
@@ -60,7 +62,7 @@ export function renderRoute(opts: {
     { initialEntries: [opts.entry] },
   )
 
-  return render(
+  const tree = (
     <div data-testid="screen">
       <StorageProvider storage={opts.storage}>
         <SyncProvider client={opts.syncClient} autoSync={opts.autoSync ?? false}>
@@ -82,6 +84,8 @@ export function renderRoute(opts: {
           </UpdaterProvider>
         </SyncProvider>
       </StorageProvider>
-    </div>,
+    </div>
   )
+
+  return render(opts.strictMode ? <StrictMode>{tree}</StrictMode> : tree)
 }

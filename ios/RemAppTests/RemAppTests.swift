@@ -15,12 +15,14 @@ final class RemAppTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dbPath = dir.appendingPathComponent("collection.sqlite3").path
         let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
         return (dir, store)
     }
 
     func testDeckCardAssetAndStudyLifecycle() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_763_720_000_000
         let deck = try await store.createDeck(name: "Distributed systems", color: "#5a47e8", nowMs: now)
@@ -181,8 +183,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testBackupExportAndPerDeckStats() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_763_720_000_000
         let deck = try await store.createDeck(name: "TypeScript", color: "#d97914", nowMs: now)
@@ -248,11 +249,8 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testAppStateEntitlementCachingAndPausedStateTransitions() async throws {
-        let (dir, store) = try makeTempStore()
-        defer {
-            AppState.clearCachedEntitlement()
-            try? FileManager.default.removeItem(at: dir)
-        }
+        let (_, store) = try makeTempStore()
+        defer { AppState.clearCachedEntitlement() }
 
         let accountId = "usr_test_entitlement"
         let trialInfo = EntitlementInfoDto(
@@ -333,11 +331,8 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testAppleSubscribeAndManageVisibilityPreventsDoubleBilling() throws {
-        let (dir, store) = try makeTempStore()
-        defer {
-            AppState.clearCachedEntitlement()
-            try? FileManager.default.removeItem(at: dir)
-        }
+        let (_, store) = try makeTempStore()
+        defer { AppState.clearCachedEntitlement() }
 
         let appState = AppState(store: store)
         appState.syncStatus = SyncStatusDto(
@@ -467,8 +462,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testUpdateDeckPersistsNameColorAndFullFsrsSettings() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let appState = AppState(store: store)
         let createdDeck = await appState.createDeck(name: "Systems", color: "#5a47e8")
@@ -554,8 +548,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testUndoLastGradeRemovesReviewLogFromStatsAndFsrsStatus() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_000_000_000
         let deck = try await store.createDeck(name: "Undo Stats", color: "#5a47e8", nowMs: now)
@@ -605,8 +598,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testCrossDeckSearchCustomStudyPreviewAndBackupImportRoundTrip() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_100_000_000
         let rust = try await store.createDeck(name: "Rust", color: "#5a47e8", nowMs: now)
@@ -790,8 +782,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testWave1StoreClozeSiblingsTimerAndNestedDecks() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_200_000_000
         let parent = try await store.createDeck(name: "Bio", color: "#5a47e8", nowMs: now)
@@ -853,8 +844,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testImageOcclusionParsingPreviewCompositeAndSiblingLifecycle() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_300_000_000
         let deck = try await store.createDeck(name: "Systems", color: "#5a47e8", nowMs: now)
@@ -999,8 +989,7 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(pruned, ["Anatomy2", "CS"])
 
         // 3. End-to-end store: cascading deleteDeck, virtual-folder deleteDeckTree, and sweepOrphanAssets
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_400_000_000
         let parent = try await store.createDeck(name: "Bio", color: "#5a47e8", nowMs: now)
@@ -1048,7 +1037,6 @@ final class RemAppTests: XCTestCase {
     @MainActor
     func testDeckImportRequestCoordinatesSheetDismissalAndAlertFormatting() throws {
         let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
 
         let appState = AppState(store: store)
 
@@ -1434,7 +1422,6 @@ final class RemAppTests: XCTestCase {
     @MainActor
     func testApkgRealImportEndToEndThroughStoreAndAppState() async throws {
         let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
 
         let now: Int64 = 1_764_600_000_000
         let apkgBytes = try Self.buildRichApkgData(nowMs: now)
@@ -1442,8 +1429,7 @@ final class RemAppTests: XCTestCase {
         try apkgBytes.write(to: apkgURL)
 
         // 1. Direct RemStore bytes preview + import into a separate isolated store
-        let (bytesDir, bytesStore) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: bytesDir) }
+        let (_, bytesStore) = try makeTempStore()
 
         let bytesPreview = try await bytesStore.previewApkg(data: apkgBytes, nowMs: now)
         XCTAssertEqual(Set(bytesPreview.added), Set(["Languages::Spanish", "STEM::Physics", "Anatomy::Heart"]))
@@ -1607,8 +1593,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testInlineAudioPlayerModelMimeHintsMissingCorruptAndStop() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_700_000_000
         let model = InlineAudioPlayerModel()
@@ -1706,12 +1691,21 @@ final class RemAppTests: XCTestCase {
         settleMs: UInt64 = 200
     ) async -> UIImage {
         let colorScheme: ColorScheme = interfaceStyle == .dark ? .dark : .light
+        let isRegularWidth = size.width >= 680
+        let horizontalClass: UserInterfaceSizeClass = isRegularWidth ? .regular : .compact
+        let uiHorizontalClass: UIUserInterfaceSizeClass = isRegularWidth ? .regular : .compact
+
         let styledView = view
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .environment(\.colorScheme, colorScheme)
+            .environment(\.horizontalSizeClass, horizontalClass)
         let controller = UIHostingController(rootView: styledView)
+        controller.safeAreaRegions = []
+        controller.traitOverrides.horizontalSizeClass = uiHorizontalClass
+        controller.traitOverrides.userInterfaceStyle = interfaceStyle
         controller.overrideUserInterfaceStyle = interfaceStyle
         controller.view.overrideUserInterfaceStyle = interfaceStyle
+        controller.view.insetsLayoutMarginsFromSafeArea = false
         controller.view.frame = CGRect(origin: .zero, size: size)
         controller.view.backgroundColor = interfaceStyle == .dark ? .black : .white
 
@@ -1759,6 +1753,7 @@ final class RemAppTests: XCTestCase {
             fallbackWindow.isHidden = true
             fallbackWindow.rootViewController = nil
         }
+        await Task.yield()
         return image
     }
 
@@ -1825,8 +1820,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testSwiftUIViewsRenderNonEmptyInLightAndDarkModes() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_800_000_000
         let phoneSize = CGSize(width: 390, height: 844)
@@ -2079,8 +2073,7 @@ final class RemAppTests: XCTestCase {
     }
 
     func testCardSearchResultMetaAndInDeckRationaleFilter() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_763_720_000_000
         let deck = try await store.createDeck(name: "Rust::Memory", color: "#5a47e8", nowMs: now)
@@ -2206,8 +2199,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testSearchTabAndHighlightedRowsRenderInLightAndDarkModes() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_763_720_000_000
         let appState = AppState(store: store)
@@ -2292,7 +2284,6 @@ final class RemAppTests: XCTestCase {
         XCTAssertFalse(AppState.isSupportedApkgFileURL(URL(string: "https://example.com/deck.apkg")!))
 
         let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
 
         let now: Int64 = 1_764_600_000_000
         let archiveBytes = try Self.buildRichApkgData(nowMs: now)
@@ -2358,8 +2349,7 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(tallFit.height, 480)
 
         // 3. Hardware keyboard shortcut helpers respect onboarding & modal state.
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
         let appState = AppState(store: store)
         appState.isLoading = false
         appState.hasDismissedOnboarding = false
@@ -2435,8 +2425,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testAdaptiveRootTabAndReviewViewsRenderAcrossCompactAndRegularSizes() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_763_720_000_000
         let appState = AppState(store: store)
@@ -2493,8 +2482,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testStatsUpcoming7dForecastMappingAndChartRendering() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now = RemStore.nowMs()
         let deckA = try await store.createDeck(name: "Algorithms", color: "#5a47e8", nowMs: now)
@@ -2797,8 +2785,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testDeckDetailClozeOcclusionAndLayoutPolishRender() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now: Int64 = 1_764_950_000_000
         let phoneSize = CGSize(width: 393, height: 852)
@@ -2960,8 +2947,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testSheetPresentationSizingNeverCollapses() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let appState = AppState(store: store)
         await appState.refreshAll()
@@ -3184,7 +3170,7 @@ final class RemAppTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rem-ios-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
 
         let dbPath = dir.appendingPathComponent("collection.sqlite3").path
         let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
@@ -3249,8 +3235,7 @@ final class RemAppTests: XCTestCase {
 
     @MainActor
     func testReviewScreenToastAppearsAboveBottomDock() async throws {
-        let (dir, store) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_, store) = try makeTempStore()
 
         let now = RemStore.nowMs()
         let deck = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 100)
@@ -3327,6 +3312,412 @@ final class RemAppTests: XCTestCase {
             0,
             "Toast pill must not overlap ReviewScreen's bottom dock buttons"
         )
+    }
+
+    // MARK: - PR #313 Adversarial-Review Regression Tests
+
+    @MainActor
+    func testDeepLinkClearsGlobalSearchAndQueuesBehindActiveModals() async throws {
+        let (_, store) = try makeTempStore()
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Systems", color: "#5a47e8", nowMs: now)
+        _ = try await store.createCard(deckId: deck.id, front: "Q", back: "A", tags: [], nowMs: now + 1)
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        // 1. rem://today clears BOTH isGlobalSearchPresented and globalSearchText.
+        appState.selectedTab = .search
+        appState.isGlobalSearchPresented = true
+        appState.globalSearchText = "raft"
+        XCTAssertTrue(appState.handleDeepLink(RemDeepLink.todayURL))
+        XCTAssertFalse(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.globalSearchText, "")
+        XCTAssertEqual(appState.selectedTab, .today)
+
+        // 2. rem://review while QuickCaptureSheet is active queues pendingDeepLink instead of colliding.
+        appState.openQuickCapture(deckId: deck.id)
+        XCTAssertNotNil(appState.captureRequest)
+        XCTAssertTrue(appState.handleDeepLink(RemDeepLink.reviewURL(deckId: deck.id)))
+        XCTAssertNil(appState.studyLaunch)
+        XCTAssertEqual(appState.pendingDeepLink, .review(deckId: deck.id))
+
+        // Dismissing QuickCaptureSheet flushes the queued deep link.
+        appState.captureRequest = nil
+        appState.handleRootModalDismissed()
+        XCTAssertNil(appState.pendingDeepLink)
+        XCTAssertEqual(appState.studyLaunch?.deckId, deck.id)
+        appState.studyLaunch = nil
+
+        // 3. rem://review while pendingBackupImport alert or child modal is active also queues safely.
+        let backupPreview = BackupPreviewDto(added: ["Other"], replaced: ["Systems"], totalCards: 1)
+        appState.pendingBackupImport = PendingBackupImport(json: "{}", preview: backupPreview)
+        XCTAssertTrue(appState.handleDeepLink(RemDeepLink.reviewURL(deckId: deck.id)))
+        XCTAssertNil(appState.studyLaunch)
+        XCTAssertEqual(appState.pendingDeepLink, .review(deckId: deck.id))
+
+        appState.cancelPendingBackupImport()
+        XCTAssertNil(appState.pendingDeepLink)
+        XCTAssertEqual(appState.studyLaunch?.deckId, deck.id)
+        appState.studyLaunch = nil
+
+        appState.beginChildModalPresentation()
+        XCTAssertTrue(appState.handleDeepLink(RemDeepLink.reviewURL(deckId: deck.id)))
+        XCTAssertNil(appState.studyLaunch)
+        XCTAssertEqual(appState.pendingDeepLink, .review(deckId: deck.id))
+        appState.endChildModalPresentation()
+        XCTAssertEqual(appState.studyLaunch?.deckId, deck.id)
+    }
+
+    @MainActor
+    func testIncomingApkgGuardsConcurrentImportInboxCleanupModalBlockingAndTempSweep() async throws {
+        let (dir, store) = try makeTempStore()
+        let now: Int64 = 1_764_600_000_000
+        let archiveBytes = try Self.buildRichApkgData(nowMs: now)
+
+        // Simulate an iOS Documents/Inbox copy.
+        let docsDir = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
+        let inboxDir = docsDir.appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+        let inboxFile = inboxDir.appendingPathComponent("concurrent-\(UUID().uuidString).apkg")
+        try archiveBytes.write(to: inboxFile)
+        addTeardownBlock { try? FileManager.default.removeItem(at: inboxFile) }
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        // 1. When an import is already running, handleIncomingFileURL must NOT dismiss sheets or delete Inbox file.
+        appState.isImportingApkg = true
+        appState.showNewDeckSheet = true
+        appState.activeImportPicker = .backup
+        let concurrentResult = await appState.handleIncomingFileURL(inboxFile)
+        XCTAssertFalse(concurrentResult)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: inboxFile.path))
+        XCTAssertTrue(appState.showNewDeckSheet)
+        XCTAssertEqual(appState.activeImportPicker, .backup)
+        XCTAssertEqual(appState.queuedIncomingFileURL, inboxFile)
+        XCTAssertNotNil(appState.toastMessage)
+
+        appState.isImportingApkg = false
+        appState.queuedIncomingFileURL = nil
+        appState.showNewDeckSheet = false
+        appState.activeImportPicker = nil
+
+        // 2. pendingBackupImport and activeImportPicker block root alert presentation.
+        let backupPreview = BackupPreviewDto(added: [], replaced: ["Deck"], totalCards: 1)
+        appState.pendingBackupImport = PendingBackupImport(json: "{}", preview: backupPreview)
+        XCTAssertTrue(appState.isRootAlertBlockedByModal)
+        appState.pendingBackupImport = nil
+
+        // 3. With root container mounted and activeImportPicker open, incoming file queues until onDismiss.
+        appState.isRootContainerMounted = true
+        appState.activeImportPicker = .apkg
+        let handled = await appState.handleIncomingFileURL(inboxFile)
+        XCTAssertTrue(handled)
+        XCTAssertNil(appState.activeImportPicker)
+        XCTAssertNil(appState.pendingApkgImport)
+        XCTAssertNotNil(appState.queuedApkgImport)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inboxFile.path))
+
+        appState.handleRootModalDismissed()
+        XCTAssertNil(appState.queuedApkgImport)
+        XCTAssertNotNil(appState.pendingApkgImport)
+        appState.cancelPendingApkgImport()
+
+        // 4. sweepStaleImportTempFiles removes rem-import-* and rem-backup-export-* while keeping other files.
+        let tempTestDir = dir.appendingPathComponent("sweep-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempTestDir, withIntermediateDirectories: true)
+        let staleApkg = tempTestDir.appendingPathComponent("rem-import-\(UUID().uuidString).apkg")
+        let staleExportDir = tempTestDir.appendingPathComponent("rem-backup-export-\(UUID().uuidString)", isDirectory: true)
+        let unrelated = tempTestDir.appendingPathComponent("keep-me.txt")
+        try Data("x".utf8).write(to: staleApkg)
+        try FileManager.default.createDirectory(at: staleExportDir, withIntermediateDirectories: true)
+        try Data("y".utf8).write(to: unrelated)
+
+        let removed = AppState.sweepStaleImportTempFiles(in: tempTestDir)
+        XCTAssertEqual(removed, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleApkg.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleExportDir.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+    }
+
+    @MainActor
+    func testQuickCaptureSheetRendersCleanlyAtOscillationBoundaryHeight() async throws {
+        let (_, store) = try makeTempStore()
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Algorithms", color: "#5a47e8", nowMs: now)
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.toastMessage = "Validation notice"
+
+        // 720x638 sits directly inside the old 636-639pt regular-width layout oscillation band.
+        let boundarySize = CGSize(width: 720, height: 638)
+        let img = await renderWithHostingController(
+            QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: nil, onSaved: nil),
+            size: boundarySize,
+            interfaceStyle: .light,
+            settleMs: 250
+        )
+        _ = try inspectRenderedImage(img, expectedSize: boundarySize, label: "QuickCaptureSheet(720x638)")
+    }
+
+    func testWidgetSnapshotTopSixDecksAndSemanticReloadThrottling() async throws {
+        let (dir, store) = try makeTempStore()
+        let container = RemSharedContainer(rootDirectory: dir.appendingPathComponent("shared", isDirectory: true))
+        let nowMs: Int64 = 1_764_300_000_000
+        let baseDate = Date(timeIntervalSince1970: TimeInterval(nowMs) / 1000.0)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        var deckIds: [String] = []
+        for idx in 1...8 {
+            let deck = try await store.createDeck(name: "Deck \(idx)", color: "#5a47e8", nowMs: nowMs + Int64(idx))
+            deckIds.append(deck.id)
+            _ = try await store.createCard(
+                deckId: deck.id,
+                front: "Q \(idx)",
+                back: "A \(idx)",
+                tags: [],
+                nowMs: nowMs + Int64(10 + idx)
+            )
+        }
+
+        let summary = try await store.getTodaySummary(nowMs: nowMs + 100)
+        let decks = try await store.listDecks()
+
+        // 1. First publish writes up to 6 topDecks (Large 5 / ExtraLarge 6) and reports semantic change.
+        let firstChanged = await store.publishSharedSnapshots(
+            summary: summary,
+            decks: decks,
+            defaultDeckId: deckIds.first,
+            container: container,
+            now: baseDate,
+            calendar: calendar,
+            reloadWidgets: false
+        )
+        XCTAssertTrue(firstChanged)
+        let snap1 = try XCTUnwrap(WidgetSnapshotStore.read(from: container))
+        XCTAssertEqual(snap1.topDecks.count, 6)
+        XCTAssertEqual(snap1.totalDecks, 8)
+
+        // 2. Identical semantic snapshot 30s later is throttled (returns false, avoids budget drain).
+        let secondChanged = await store.publishSharedSnapshots(
+            summary: summary,
+            decks: decks,
+            defaultDeckId: deckIds.first,
+            container: container,
+            now: baseDate.addingTimeInterval(30),
+            calendar: calendar,
+            reloadWidgets: false
+        )
+        XCTAssertFalse(secondChanged)
+
+        // 3. Semantic change (new card graded or calendar day rolled) triggers reload again.
+        let nextDayChanged = await store.publishSharedSnapshots(
+            summary: summary,
+            decks: decks,
+            defaultDeckId: deckIds.first,
+            container: container,
+            now: baseDate.addingTimeInterval(24 * 3600),
+            calendar: calendar,
+            reloadWidgets: false
+        )
+        XCTAssertTrue(nextDayChanged)
+    }
+
+    @MainActor
+    func testShareCaptureIngestionFailsOnMissingAttachmentSweepsAssetsAndDedupesRetries() async throws {
+        let (dir, store) = try makeTempStore()
+        let container = RemSharedContainer(rootDirectory: dir.appendingPathComponent("shared", isDirectory: true))
+        let nowMs: Int64 = 1_764_400_000_000
+
+        let deck = try await store.createDeck(name: "Systems", color: "#5a47e8", nowMs: nowMs)
+
+        // 1. Enqueue a capture with 2 images, then delete the 2nd sidecar image file to simulate missing attachment.
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let brokenCapture = try ShareCaptureQueue.enqueue(
+            front: "Diagram card",
+            back: "Explanation",
+            deckId: deck.id,
+            deckName: deck.name,
+            images: [
+                ShareImagePayload(data: pngBytes, mimeType: "image/png", altText: "First", placement: .front),
+                ShareImagePayload(data: jpegBytes, mimeType: "image/jpeg", altText: "Missing", placement: .back),
+            ],
+            in: container,
+            id: "broken-cap-1",
+            nowMs: nowMs + 10
+        )
+        let missingMediaURL = try XCTUnwrap(ShareCaptureQueue.mediaURL(for: brokenCapture.attachments[1], in: container))
+        try FileManager.default.removeItem(at: missingMediaURL)
+
+        let appState = AppState(store: store)
+        let failedResult = await appState.ingestPendingShareCaptures(from: container, refreshIfChanged: false)
+        XCTAssertEqual(failedResult.ingestedCaptures, 0)
+        XCTAssertEqual(failedResult.createdCards, 0)
+        XCTAssertEqual(failedResult.failedCaptures, 1)
+        XCTAssertTrue(
+            appState.toastMessage?.contains("Could not import 1 shared capture") == true,
+            "Expected failure toast, got: \(appState.toastMessage ?? "nil")"
+        )
+        // First uploaded asset must have been swept when the 2nd attachment threw!
+        let storageAfterFailure = try await store.getStorageSummary()
+        XCTAssertEqual(storageAfterFailure.assetCount, 0)
+        let cardsAfterFailure = try await store.listCards(deckId: deck.id)
+        XCTAssertTrue(cardsAfterFailure.isEmpty)
+
+        // Clean up the broken capture before testing retry dedupe.
+        ShareCaptureQueue.remove(capture: brokenCapture, in: container)
+
+        // 2. Retry deduplication: ingest cap-dedupe-1, then re-enqueue the exact same ID (simulating crash before remove)
+        // and reopen a fresh RemStore on the same SQLite DB -> must NOT create a duplicate card!
+        try ShareCaptureQueue.enqueue(
+            front: "Unique shared note",
+            back: "Should only exist once",
+            deckId: deck.id,
+            deckName: deck.name,
+            in: container,
+            id: "cap-dedupe-1",
+            nowMs: nowMs + 20
+        )
+        let firstIngest = try await store.ingestPendingShareCaptures(from: container, nowMs: nowMs + 30)
+        XCTAssertEqual(firstIngest.createdCards, 1)
+        XCTAssertEqual(firstIngest.failedCaptures, 0)
+
+        try ShareCaptureQueue.enqueue(
+            front: "Unique shared note",
+            back: "Should only exist once",
+            deckId: deck.id,
+            deckName: deck.name,
+            in: container,
+            id: "cap-dedupe-1",
+            nowMs: nowMs + 20
+        )
+        let dbPath = dir.appendingPathComponent("collection.sqlite3").path
+        let reopenedStore = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+        let retryIngest = try await reopenedStore.ingestPendingShareCaptures(from: container, nowMs: nowMs + 40)
+        XCTAssertEqual(retryIngest.createdCards, 0)
+        XCTAssertEqual(retryIngest.failedCaptures, 0)
+        XCTAssertTrue(ShareCaptureQueue.listPending(in: container).isEmpty)
+        let finalCards = try await reopenedStore.listCards(deckId: deck.id)
+        XCTAssertEqual(finalCards.count, 1)
+    }
+
+    @MainActor
+    func testBackgroundWidgetRefreshGlobalShortcutsAndAdaptiveTransitions() async throws {
+        let (_, store) = try makeTempStore()
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Languages::Japanese", color: "#1e9b5e", nowMs: now)
+        _ = try await store.createCard(deckId: deck.id, front: "日本語", back: "Japanese", tags: [], nowMs: now + 1)
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        // 1. Background widget snapshot refresh completes cleanly with UIBackgroundTask wrapping.
+        await appState.refreshWidgetSnapshotInBackground()
+
+        // 2. Global keyboard shortcuts are gated on import pickers, import/account alerts, and child modals.
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        appState.activeImportPicker = .apkg
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+        appState.activeImportPicker = nil
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        let backupPreview = BackupPreviewDto(added: [], replaced: ["Languages::Japanese"], totalCards: 1)
+        appState.pendingBackupImport = PendingBackupImport(json: "{}", preview: backupPreview)
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+        appState.pendingBackupImport = nil
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        appState.pendingAccountSwitch = PendingAccountSwitch(
+            serverUrl: "https://example.com",
+            code: "",
+            pkceVerifier: "",
+            boundServerUrl: "https://example.com",
+            boundAccountId: "a",
+            incomingAccountId: "b"
+        )
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+        appState.dismissPendingAccountSwitch()
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        appState.beginChildModalPresentation()
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+        appState.endChildModalPresentation()
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        // 3. Compact <-> Regular size-class transitions preserve active deck selection.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [deck.id]
+        appState.activeDeckId = deck.id
+        appState.syncForRegularWidth()
+        XCTAssertEqual(appState.sidebarSelection, .deck(deck.id))
+
+        appState.compactDecksNavPath = []
+        appState.syncForCompactWidth()
+        XCTAssertEqual(appState.selectedTab, .decks)
+        XCTAssertEqual(appState.compactDecksNavPath, [deck.id])
+
+        // 4. Dismissing regular-width .searchable restores selectedTab from .search back to sidebar destination.
+        appState.sidebarSelection = .stats
+        appState.selectedTab = .search
+        appState.isGlobalSearchPresented = false
+        appState.globalSearchText = ""
+        appState.restoreTabAfterSearchDismissal()
+        XCTAssertEqual(appState.selectedTab, .stats)
+    }
+
+    @MainActor
+    func testStatsForecastCalendarDayMatchingBackupExportTempSubdirAndSearchNavGuard() async throws {
+        // 1. StatsView.makeForecastPoints compares entry.day against today's local ISO date (not index == 0).
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let todayDate = calendar.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 10))!
+        let entries = [
+            ForecastDayDto(day: "2026-11-28", timestampMs: 0, count: 2),
+            ForecastDayDto(day: "2026-11-29", timestampMs: 0, count: 5),
+            ForecastDayDto(day: "2026-11-30", timestampMs: 0, count: 3),
+        ]
+        let points = StatsView.makeForecastPoints(from: entries, now: todayDate, calendar: calendar)
+        XCTAssertEqual(points.count, 3)
+        XCTAssertFalse(points[0].isToday)
+        XCTAssertNotEqual(points[0].label, "Today")
+        XCTAssertTrue(points[1].isToday)
+        XCTAssertEqual(points[1].label, "Today")
+        XCTAssertFalse(points[2].isToday)
+        XCTAssertNotEqual(points[2].label, "Today")
+
+        // 2. Backup export writes off MainActor into unique temp subdirectories and respects isExportingBackup guard.
+        let (_, store) = try makeTempStore()
+        _ = try await store.createDeck(name: "ExportDeck", color: "#5a47e8", nowMs: RemStore.nowMs())
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+
+        let rawUrl1 = await appState.exportBackupFile()
+        let rawUrl2 = await appState.exportBackupFile()
+        let url1 = try XCTUnwrap(rawUrl1)
+        let url2 = try XCTUnwrap(rawUrl2)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url1.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: url2.deletingLastPathComponent())
+        }
+        XCTAssertFalse(appState.isExportingBackup)
+        XCTAssertNotEqual(url1.deletingLastPathComponent(), url2.deletingLastPathComponent())
+        XCTAssertTrue(url1.lastPathComponent.hasPrefix("rem-backup-"))
+        XCTAssertTrue(url1.lastPathComponent.hasSuffix(".json"))
+        let exportedJson = try String(contentsOf: url1, encoding: .utf8)
+        XCTAssertTrue(exportedJson.contains("ExportDeck"))
+
+        appState.isExportingBackup = true
+        let blockedExport = await appState.exportBackupFile()
+        XCTAssertNil(blockedExport)
+        appState.isExportingBackup = false
+
+        // 3. SearchView guards tab-return autofocus when a deck detail is pushed on navPath.
+        XCTAssertTrue(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: true))
+        XCTAssertFalse(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: false))
     }
 }
 

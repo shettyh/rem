@@ -105,12 +105,28 @@ public struct ShareCaptureIngestionResult: Equatable, Sendable {
     }
 }
 
+public enum ShareCaptureQueueError: Error, LocalizedError, Equatable {
+    case invalidCaptureId(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidCaptureId(let id):
+            return "Invalid share capture identifier: \(id)"
+        }
+    }
+}
+
 /// File-backed atomic FIFO queue in `<AppGroup>/rem/pending-captures/`.
 ///
 /// Media blobs are written atomically to `pending-captures/media/` *before* the small JSON
 /// envelope is written to `pending-captures/<id>.json`. This keeps extension memory low and
 /// guarantees the main app never reads a capture whose attachment file is incomplete.
 public enum ShareCaptureQueue {
+    private static let writeOptions: Data.WritingOptions = [
+        .atomic,
+        .completeFileProtectionUntilFirstUserAuthentication,
+    ]
+
     @discardableResult
     public static func enqueue(
         front: String,
@@ -126,6 +142,9 @@ public enum ShareCaptureQueue {
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         fileManager: FileManager = .default
     ) throws -> PendingShareCapture {
+        guard let targetEnvelopeURL = envelopeURL(forId: id, in: container) else {
+            throw ShareCaptureQueueError.invalidCaptureId(id)
+        }
         try container.ensureDirectoriesExist(fileManager: fileManager)
 
         var savedAttachments: [PendingShareAttachment] = []
@@ -139,7 +158,7 @@ public enum ShareCaptureQueue {
                     filename,
                     isDirectory: false
                 )
-                try image.data.write(to: targetURL, options: .atomic)
+                try image.data.write(to: targetURL, options: writeOptions)
                 writtenMediaURLs.append(targetURL)
                 savedAttachments.append(
                     PendingShareAttachment(
@@ -167,8 +186,7 @@ public enum ShareCaptureQueue {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let payload = try encoder.encode(capture)
-            let envelopeURL = envelopeURL(forId: id, in: container)
-            try payload.write(to: envelopeURL, options: .atomic)
+            try payload.write(to: targetEnvelopeURL, options: writeOptions)
             return capture
         } catch {
             for mediaURL in writtenMediaURLs {
@@ -193,10 +211,36 @@ public enum ShareCaptureQueue {
         let decoder = JSONDecoder()
         var items: [PendingShareCapture] = []
         for url in urls where url.pathExtension.lowercased() == "json" {
+            let expectedId = url.deletingPathExtension().lastPathComponent
             guard let data = try? Data(contentsOf: url),
-                  let capture = try? decoder.decode(PendingShareCapture.self, from: data),
-                  capture.schemaVersion == PendingShareCapture.currentSchemaVersion
+                  let capture = try? decoder.decode(PendingShareCapture.self, from: data)
             else {
+                quarantineRawEnvelope(
+                    at: url,
+                    reason: "Corrupt or unreadable share capture JSON envelope.",
+                    in: container,
+                    fileManager: fileManager
+                )
+                continue
+            }
+            guard capture.schemaVersion == PendingShareCapture.currentSchemaVersion else {
+                quarantineRawEnvelope(
+                    at: url,
+                    reason: "Unsupported share capture schemaVersion \(capture.schemaVersion).",
+                    in: container,
+                    fileManager: fileManager
+                )
+                continue
+            }
+            guard envelopeURL(forId: capture.id, in: container) != nil,
+                  capture.id == expectedId
+            else {
+                quarantineRawEnvelope(
+                    at: url,
+                    reason: "Share capture id '\(capture.id)' does not match envelope filename '\(expectedId).json' or failed path validation.",
+                    in: container,
+                    fileManager: fileManager
+                )
                 continue
             }
             items.append(capture)
@@ -215,16 +259,21 @@ public enum ShareCaptureQueue {
         for attachment: PendingShareAttachment,
         in container: RemSharedContainer
     ) -> URL? {
-        let name = attachment.filename
-        guard !name.isEmpty,
-              !name.contains("/"),
-              !name.contains("\\"),
-              !name.contains(".."),
-              name == (name as NSString).lastPathComponent
-        else {
+        guard isSafePathComponent(attachment.filename) else {
             return nil
         }
-        return container.pendingCapturesMediaDirectory.appendingPathComponent(name, isDirectory: false)
+        return container.pendingCapturesMediaDirectory.appendingPathComponent(
+            attachment.filename,
+            isDirectory: false
+        )
+    }
+
+    /// Returns a validated envelope URL inside `pending-captures/`, rejecting path traversal.
+    public static func envelopeURL(forId id: String, in container: RemSharedContainer) -> URL? {
+        guard isSafePathComponent(id) else {
+            return nil
+        }
+        return container.pendingCapturesDirectory.appendingPathComponent("\(id).json", isDirectory: false)
     }
 
     public static func remove(
@@ -232,8 +281,9 @@ public enum ShareCaptureQueue {
         in container: RemSharedContainer,
         fileManager: FileManager = .default
     ) {
-        let envelope = envelopeURL(forId: capture.id, in: container)
-        try? fileManager.removeItem(at: envelope)
+        if let envelope = envelopeURL(forId: capture.id, in: container) {
+            try? fileManager.removeItem(at: envelope)
+        }
         for attachment in capture.attachments {
             if let mediaURL = mediaURL(for: attachment, in: container) {
                 try? fileManager.removeItem(at: mediaURL)
@@ -241,8 +291,148 @@ public enum ShareCaptureQueue {
         }
     }
 
-    public static func envelopeURL(forId id: String, in container: RemSharedContainer) -> URL {
-        container.pendingCapturesDirectory.appendingPathComponent("\(id).json", isDirectory: false)
+    /// Moves a failing capture envelope and any sidecar media into `pending-captures/failed/`
+    /// alongside a `.error.txt` reason file so it does not loop forever on every app launch.
+    public static func quarantine(
+        capture: PendingShareCapture,
+        reason: String,
+        in container: RemSharedContainer,
+        fileManager: FileManager = .default
+    ) {
+        let failedDir = container.failedCapturesDirectory
+        try? fileManager.createDirectory(at: failedDir, withIntermediateDirectories: true)
+
+        if let envelope = envelopeURL(forId: capture.id, in: container),
+           fileManager.fileExists(atPath: envelope.path)
+        {
+            let target = uniqueDestinationURL(
+                in: failedDir,
+                filename: envelope.lastPathComponent,
+                fileManager: fileManager
+            )
+            try? fileManager.moveItem(at: envelope, to: target)
+        }
+
+        for attachment in capture.attachments {
+            if let media = mediaURL(for: attachment, in: container),
+               fileManager.fileExists(atPath: media.path)
+            {
+                let target = uniqueDestinationURL(
+                    in: failedDir,
+                    filename: media.lastPathComponent,
+                    fileManager: fileManager
+                )
+                try? fileManager.moveItem(at: media, to: target)
+            }
+        }
+
+        let safeBase = isSafePathComponent(capture.id) ? capture.id : UUID().uuidString
+        let reasonURL = uniqueDestinationURL(
+            in: failedDir,
+            filename: "\(safeBase).error.txt",
+            fileManager: fileManager
+        )
+        try? Data(reason.utf8).write(to: reasonURL, options: writeOptions)
+    }
+
+    /// Removes media files in `pending-captures/media/` that are not referenced by any pending
+    /// capture envelope and whose modification time is at least `maxAge` seconds old.
+    @discardableResult
+    public static func sweepOrphanMedia(
+        in container: RemSharedContainer,
+        olderThan maxAge: TimeInterval = 3600,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) -> Int {
+        guard let mediaFiles = try? fileManager.contentsOfDirectory(
+            at: container.pendingCapturesMediaDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+
+        var referencedFilenames = Set<String>()
+        if let envelopeURLs = try? fileManager.contentsOfDirectory(
+            at: container.pendingCapturesDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            let decoder = JSONDecoder()
+            for url in envelopeURLs where url.pathExtension.lowercased() == "json" {
+                guard let data = try? Data(contentsOf: url),
+                      let capture = try? decoder.decode(PendingShareCapture.self, from: data)
+                else {
+                    continue
+                }
+                for attachment in capture.attachments {
+                    referencedFilenames.insert(attachment.filename)
+                }
+            }
+        }
+
+        var removedCount = 0
+        for fileURL in mediaFiles {
+            if referencedFilenames.contains(fileURL.lastPathComponent) {
+                continue
+            }
+            let modifiedDate: Date? = {
+                if let resourceDate = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                    return resourceDate
+                }
+                return (try? fileManager.attributesOfItem(atPath: fileURL.path)[.modificationDate]) as? Date
+            }()
+            if maxAge > 0, let modifiedDate, now.timeIntervalSince(modifiedDate) < maxAge {
+                continue
+            }
+            if (try? fileManager.removeItem(at: fileURL)) != nil {
+                removedCount += 1
+            }
+        }
+        return removedCount
+    }
+
+    private static func quarantineRawEnvelope(
+        at url: URL,
+        reason: String,
+        in container: RemSharedContainer,
+        fileManager: FileManager
+    ) {
+        let failedDir = container.failedCapturesDirectory
+        try? fileManager.createDirectory(at: failedDir, withIntermediateDirectories: true)
+
+        let baseName = url.lastPathComponent
+        let target = uniqueDestinationURL(in: failedDir, filename: baseName, fileManager: fileManager)
+        try? fileManager.moveItem(at: url, to: target)
+
+        let stem = target.deletingPathExtension().lastPathComponent
+        let reasonURL = uniqueDestinationURL(in: failedDir, filename: "\(stem).error.txt", fileManager: fileManager)
+        try? Data(reason.utf8).write(to: reasonURL, options: writeOptions)
+    }
+
+    private static func uniqueDestinationURL(
+        in directory: URL,
+        filename: String,
+        fileManager: FileManager
+    ) -> URL {
+        let initial = directory.appendingPathComponent(filename, isDirectory: false)
+        if !fileManager.fileExists(atPath: initial.path) {
+            return initial
+        }
+        let stem = (filename as NSString).deletingPathExtension
+        let ext = (filename as NSString).pathExtension
+        let suffix = UUID().uuidString.prefix(8)
+        let deduplicated = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+        return directory.appendingPathComponent(deduplicated, isDirectory: false)
+    }
+
+    private static func isSafePathComponent(_ component: String) -> Bool {
+        !component.isEmpty &&
+            !component.hasPrefix(".") &&
+            !component.contains("/") &&
+            !component.contains("\\") &&
+            !component.contains("..") &&
+            component == (component as NSString).lastPathComponent
     }
 
     private static func fileExtension(forMimeType mimeType: String) -> String {
@@ -270,6 +460,8 @@ public enum ShareCaptureDraftFormatter {
         public let sourceTitle: String?
     }
 
+    /// Builds the editable Share Sheet draft. Source URLs are kept out of `back` so toggling off
+    /// the "Include source link" pill cleanly omits the URL when `composeCardMarkdown` runs.
     public static func buildInitialDraft(
         text: String?,
         url: URL?,
@@ -283,19 +475,14 @@ public enum ShareCaptureDraftFormatter {
         let nonEmptyTitle = (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil
 
         let urlString = url?.absoluteString
-        let linkMarkdown: String? = {
-            guard let urlString else { return nil }
-            let label = nonEmptyTitle ?? url?.host ?? urlString
-            return "[\(escapeMarkdownLinkLabel(label))](\(urlString))"
-        }()
 
         // Text + URL (e.g. Safari selected quote or Notes excerpt with link)
-        if let quote = nonEmptyText, let linkMarkdown {
+        if let quote = nonEmptyText, let urlString {
             // If the shared text IS the URL itself, treat as URL-only.
             if quote == urlString {
                 return InitialDraft(
                     front: nonEmptyTitle ?? url?.host ?? quote,
-                    back: linkMarkdown,
+                    back: "",
                     sourceURL: urlString,
                     sourceTitle: nonEmptyTitle
                 )
@@ -303,14 +490,14 @@ public enum ShareCaptureDraftFormatter {
             if let title = nonEmptyTitle, title != quote {
                 return InitialDraft(
                     front: title,
-                    back: "> \(quote.replacingOccurrences(of: "\n", with: "\n> "))\n\n\(linkMarkdown)",
+                    back: "> \(quote.replacingOccurrences(of: "\n", with: "\n> "))",
                     sourceURL: urlString,
                     sourceTitle: title
                 )
             }
             return InitialDraft(
                 front: quote,
-                back: linkMarkdown,
+                back: "",
                 sourceURL: urlString,
                 sourceTitle: nonEmptyTitle
             )
@@ -327,10 +514,10 @@ public enum ShareCaptureDraftFormatter {
         }
 
         // URL only
-        if let linkMarkdown, let urlString {
+        if let urlString {
             return InitialDraft(
                 front: nonEmptyTitle ?? url?.host ?? urlString,
-                back: linkMarkdown,
+                back: "",
                 sourceURL: urlString,
                 sourceTitle: nonEmptyTitle
             )
@@ -350,7 +537,7 @@ public enum ShareCaptureDraftFormatter {
     }
 
     /// Composes final `front` and `back` Markdown during ingestion, attaching uploaded
-    /// `asset:<sha256>` images and preserving a source link if not already present.
+    /// `asset:<sha256>` images and appending a source link when `sourceURL` is provided.
     public static func composeCardMarkdown(
         front: String,
         back: String,
@@ -383,8 +570,8 @@ public enum ShareCaptureDraftFormatter {
            !resolvedBack.contains(sourceURL)
         {
             let label = sourceTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayLabel = (label?.isEmpty == false ? label! : sourceURL)
-            let link = "Source: [\(escapeMarkdownLinkLabel(displayLabel))](\(sourceURL))"
+            let displayLabel = (label?.isEmpty == false ? label! : (URL(string: sourceURL)?.host ?? sourceURL))
+            let link = "Source: [\(escapeMarkdownLinkLabel(displayLabel))](\(formatMarkdownLinkDestination(sourceURL)))"
             resolvedBack = resolvedBack.isEmpty ? link : "\(resolvedBack)\n\n\(link)"
         }
 
@@ -396,8 +583,24 @@ public enum ShareCaptureDraftFormatter {
     }
 
     private static func escapeMarkdownLinkLabel(_ text: String) -> String {
-        text
+        let collapsed = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed
+            .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[")
             .replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    private static func formatMarkdownLinkDestination(_ rawURL: String) -> String {
+        let sanitized = rawURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "<", with: "%3C")
+            .replacingOccurrences(of: ">", with: "%3E")
+            .replacingOccurrences(of: " ", with: "%20")
+        return "<\(sanitized)>"
     }
 }
