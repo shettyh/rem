@@ -22,6 +22,8 @@ enum RemColor {
         light: UIColor(hex: 0x5A47E8, alpha: 0.10),
         dark: UIColor(hex: 0x8174FF, alpha: 0.16)
     )
+    /// High-contrast accent foreground for inline search highlights over `accentTint` (>= 4.5:1 in both modes).
+    static let searchHighlightText = dynamic(light: 0x4A39D6, dark: 0xB8AEFF)
 
     static let codeBg = dynamic(light: 0x1E1E22, dark: 0x0E0C0B)
     static let codeFg = Color(uiColor: UIColor(hex: 0xECEAF6))

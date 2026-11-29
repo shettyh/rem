@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		026A1F86F2FDF2DF243503D2 /* QuickCaptureSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */; };
 		0303842D6C1469AC1E81D9E4 /* DeckImportPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEEE13BB2D2C63F8A1B520C0 /* DeckImportPresenter.swift */; };
+		04A1A3A1BC3D12BFE282931B /* SyncPokeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A535D863BBC4FDBAAD5CF4E5 /* SyncPokeClient.swift */; };
 		07359559E477945E46C39210 /* NewDeckSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 872ED05E3BF79C8E15E1BFD3 /* NewDeckSheet.swift */; };
 		0DDAD341758AB938466D3415 /* rem_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0B6EAAC09D301BB681E301 /* rem_ffi.swift */; };
 		11463BFEC7C471AC6282A1FB /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D1815B3EB1508F3BED353BD /* AppState.swift */; };
@@ -28,6 +29,7 @@
 		7556F594E668E98E3AD6A61C /* ImageLightboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E11D38FDBD7F3BF4C3891B /* ImageLightboxView.swift */; };
 		7847E21ADEB515B1E9B67B67 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23A9B47C22CFA16FA06F8D2 /* TodayView.swift */; };
 		81401AD06D3E3EC74CE48206 /* FirstRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39DE67B932E46F12BFE3E215 /* FirstRunView.swift */; };
+		862619F48CAC7CA61693437B /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7C6EFCE09D515EB7EB3A1D /* SearchView.swift */; };
 		8CF14AAF03B1A4832A829AF3 /* RemTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ABC582F7419B4F3FEFD0AA8 /* RemTokens.swift */; };
 		9586A4D03F68B7E927B2FC07 /* AuthenticationServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1D83B33D3DD6D4646C9D8E7 /* AuthenticationServices.framework */; };
 		9AAEB4BD8DCC064FC16EF4AF /* ImageOcclusionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534AC0D3F195EC3564582F59 /* ImageOcclusionView.swift */; };
@@ -37,7 +39,6 @@
 		B4AC627A03E5CC15B940ED53 /* RemPremium.storekit in Resources */ = {isa = PBXBuildFile; fileRef = D71278DB08B3D3BDFAEBD87B /* RemPremium.storekit */; };
 		B55EBD4B3D524BD59F1A46B2 /* ReviewScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E47F2E81FEB1CEAD6E46CA /* ReviewScreen.swift */; };
 		B57A53243BF8D80F1E4FEDD1 /* DecksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA01A89644F04D2536A7AC3D /* DecksView.swift */; };
-		B8E3D1F27A6C39208D4E1B21 /* SyncPokeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9F4E2C18B7D40319E5F2A10 /* SyncPokeClient.swift */; };
 		BA683193E62377A9CB644FAC /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E2AEDEFBEE449696BAAEA397 /* UserNotifications.framework */; };
 		BC5481300B1E21BB8D4BB204 /* DeckOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36855D285827CEB531DABB0B /* DeckOptionsSheet.swift */; };
 		BD2A8231712350E735F56878 /* CardProvenanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6176CB006FFE48B03DA615 /* CardProvenanceView.swift */; };
@@ -49,6 +50,7 @@
 		F705E41584E290A7FC6DFF96 /* DeckDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC30A16A1E8B9680802B58F /* DeckDetailView.swift */; };
 		F886E6947EB0096CB8F11598 /* ReviewMenuSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BC6D748FA17C66ACFB88297 /* ReviewMenuSheet.swift */; };
 		FA82F87A75D3E2E76B8583A7 /* RemCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = E7C4717F9816E2B76DD12439 /* RemCore.xcframework */; };
+		FB67E645544E02D0D8CA705C /* CardSearchSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5059F098A12015D3666EFC9E /* CardSearchSupport.swift */; };
 		FBDCF55221BFF338F38F94DB /* AuthSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63FD9975AC3D5F1809A91781 /* AuthSessionManager.swift */; };
 		FDF6ECD3BE9DDA2776C2A7BE /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A84A243D48ABBD2F8C18E812 /* RootTabView.swift */; };
 /* End PBXBuildFile section */
@@ -76,8 +78,10 @@
 		45A7817A74416657B56AF9B8 /* DeckTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckTree.swift; sourceTree = "<group>"; };
 		492A290EEEEE6A290D56073D /* MarkdownTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTextEditor.swift; sourceTree = "<group>"; };
 		4ABC582F7419B4F3FEFD0AA8 /* RemTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemTokens.swift; sourceTree = "<group>"; };
+		5059F098A12015D3666EFC9E /* CardSearchSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardSearchSupport.swift; sourceTree = "<group>"; };
 		523C20E8C6C0E5941D8ABA9D /* RemAppTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RemAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		534AC0D3F195EC3564582F59 /* ImageOcclusionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageOcclusionView.swift; sourceTree = "<group>"; };
+		5F7C6EFCE09D515EB7EB3A1D /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		63FD9975AC3D5F1809A91781 /* AuthSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionManager.swift; sourceTree = "<group>"; };
 		6564B229B20BA26BC37F4291 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		65C674A494879C0641B3B50C /* StoreKitTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKitTest.framework; path = System/Library/Frameworks/StoreKitTest.framework; sourceTree = SDKROOT; };
@@ -91,8 +95,8 @@
 		A0621EFAD1B2EA7FDF89398A /* RemApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RemApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1D83B33D3DD6D4646C9D8E7 /* AuthenticationServices.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AuthenticationServices.framework; path = System/Library/Frameworks/AuthenticationServices.framework; sourceTree = SDKROOT; };
 		A23A9B47C22CFA16FA06F8D2 /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayView.swift; sourceTree = "<group>"; };
+		A535D863BBC4FDBAAD5CF4E5 /* SyncPokeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPokeClient.swift; sourceTree = "<group>"; };
 		A84A243D48ABBD2F8C18E812 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
-		A9F4E2C18B7D40319E5F2A10 /* SyncPokeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPokeClient.swift; sourceTree = "<group>"; };
 		AA8613AEACCC074B9C549649 /* PremiumPaywallSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PremiumPaywallSheet.swift; sourceTree = "<group>"; };
 		B297A224C7F01BD19A9EB8D7 /* RemAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemAppTests.swift; sourceTree = "<group>"; };
 		B61826F3FB259AB3054EB2B6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -192,6 +196,7 @@
 				B51DA2025556FF01C93B4A22 /* Decks */,
 				2770B69EA9EEB6D724ED3B54 /* Onboarding */,
 				23D42F09FBF8CCFA1FF46E0F /* Review */,
+				7ABCDE5AA189F357E15273A2 /* Search */,
 				CEDCBD456F243AD7537C30F2 /* Settings */,
 				5FC2980807BD060CE9A43A62 /* Stats */,
 				37112E6D9854C1E693F6AA42 /* Today */,
@@ -207,7 +212,7 @@
 				82581381AD6AC6E10D3D734B /* RemApp.swift */,
 				38E2DD644390DD61851BB031 /* RemStore.swift */,
 				A84A243D48ABBD2F8C18E812 /* RootTabView.swift */,
-				A9F4E2C18B7D40319E5F2A10 /* SyncPokeClient.swift */,
+				A535D863BBC4FDBAAD5CF4E5 /* SyncPokeClient.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -271,6 +276,15 @@
 				C0B5D51284B8679AB6F6CDE7 /* Theme */,
 			);
 			path = RemApp;
+			sourceTree = "<group>";
+		};
+		7ABCDE5AA189F357E15273A2 /* Search */ = {
+			isa = PBXGroup;
+			children = (
+				5059F098A12015D3666EFC9E /* CardSearchSupport.swift */,
+				5F7C6EFCE09D515EB7EB3A1D /* SearchView.swift */,
+			);
+			path = Search;
 			sourceTree = "<group>";
 		};
 		B44BFB3363CB95F65395A2CD /* Resources */ = {
@@ -448,6 +462,7 @@
 				D993148BD033563EA25808C0 /* AssetImageCache.swift in Sources */,
 				FBDCF55221BFF338F38F94DB /* AuthSessionManager.swift in Sources */,
 				BD2A8231712350E735F56878 /* CardProvenanceView.swift in Sources */,
+				FB67E645544E02D0D8CA705C /* CardSearchSupport.swift in Sources */,
 				37E048EB88E2A7CCECE85E69 /* ClozeAndMathRenderer.swift in Sources */,
 				17EE05E8532AACA44DB6FC79 /* CustomStudySheet.swift in Sources */,
 				F705E41584E290A7FC6DFF96 /* DeckDetailView.swift in Sources */,
@@ -472,10 +487,11 @@
 				F886E6947EB0096CB8F11598 /* ReviewMenuSheet.swift in Sources */,
 				B55EBD4B3D524BD59F1A46B2 /* ReviewScreen.swift in Sources */,
 				FDF6ECD3BE9DDA2776C2A7BE /* RootTabView.swift in Sources */,
+				862619F48CAC7CA61693437B /* SearchView.swift in Sources */,
 				5F55AE7919E11A6C0BBDD818 /* SettingsView.swift in Sources */,
 				1C57FC6B61E61725F7433B5E /* StatsView.swift in Sources */,
 				702FC76F9081A6EC69B8323B /* StoreKitManager.swift in Sources */,
-				B8E3D1F27A6C39208D4E1B21 /* SyncPokeClient.swift in Sources */,
+				04A1A3A1BC3D12BFE282931B /* SyncPokeClient.swift in Sources */,
 				7847E21ADEB515B1E9B67B67 /* TodayView.swift in Sources */,
 				0DDAD341758AB938466D3415 /* rem_ffi.swift in Sources */,
 			);

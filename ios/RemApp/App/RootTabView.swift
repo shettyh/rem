@@ -1,36 +1,81 @@
 import SwiftUI
 
-/// Native iOS `TabView` with 4 top-level tabs (`Today`, `Decks`, `Stats`, `Settings`).
+/// Native iOS `TabView` with 4 primary tabs (`Today`, `Decks`, `Stats`, `Settings`)
+/// plus a dedicated `Search` tab using `Tab(role: .search)` on iOS 18+ (detached
+/// floating Liquid Glass search pill on iOS 26+).
 /// Quick Capture (`+`) lives in the native navigation bar toolbar.
 struct RootTabView: View {
     @Bindable var appState: AppState
 
     var body: some View {
-        TabView(selection: $appState.selectedTab) {
-            TodayView(appState: appState)
-                .tabItem {
-                    Label("Today", systemImage: "calendar")
-                }
-                .tag(RemTab.today)
+        Group {
+            if #available(iOS 18.0, *) {
+                TabView(selection: $appState.selectedTab) {
+                    Tab("Today", systemImage: "calendar", value: RemTab.today) {
+                        TodayView(appState: appState)
+                    }
 
-            DecksView(appState: appState)
-                .tabItem {
-                    Label("Decks", systemImage: "rectangle.stack")
-                }
-                .tag(RemTab.decks)
+                    Tab("Decks", systemImage: "rectangle.stack", value: RemTab.decks) {
+                        DecksView(appState: appState)
+                    }
 
-            StatsView(appState: appState)
-                .tabItem {
-                    Label("Stats", systemImage: "chart.bar")
-                }
-                .tag(RemTab.stats)
+                    Tab("Stats", systemImage: "chart.bar", value: RemTab.stats) {
+                        StatsView(appState: appState)
+                    }
 
-            SettingsView(appState: appState)
-                .tabItem {
-                    Label("Settings", systemImage: "gearshape")
+                    Tab("Settings", systemImage: "gearshape", value: RemTab.settings) {
+                        SettingsView(appState: appState)
+                    }
+
+                    Tab(value: RemTab.search, role: .search) {
+                        SearchView(appState: appState)
+                    }
                 }
-                .tag(RemTab.settings)
+                .modifier(SearchTabActivationModifier())
+            } else {
+                TabView(selection: $appState.selectedTab) {
+                    TodayView(appState: appState)
+                        .tabItem {
+                            Label("Today", systemImage: "calendar")
+                        }
+                        .tag(RemTab.today)
+
+                    DecksView(appState: appState)
+                        .tabItem {
+                            Label("Decks", systemImage: "rectangle.stack")
+                        }
+                        .tag(RemTab.decks)
+
+                    StatsView(appState: appState)
+                        .tabItem {
+                            Label("Stats", systemImage: "chart.bar")
+                        }
+                        .tag(RemTab.stats)
+
+                    SettingsView(appState: appState)
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .tag(RemTab.settings)
+
+                    SearchView(appState: appState)
+                        .tabItem {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .tag(RemTab.search)
+                }
+            }
         }
         .tint(RemColor.accent)
+    }
+}
+
+private struct SearchTabActivationModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabViewSearchActivation(.searchTabSelection)
+        } else {
+            content
+        }
     }
 }

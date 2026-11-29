@@ -2140,4 +2140,144 @@ final class RemAppTests: XCTestCase {
         XCTAssertTrue(CardSearchResultMeta.matchesDeck(name: "Rust::Memory", query: "Rust Memory"))
         XCTAssertFalse(CardSearchResultMeta.matchesDeck(name: "Rust::Memory", query: "SQL Memory"))
     }
+
+    func testSearchHighlightingWindowedSnippetAndDeckTerms() {
+        // Windowed snippet keeps short text intact.
+        let short = "Raft consensus protocol"
+        XCTAssertEqual(CardSearchResultMeta.windowedSnippet(short, terms: ["raft"], maxLength: 60), short)
+
+        // Windowed snippet centers around a deep match and strictly respects maxLength even with both ellipses.
+        let deepText = String(repeating: "prefix context words ", count: 8)
+            + "Write-Ahead Logging guarantees durability across sudden power loss "
+            + String(repeating: "trailing explanation words ", count: 6)
+        let windowed = CardSearchResultMeta.windowedSnippet(deepText, terms: ["durability"], maxLength: 70)
+        XCTAssertTrue(windowed.hasPrefix("…"))
+        XCTAssertTrue(windowed.hasSuffix("…"))
+        XCTAssertTrue(windowed.localizedCaseInsensitiveContains("durability"))
+        XCTAssertLessThanOrEqual(windowed.count, 70)
+
+        // Early match truncates cleanly from the end without leading ellipsis.
+        let earlyText = "Raft leader election requires a majority quorum " + String(repeating: "extra detail ", count: 12)
+        let earlyWindow = CardSearchResultMeta.windowedSnippet(earlyText, terms: ["raft"], maxLength: 50)
+        XCTAssertFalse(earlyWindow.hasPrefix("…"))
+        XCTAssertTrue(earlyWindow.hasSuffix("…"))
+        XCTAssertTrue(earlyWindow.localizedCaseInsensitiveContains("raft"))
+        XCTAssertLessThanOrEqual(earlyWindow.count, 50)
+
+        // Highlight ranges merge overlapping hyphenated terms and handle Unicode safely.
+        let terms = CardSearchResultMeta.searchTerms(from: "write-ahead")
+        XCTAssertEqual(terms, ["write-ahead", "ahead", "write"])
+        let ranges = CardSearchResultMeta.highlightRanges(
+            in: "Use Write-Ahead Logging (write ahead)",
+            terms: terms
+        )
+        XCTAssertEqual(ranges.count, 3)
+        let matchedSubstrings = ranges.map { String("Use Write-Ahead Logging (write ahead)"[$0]) }
+        XCTAssertEqual(matchedSubstrings, ["Write-Ahead", "write", "ahead"])
+
+        // iOS Smart Punctuation (curly quotes/apostrophes) splits tokens and matches typographic apostrophes.
+        let smartTerms = CardSearchResultMeta.searchTerms(from: "\u{201C}don\u{2019}t\u{201D} panic")
+        XCTAssertEqual(smartTerms, ["don't", "panic"])
+        let smartHighlight = CardSearchResultMeta.highlightRanges(
+            in: "Don\u{2019}t panic when a leader steps down.",
+            terms: smartTerms
+        )
+        XCTAssertEqual(smartHighlight.count, 2)
+        XCTAssertTrue(CardSearchResultMeta.matchesDeck(name: "Systems::Newton's Laws", query: "Systems Newton\u{2019}s"))
+        XCTAssertTrue(CardSearchResultMeta.matchesDeck(name: "Systems::Distributed", query: "\u{201C}Systems\u{201D} Distributed"))
+
+        // Unicode strings with case-folding length differences (Turkish İ, emoji) never crash.
+        let unicodeText = "🚀 İstanbul café RAFT protocol"
+        let unicodeAttr = CardSearchResultMeta.highlighted(unicodeText, terms: ["raft", "café"])
+        XCTAssertEqual(String(unicodeAttr.characters), unicodeText)
+        let highlightedRuns = unicodeAttr.runs.filter { $0.backgroundColor != nil }
+        XCTAssertEqual(highlightedRuns.count, 2)
+
+        // Deck path highlight terms normalize :: to " / " and preserve parts longest-first.
+        let deckTerms = CardSearchResultMeta.deckHighlightTerms(from: "Systems::Distributed")
+        XCTAssertEqual(deckTerms.first, "Systems / Distributed")
+        XCTAssertTrue(deckTerms.contains("Distributed"))
+        XCTAssertTrue(deckTerms.contains("Systems"))
+
+        // Code punctuation queries stay intact as a single literal search term.
+        XCTAssertEqual(CardSearchResultMeta.searchTerms(from: "foo_bar()"), ["foo_bar()"])
+    }
+
+    @MainActor
+    func testSearchTabAndHighlightedRowsRenderInLightAndDarkModes() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now: Int64 = 1_763_720_000_000
+        let appState = AppState(store: store)
+        let initialVersion = appState.dataVersion
+        let deck = try await store.createDeck(name: "Systems::Distributed", color: "#5a47e8", nowMs: now)
+        let card = try await store.createCard(
+            deckId: deck.id,
+            front: "In Raft, when can a candidate win an election?",
+            back: "Only if its log is at least as up-to-date as a majority.",
+            tags: ["raft", "consensus"],
+            nowMs: now + 10
+        )
+        await appState.refreshAll()
+        XCTAssertGreaterThan(appState.dataVersion, initialVersion)
+
+        let phoneSize = CGSize(width: 393, height: 852)
+
+        // 1. RootTabView on Today tab (verifies Search tab chrome in light & dark mode).
+        appState.selectedTab = .today
+        let rootTodayLight = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: phoneSize,
+            interfaceStyle: .light,
+            settleMs: 220
+        )
+        let rootTodayDark = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: phoneSize,
+            interfaceStyle: .dark,
+            settleMs: 220
+        )
+        let rootTodayLightLum = try inspectRenderedImage(rootTodayLight, expectedSize: phoneSize, label: "RootTabView.today(light)")
+        let rootTodayDarkLum = try inspectRenderedImage(rootTodayDark, expectedSize: phoneSize, label: "RootTabView.today(dark)")
+        XCTAssertGreaterThan(rootTodayLightLum, rootTodayDarkLum + 40)
+        exportScreenshotIfConfigured(rootTodayLight, filename: "ios-root-today-with-search-tab.png")
+
+        // 2. RootTabView on Search tab (verifies SearchView empty / Jump to deck state).
+        appState.selectedTab = .search
+        let rootSearchLight = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: phoneSize,
+            interfaceStyle: .light,
+            settleMs: 220
+        )
+        let rootSearchDark = await renderWithHostingController(
+            RootTabView(appState: appState),
+            size: phoneSize,
+            interfaceStyle: .dark,
+            settleMs: 220
+        )
+        let rootSearchLightLum = try inspectRenderedImage(rootSearchLight, expectedSize: phoneSize, label: "RootTabView.search(light)")
+        let rootSearchDarkLum = try inspectRenderedImage(rootSearchDark, expectedSize: phoneSize, label: "RootTabView.search(dark)")
+        XCTAssertGreaterThan(rootSearchLightLum, rootSearchDarkLum + 40)
+        exportScreenshotIfConfigured(rootSearchLight, filename: "ios-root-search-tab-light.png")
+        exportScreenshotIfConfigured(rootSearchDark, filename: "ios-root-search-tab-dark.png")
+
+        // 3. Highlighted CardSearchResultRow renders cleanly in light & dark mode.
+        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color)
+        let entry = CardSearchEntry(hit: hit, meta: CardSearchResultMeta.build(hit: hit, query: "raft"))
+        let rowView = CardSearchResultRow(entry: entry) {}
+            .padding(16)
+            .background(RemColor.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(RemColor.groupedBg)
+        let rowLight = renderWithImageRenderer(rowView, size: phoneSize, colorScheme: .light)
+        let rowDark = renderWithImageRenderer(rowView, size: phoneSize, colorScheme: .dark)
+        _ = try inspectRenderedImage(rowLight, expectedSize: phoneSize, label: "CardSearchResultRow(light)")
+        _ = try inspectRenderedImage(rowDark, expectedSize: phoneSize, label: "CardSearchResultRow(dark)")
+        if let rowLight { exportScreenshotIfConfigured(rowLight, filename: "ios-search-row-light.png") }
+        if let rowDark { exportScreenshotIfConfigured(rowDark, filename: "ios-search-row-dark.png") }
+    }
 }

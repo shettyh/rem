@@ -412,6 +412,10 @@ struct DeckDetailView: View {
             }
         }
         .onAppear {
+            if deckSummary == nil && appState.todaySummary != nil {
+                dismiss()
+                return
+            }
             appState.activeDeckId = deckId
             Task { await loadCards() }
         }
@@ -441,7 +445,6 @@ struct DeckDetailView: View {
             Button(deleteCopy.confirmLabel, role: .destructive) {
                 Task {
                     await appState.deleteDeck(id: deckId)
-                    dismiss()
                 }
             }
             Button("Cancel", role: .cancel) {}

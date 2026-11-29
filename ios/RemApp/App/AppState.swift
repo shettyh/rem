@@ -7,6 +7,7 @@ enum RemTab: Hashable {
     case decks
     case stats
     case settings
+    case search
 }
 
 struct CustomStudySpec {
@@ -92,6 +93,7 @@ final class AppState {
     var decks: [DeckDto] = []
     var syncStatus: SyncStatusDto?
     var storageSummary: StorageSummaryDto?
+    var dataVersion: Int = 0
 
     var isLoading: Bool = true
     var isSyncing: Bool = false
@@ -273,6 +275,7 @@ final class AppState {
             self.decks = fetchedDecks
             self.syncStatus = status
             self.storageSummary = storage
+            self.dataVersion &+= 1
             if status.signedIn, let accountId = status.accountId {
                 if self.entitlement == nil,
                    let cached = Self.loadCachedEntitlement(for: accountId) {
