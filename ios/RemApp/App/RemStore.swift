@@ -542,14 +542,16 @@ actor RemStore {
     /// Drains any queued captures written by `RemShareExtension` into SQLite cleanly and
     /// removes each queue entry (and its sidecar media files) only after card creation succeeds.
     ///
-    /// - Missing/unreadable attachment files fail the capture rather than silently dropping images.
+    /// - Missing/unreadable attachment files fail and quarantine the capture rather than silently dropping images.
     /// - Any assets uploaded before a failure are swept via `sweepOrphanAssets()`.
     /// - Capture IDs are recorded persistently next to the DB to prevent duplicate cards on retry.
+    /// - Stale orphan media left in `pending-captures/media/` is swept after draining.
     func ingestPendingShareCaptures(
         from container: RemSharedContainer? = RemSharedContainer.live(),
         nowMs: Int64 = RemStore.nowMs()
     ) throws -> ShareCaptureIngestionResult {
         guard let container else { return .empty }
+        defer { _ = ShareCaptureQueue.sweepOrphanMedia(in: container) }
         let pending = ShareCaptureQueue.listPending(in: container)
         guard !pending.isEmpty else { return .empty }
 
@@ -613,6 +615,11 @@ actor RemStore {
                 if !uploadedAssets.isEmpty {
                     _ = try? client.sweepOrphanAssets()
                 }
+                ShareCaptureQueue.quarantine(
+                    capture: capture,
+                    reason: error.localizedDescription,
+                    in: container
+                )
                 failedCaptures += 1
             }
         }

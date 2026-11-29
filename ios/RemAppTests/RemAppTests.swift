@@ -3567,8 +3567,14 @@ final class RemAppTests: XCTestCase {
         let cardsAfterFailure = try await store.listCards(deckId: deck.id)
         XCTAssertTrue(cardsAfterFailure.isEmpty)
 
-        // Clean up the broken capture before testing retry dedupe.
-        ShareCaptureQueue.remove(capture: brokenCapture, in: container)
+        // Failing capture must be quarantined into failed/ so it does not loop on next foreground.
+        XCTAssertTrue(ShareCaptureQueue.listPending(in: container).isEmpty)
+        let failedNames = try FileManager.default.contentsOfDirectory(
+            at: container.failedCapturesDirectory,
+            includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertTrue(failedNames.contains("broken-cap-1.json"))
+        XCTAssertTrue(failedNames.contains("broken-cap-1.error.txt"))
 
         // 2. Retry deduplication: ingest cap-dedupe-1, then re-enqueue the exact same ID (simulating crash before remove)
         // and reopen a fresh RemStore on the same SQLite DB -> must NOT create a duplicate card!
