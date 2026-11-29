@@ -11,7 +11,14 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        file_open::handle_second_instance_args(app, &args, &cwd);
+    }));
+
+    builder
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -174,5 +181,16 @@ mod tests {
             assert_eq!(assoc["role"], "Viewer");
             assert_eq!(assoc["rank"], "Alternate");
         }
+    }
+
+    #[test]
+    fn default_capability_enables_notification_permission() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let perms = cap["permissions"].as_array().unwrap();
+        assert!(
+            perms.iter().any(|p| p == "notification:default"),
+            "capabilities/default.json must grant notification:default"
+        );
     }
 }

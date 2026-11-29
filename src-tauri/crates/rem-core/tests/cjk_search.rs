@@ -651,6 +651,125 @@ fn adversarial_unclosed_braces_and_backticks_stay_linear_time() {
     assert!(!hit_ids(&collection, "にほん", None).is_empty());
 }
 
+#[test]
+fn prose_punctuation_cloze_boundaries_unmatched_backticks_and_nfd_kana_match_via_fts() {
+    let temp = tempdir().unwrap();
+    let collection = Collection::open(temp.path().join("regressions.sqlite3")).unwrap();
+    let deck = collection.create_deck("Regressions", NOW).unwrap();
+
+    // M1: Furigana + Chinese prose punctuation queries stay on FTS5.
+    let furi_card = collection
+        .create_card(
+            &deck.id,
+            "{答|こた}え — {日本|にほん}{語|ご} N5",
+            "Answer for Japanese N5",
+            vec![],
+            NOW + 1,
+        )
+        .unwrap();
+    let zh_book = collection
+        .create_card(
+            &deck.id,
+            "《红楼梦》是中国古典名著",
+            "Dream of the Red Chamber",
+            vec![],
+            NOW + 2,
+        )
+        .unwrap();
+
+    assert_eq!(
+        hit_ids(&collection, "答え?", None),
+        vec![furi_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "日本語 (N5)", None),
+        vec![furi_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "“答え”", None),
+        vec![furi_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "《红楼梦》", None),
+        vec![zh_book.id.clone()]
+    );
+
+    // M2: Unmatched backtick before a fenced code block or blank-line break does not swallow furigana.
+    let backtick_card = collection
+        .create_card(
+            &deck.id,
+            "Note with stray ` and {桜|さくら}\n```\nlet x = `{隠|かく}す`;\n```\n\nNext paragraph ` and {月|つき}",
+            "Cherry blossom and moon",
+            vec![],
+            NOW + 3,
+        )
+        .unwrap();
+    assert_eq!(
+        hit_ids(&collection, "さくら", None),
+        vec![backtick_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "つき", None),
+        vec![backtick_card.id.clone()]
+    );
+    // Furigana inside the fenced code block remains literal (not expanded across `{隠|かく}す`).
+    assert!(hit_ids(&collection, "隠す", None).is_empty());
+
+    // M4: Cloze boundaries unwrap before CJK/furigana FTS indexing.
+    let cloze_cards = collection
+        .create_card_or_cloze(
+            &deck.id,
+            "{{c1::{東京|とうきょう}::日本の都市}}は{{c2::{首都|しゅと}}}です",
+            "Tokyo is the capital",
+            vec![],
+            NOW + 4,
+        )
+        .unwrap();
+    assert_eq!(cloze_cards.len(), 2);
+    assert_eq!(hit_ids(&collection, "東京は首都です", None).len(), 2);
+    assert_eq!(
+        hit_ids(&collection, "とうきょうはしゅとです", None).len(),
+        2
+    );
+    assert_eq!(hit_ids(&collection, "日本の都市", None).len(), 2);
+
+    // Low: NFD and NFC Japanese voiced/semi-voiced kana match interchangeably.
+    let nfd_card = collection
+        .create_card(
+            &deck.id,
+            "か\u{3099}っこうて\u{3099}は\u{309A}んを食へ\u{3099}る",
+            "Eat bread at school",
+            vec![],
+            NOW + 5,
+        )
+        .unwrap();
+    let nfc_card = collection
+        .create_card(
+            &deck.id,
+            "バイオリンとピアノ",
+            "Violin and piano",
+            vec![],
+            NOW + 6,
+        )
+        .unwrap();
+    assert_eq!(
+        hit_ids(&collection, "がっこうでぱん", None),
+        vec![nfd_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "か\u{3099}っこう", None),
+        vec![nfd_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "ハ\u{3099}イオリン", None),
+        vec![nfc_card.id.clone()]
+    );
+    assert_eq!(
+        hit_ids(&collection, "ヒ\u{309A}アノ", None),
+        vec![nfc_card.id.clone()]
+    );
+}
+
 fn cjk_char_strategy() -> impl Strategy<Value = char> {
     prop_oneof![
         Just('日'),

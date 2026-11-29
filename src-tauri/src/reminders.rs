@@ -1,6 +1,7 @@
 use rem_core::Collection;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,85 +47,28 @@ where
     })
 }
 
-#[cfg(target_os = "macos")]
-fn send_os_notification(title: &str, body: &str) -> Result<(), String> {
-    let status = std::process::Command::new("/usr/bin/osascript")
-        .arg("-e")
-        .arg("on run argv")
-        .arg("-e")
-        .arg("display notification (item 2 of argv) with title (item 1 of argv)")
-        .arg("-e")
-        .arg("end run")
-        .arg("--")
-        .arg(title)
-        .arg(body)
-        .status()
-        .map_err(|err| format!("failed to launch osascript: {err}"))?;
-    if !status.success() {
-        return Err(format!("osascript exited with status {status}"));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn send_os_notification(title: &str, body: &str) -> Result<(), String> {
-    let status = std::process::Command::new("notify-send")
-        .arg("--app-name=rem")
-        .arg("--")
-        .arg(title)
-        .arg(body)
-        .status()
-        .map_err(|err| format!("failed to launch notify-send: {err}"))?;
-    if !status.success() {
-        return Err(format!("notify-send exited with status {status}"));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn send_os_notification(title: &str, body: &str) -> Result<(), String> {
-    let script = r#"
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$t = [System.Security.SecurityElement]::Escape($env:REM_NOTIFY_TITLE)
-$b = [System.Security.SecurityElement]::Escape($env:REM_NOTIFY_BODY)
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$b</text></binding></visual></toast>")
-$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.shettyh.rem').Show($toast)
-"#;
-    let status = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .env("REM_NOTIFY_TITLE", title)
-        .env("REM_NOTIFY_BODY", body)
-        .status()
-        .map_err(|err| format!("failed to launch powershell notification: {err}"))?;
-    if !status.success() {
-        return Err(format!(
-            "powershell notification exited with status {status}"
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn send_os_notification(_title: &str, _body: &str) -> Result<(), String> {
-    Err("Desktop notifications are not supported on this platform.".to_owned())
+fn send_os_notification(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| format!("failed to send desktop notification: {err}"))
 }
 
 #[tauri::command]
-pub fn reminder_notify_due(
-    collection: State<'_, Collection>,
+pub async fn reminder_notify_due(
+    app: AppHandle,
     now: i64,
 ) -> Result<ReminderDispatchResult, String> {
-    handle_notify_due_with(&collection, now, send_os_notification)
+    tauri::async_runtime::spawn_blocking(move || {
+        let collection = app.state::<Collection>();
+        handle_notify_due_with(&collection, now, |title, body| {
+            send_os_notification(&app, title, body)
+        })
+    })
+    .await
+    .map_err(|err| format!("reminder task failed: {err}"))?
 }
 
 #[cfg(test)]
@@ -269,6 +213,21 @@ mod tests {
             }
         );
         assert!(delivered.is_empty());
+    }
+
+    #[test]
+    fn delivery_error_propagates_to_caller_instead_of_reporting_sent() {
+        let tmp = TempCollection::new("delivery-error");
+        let deck = tmp.collection.create_deck("Japanese", NOW).unwrap();
+        tmp.collection
+            .create_card(&deck.id, "猫", "cat", vec![], NOW)
+            .unwrap();
+
+        let err = handle_notify_due_with(&tmp.collection, NOW, |_t, _b| {
+            Err("notification permission denied".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(err, "notification permission denied");
     }
 
     #[test]

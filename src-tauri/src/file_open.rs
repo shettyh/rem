@@ -1,16 +1,15 @@
 use rem_core::{ApkgImportPreview, ApkgImportResult, Collection};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::State;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub const OPEN_APKG_EVENT: &str = "rem://open-apkg";
 const MAX_APKG_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_INITIAL_READ_CAPACITY: usize = 8 * 1024 * 1024;
 const MAX_TRACKED_FILES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -26,10 +25,12 @@ struct OpenFileQueue {
     next_id: u64,
     pending: VecDeque<OpenedApkgFile>,
     approved: HashMap<String, PathBuf>,
+    in_flight: HashSet<String>,
 }
 
 /// Coordinates OS file-open handoff (cold-start CLI args / macOS `RunEvent::Opened`
-/// and warm-start open events) without exposing arbitrary filesystem paths to the webview.
+/// and warm-start open / single-instance events) without exposing arbitrary filesystem
+/// paths to the webview.
 #[derive(Default)]
 pub struct OpenFileState {
     inner: Mutex<OpenFileQueue>,
@@ -43,11 +44,29 @@ impl OpenFileState {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.ingest_cli_args_with_base(args, None)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    /// Parses CLI arguments relative to an optional `base_dir` (e.g. a second instance's
+    /// working directory) and returns each queued entry along with whether the frontend is
+    /// already ready to receive an immediate event emission.
+    pub fn ingest_cli_args_with_base<I, S>(
+        &self,
+        args: I,
+        base_dir: Option<&Path>,
+    ) -> Vec<(OpenedApkgFile, bool)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let mut accepted = Vec::new();
         for arg in args {
-            if let Some(path) = parse_cli_arg_path(arg.as_ref()) {
-                if let Some((entry, _)) = self.enqueue_path(path) {
-                    accepted.push(entry);
+            if let Some(path) = parse_cli_arg_path_with_base(arg.as_ref(), base_dir) {
+                if let Some(item) = self.enqueue_path(path) {
+                    accepted.push(item);
                 }
             }
         }
@@ -62,6 +81,13 @@ impl OpenFileState {
         if !is_supported_anki_package_path(&path) {
             return None;
         }
+        let display_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let path = absolutize_path(path, None);
+
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(existing) = guard
@@ -74,21 +100,34 @@ impl OpenFileState {
         }
 
         if guard.approved.len() >= MAX_TRACKED_FILES {
-            if let Some(oldest) = guard.pending.pop_front() {
-                guard.approved.remove(&oldest.id);
-            } else if let Some(first_key) = guard.approved.keys().next().cloned() {
-                guard.approved.remove(&first_key);
+            if let Some(pos) = guard
+                .pending
+                .iter()
+                .position(|entry| !guard.in_flight.contains(&entry.id))
+            {
+                if let Some(oldest) = guard.pending.remove(pos) {
+                    guard.approved.remove(&oldest.id);
+                }
+            } else if let Some(evict_key) = guard
+                .approved
+                .keys()
+                .find(|key| !guard.in_flight.contains(*key))
+                .cloned()
+            {
+                guard.approved.remove(&evict_key);
             }
         }
 
         guard.next_id += 1;
         let id = format!("open-apkg-{}", guard.next_id);
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("deck.apkg")
-            .to_owned();
+        let file_name = display_name
+            .or_else(|| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "deck.apkg".to_owned());
         let entry = OpenedApkgFile {
             id: id.clone(),
             file_name,
@@ -118,11 +157,72 @@ impl OpenFileState {
             .ok_or_else(|| "Opened Anki package handle is no longer valid.".to_owned())
     }
 
+    /// Atomically marks `id` as in-flight for import and returns its approved path.
+    ///
+    /// Prevents concurrent double-import of the same handle across async worker threads.
+    pub fn begin_import(&self, id: &str) -> Result<PathBuf, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.in_flight.contains(id) {
+            return Err("Anki package import is already in progress.".to_owned());
+        }
+        let path = guard
+            .approved
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Opened Anki package handle is no longer valid.".to_owned())?;
+        guard.in_flight.insert(id.to_owned());
+        Ok(path)
+    }
+
+    /// Completes an in-flight import on success, removing the handle from all queues.
+    pub fn complete_import(&self, id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight.remove(id);
+        guard.pending.retain(|entry| entry.id != id);
+        guard.approved.remove(id);
+    }
+
+    /// Releases an in-flight claim after a failed import so the caller can display the error,
+    /// retry, or explicitly dismiss the handle.
+    pub fn abort_import(&self, id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight.remove(id);
+    }
+
     /// Removes a handled or cancelled file-open entry from pending and approved state.
     pub fn dismiss(&self, id: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending.retain(|entry| entry.id != id);
         guard.approved.remove(id);
+    }
+}
+
+struct InFlightImportGuard<'a> {
+    state: &'a OpenFileState,
+    id: &'a str,
+    completed: bool,
+}
+
+impl<'a> InFlightImportGuard<'a> {
+    fn new(state: &'a OpenFileState, id: &'a str) -> Self {
+        Self {
+            state,
+            id,
+            completed: false,
+        }
+    }
+
+    fn complete(mut self) {
+        self.completed = true;
+        self.state.complete_import(self.id);
+    }
+}
+
+impl Drop for InFlightImportGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.state.abort_import(self.id);
+        }
     }
 }
 
@@ -132,15 +232,34 @@ pub fn is_supported_anki_package_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("apkg") || ext.eq_ignore_ascii_case("colpkg"))
 }
 
+fn absolutize_path(path: PathBuf, base_dir: Option<&Path>) -> PathBuf {
+    let resolved = if path.is_relative() {
+        match base_dir {
+            Some(base) if !base.as_os_str().is_empty() => base.join(&path),
+            _ => std::env::current_dir()
+                .map(|cwd| cwd.join(&path))
+                .unwrap_or(path),
+        }
+    } else {
+        path
+    };
+    std::fs::canonicalize(&resolved).unwrap_or(resolved)
+}
+
 pub fn parse_opened_url(url: &tauri::Url) -> Option<PathBuf> {
     if url.scheme() != "file" {
         return None;
     }
     let path = url.to_file_path().ok()?;
-    is_supported_anki_package_path(&path).then_some(path)
+    is_supported_anki_package_path(&path).then(|| absolutize_path(path, None))
 }
 
+#[cfg(test)]
 pub fn parse_cli_arg_path(arg: &OsStr) -> Option<PathBuf> {
+    parse_cli_arg_path_with_base(arg, None)
+}
+
+pub fn parse_cli_arg_path_with_base(arg: &OsStr, base_dir: Option<&Path>) -> Option<PathBuf> {
     if arg.is_empty() {
         return None;
     }
@@ -158,19 +277,37 @@ pub fn parse_cli_arg_path(arg: &OsStr) -> Option<PathBuf> {
         }
     }
     let path = PathBuf::from(arg);
-    is_supported_anki_package_path(&path).then_some(path)
+    is_supported_anki_package_path(&path).then(|| absolutize_path(path, base_dir))
 }
 
 fn read_apkg_file(path: &Path) -> Result<Vec<u8>, String> {
-    let meta =
-        std::fs::metadata(path).map_err(|err| format!("Could not access Anki archive ({err})."))?;
+    read_apkg_file_with_limit(path, MAX_APKG_BYTES)
+}
+
+fn read_apkg_file_with_limit(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|err| format!("Could not access Anki archive ({err})."))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("Could not access Anki archive ({err})."))?;
     if !meta.is_file() {
         return Err("Opened Anki package path is not a file.".to_owned());
     }
-    if meta.len() > MAX_APKG_BYTES {
+    if meta.len() > max_bytes {
         return Err("Anki archive exceeds the maximum supported size (512 MB).".to_owned());
     }
-    std::fs::read(path).map_err(|err| format!("Could not read Anki archive ({err})."))
+    let initial_cap = meta
+        .len()
+        .min(max_bytes)
+        .min(MAX_INITIAL_READ_CAPACITY as u64) as usize;
+    let mut buf = Vec::with_capacity(initial_cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("Could not read Anki archive ({err})."))?;
+    if buf.len() as u64 > max_bytes {
+        return Err("Anki archive exceeds the maximum supported size (512 MB).".to_owned());
+    }
+    Ok(buf)
 }
 
 pub(crate) fn handle_preview_opened_apkg(
@@ -186,19 +323,39 @@ pub(crate) fn handle_preview_opened_apkg(
         .map_err(|err| err.to_string())
 }
 
+fn run_claimed_import(
+    state: &OpenFileState,
+    collection: &Collection,
+    id: &str,
+    path: &Path,
+    now: i64,
+) -> Result<ApkgImportResult, String> {
+    let guard = InFlightImportGuard::new(state, id);
+    let bytes = read_apkg_file(path)?;
+    let result = collection
+        .import_apkg_bytes(&bytes, now)
+        .map_err(|err| err.to_string())?;
+    guard.complete();
+    Ok(result)
+}
+
+#[cfg(test)]
 pub(crate) fn handle_import_opened_apkg(
     state: &OpenFileState,
     collection: &Collection,
     id: &str,
     now: i64,
 ) -> Result<ApkgImportResult, String> {
-    let path = state.resolve_path(id)?;
-    let bytes = read_apkg_file(&path)?;
-    let result = collection
-        .import_apkg_bytes(&bytes, now)
-        .map_err(|err| err.to_string())?;
-    state.dismiss(id);
-    Ok(result)
+    let path = state.begin_import(id)?;
+    run_claimed_import(state, collection, id, &path, now)
+}
+
+fn focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
@@ -216,12 +373,23 @@ pub fn handle_opened_urls(app: &AppHandle, urls: Vec<tauri::Url>) {
         }
     }
     if emitted_any {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+        focus_main_window(app);
+    }
+}
+
+/// Routes CLI arguments from a second desktop app instance into the running instance's
+/// `OpenFileState`, emitting `OPEN_APKG_EVENT` when the frontend is ready and bringing the
+/// main window to the foreground.
+#[cfg(desktop)]
+pub fn handle_second_instance_args(app: &AppHandle, args: &[String], cwd: &str) {
+    let state = app.state::<OpenFileState>();
+    let base_dir = (!cwd.is_empty()).then(|| Path::new(cwd));
+    for (entry, should_emit) in state.ingest_cli_args_with_base(args.iter().skip(1), base_dir) {
+        if should_emit {
+            let _ = app.emit(OPEN_APKG_EVENT, &entry);
         }
     }
+    focus_main_window(app);
 }
 
 #[tauri::command]
@@ -230,23 +398,44 @@ pub fn file_open_ready(state: State<'_, OpenFileState>) -> Vec<OpenedApkgFile> {
 }
 
 #[tauri::command]
-pub fn file_open_preview_apkg(
-    state: State<'_, OpenFileState>,
-    collection: State<'_, Collection>,
+pub async fn file_open_preview_apkg(
+    app: AppHandle,
     id: String,
     now: i64,
 ) -> Result<ApkgImportPreview, String> {
-    handle_preview_opened_apkg(&state, &collection, &id, now)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<OpenFileState>();
+        let collection = app.state::<Collection>();
+        handle_preview_opened_apkg(&state, &collection, &id, now)
+    })
+    .await
+    .map_err(|err| format!("file preview task failed: {err}"))?
 }
 
 #[tauri::command]
-pub fn file_open_import_apkg(
-    state: State<'_, OpenFileState>,
-    collection: State<'_, Collection>,
+pub async fn file_open_import_apkg(
+    app: AppHandle,
     id: String,
     now: i64,
 ) -> Result<ApkgImportResult, String> {
-    handle_import_opened_apkg(&state, &collection, &id, now)
+    let path = app.state::<OpenFileState>().begin_import(&id)?;
+    let cleanup_app = app.clone();
+    let cleanup_id = id.clone();
+    let join = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<OpenFileState>();
+        let collection = app.state::<Collection>();
+        run_claimed_import(&state, &collection, &id, &path, now)
+    })
+    .await;
+    match join {
+        Ok(result) => result,
+        Err(err) => {
+            cleanup_app
+                .state::<OpenFileState>()
+                .abort_import(&cleanup_id);
+            Err(format!("file import task failed: {err}"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -326,6 +515,64 @@ mod tests {
     }
 
     #[test]
+    fn absolutizes_relative_cli_paths_and_deduplicates_canonical_equivalents() {
+        let tmp = TempDir::new("relative-paths");
+        let nested = tmp.path.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let deck_path = nested.join("japanese.apkg");
+        std::fs::write(&deck_path, b"placeholder").unwrap();
+        let canonical = std::fs::canonicalize(&deck_path).unwrap();
+
+        // Relative path resolved against explicit second-instance CWD.
+        let parsed =
+            parse_cli_arg_path_with_base(OsStr::new("sub/japanese.apkg"), Some(&tmp.path)).unwrap();
+        assert!(parsed.is_absolute());
+        assert_eq!(parsed, canonical);
+
+        // Unresolvable relative path falls back to base_dir.join(path) (still absolute).
+        let missing =
+            parse_cli_arg_path_with_base(OsStr::new("missing.colpkg"), Some(&tmp.path)).unwrap();
+        assert!(missing.is_absolute());
+        assert_eq!(missing, tmp.path.join("missing.colpkg"));
+
+        // Enqueueing via relative-resolved path and direct path deduplicates to one entry.
+        let state = OpenFileState::default();
+        let queued = state.ingest_cli_args_with_base(
+            ["sub/japanese.apkg", "./sub/../sub/japanese.apkg"],
+            Some(&tmp.path),
+        );
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].0.id, queued[1].0.id);
+        assert_eq!(state.mark_ready_and_list().len(), 1);
+    }
+
+    #[test]
+    fn read_apkg_file_enforces_regular_file_and_bounded_size() {
+        let tmp = TempDir::new("bounded-read");
+
+        // Directory is rejected.
+        let err = read_apkg_file_with_limit(&tmp.path, 1024).unwrap_err();
+        assert!(err.contains("not a file"), "unexpected error: {err}");
+
+        // File within limit succeeds.
+        let ok_path = tmp.path.join("small.apkg");
+        std::fs::write(&ok_path, b"0123456789").unwrap();
+        assert_eq!(
+            read_apkg_file_with_limit(&ok_path, 10).unwrap(),
+            b"0123456789"
+        );
+
+        // File exceeding limit is rejected without unbounded read.
+        let too_big = tmp.path.join("big.apkg");
+        std::fs::write(&too_big, b"0123456789X").unwrap();
+        let err = read_apkg_file_with_limit(&too_big, 10).unwrap_err();
+        assert!(
+            err.contains("maximum supported size"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
     fn cold_start_queues_until_frontend_ready_and_warm_start_emits_immediately() {
         let state = OpenFileState::default();
 
@@ -386,10 +633,40 @@ mod tests {
 
         assert!(handle_preview_opened_apkg(&state, &collection, &entry.id, NOW).is_err());
         assert!(handle_import_opened_apkg(&state, &collection, &entry.id, NOW).is_err());
-        // Failed import keeps the handle until dismissed so caller can display error and clean up.
+        // Failed import releases the in-flight claim and keeps the handle until dismissed
+        // so caller can display error, retry, or clean up.
         assert!(state.resolve_path(&entry.id).is_ok());
+        assert!(handle_import_opened_apkg(&state, &collection, &entry.id, NOW).is_err());
         state.dismiss(&entry.id);
         assert!(state.resolve_path(&entry.id).is_err());
+    }
+
+    #[test]
+    fn concurrent_double_import_of_same_handle_is_rejected_until_completed_or_aborted() {
+        let tmp = TempDir::new("double-import");
+        let path = tmp.path.join("deck.apkg");
+        std::fs::write(&path, b"placeholder").unwrap();
+        let state = OpenFileState::default();
+        let (entry, _) = state.enqueue_path(path).unwrap();
+
+        // First claim succeeds; second concurrent claim on the same id is rejected.
+        let claimed = state.begin_import(&entry.id).unwrap();
+        assert!(claimed.is_absolute());
+        let err = state.begin_import(&entry.id).unwrap_err();
+        assert!(
+            err.contains("already in progress"),
+            "unexpected concurrent claim error: {err}"
+        );
+
+        // Aborting restores eligibility so a subsequent retry can claim again.
+        state.abort_import(&entry.id);
+        let _reclaimed = state.begin_import(&entry.id).unwrap();
+
+        // Completing removes the handle from both pending and approved state.
+        state.complete_import(&entry.id);
+        assert!(state.resolve_path(&entry.id).is_err());
+        assert!(state.begin_import(&entry.id).is_err());
+        assert!(state.mark_ready_and_list().is_empty());
     }
 
     #[test]
