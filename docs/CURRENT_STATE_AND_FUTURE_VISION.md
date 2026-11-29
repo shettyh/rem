@@ -1,10 +1,8 @@
 # rem — Current State & Future Vision
 
-_Last reviewed: 2026-11-28 · based on `v0.32.1` (Image Occlusion, Cloud Sync v1.1 compaction / `/v1/bootstrap` / WebSocket pokes, and `#290` test hardening)_
+_Last reviewed: 2026-11-29 · based on `v1.0.0` (Image Occlusion, Cloud Sync v1.1 compaction / `/v1/bootstrap` / WebSocket pokes, dedicated iOS Search tab, and public 1.0 launch)_
 
-This document is the canonical product snapshot for future planning. Dated files under
-`docs/superpowers/` record the decisions and implementation history behind individual slices;
-`docs/ROADMAP.md` is an earlier roadmap and no longer accurately describes the product.
+This document is the canonical product snapshot for future planning.
 
 ## Product vision
 
@@ -134,8 +132,8 @@ rem is a local-first spaced-repetition suite built around a shared Rust core (`r
 - Custom study modes (`study-ahead`, `increase-new`, `review-forgotten`, and non-rescheduling
   `preview-new`) are supported on both desktop and iOS.
 - Global cross-deck search backed by a trigger-maintained SQLite FTS5 index (with substring fallback
-  for code operators) is available via `⌘K` / Sidebar Search on Desktop, the Decks search bar on
-  iOS, and `rem card search` in the CLI.
+  for code operators) is available via `⌘K` / Sidebar Search on Desktop, the dedicated Search tab on
+  iOS (with inline match highlighting), and `rem card search` in the CLI.
 - Per-deck controls cover desired retention, learning/relearning steps, new/review limits, insertion
   order, minimum/maximum intervals, leech behavior, and personalized FSRS weights on both desktop
   and iOS.
@@ -145,8 +143,9 @@ rem is a local-first spaced-repetition suite built around a shared Rust core (`r
 - Native SwiftUI iPhone app (`ios/RemApp/`, iOS 17+) following the Quiet Paper Light/Dark visual
   system using native iOS `TabView`, `Form`, `List`, toolbars, Swift Charts, and a `UIScrollView`
   pinch-to-zoom lightbox.
-- Navigation uses a 4-tab native `TabView` (`Today`, `Decks`, `Stats`, `Settings`) with top-right
-  toolbar `+` Quick Capture and inline Today sync status, hiding chrome during full-screen review.
+- Navigation uses a 5-tab native `TabView` (`Today`, `Decks`, `Search`, `Stats`, `Settings`) with
+  top-right toolbar `+` Quick Capture and inline Today sync status, hiding chrome during full-screen
+  review.
 - **First-run & local-first:** No startup login wall — users can start locally on device SQLite,
   connect to `rem Cloud`, or configure a self-hosted sync server URL.
 - **Focused review:** Tap-to-reveal + 4-button FSRS-7 grade dock with live intervals, optional
@@ -156,8 +155,8 @@ rem is a local-first spaced-repetition suite built around a shared Rust core (`r
   audio clip playback, and offline `asset:<hash>` image/GIF rendering with a pinch-to-zoom lightbox.
 - **Quick capture, deck browsing, search & custom study:** Fast card creation/editing with
   Write/Preview toggle, Markdown + cloze keyboard toolbar, tag editor, iOS Photos image attachment
-  (SHA-256 stored in SQLite), collapsible nested `::` deck trees with rolled-up counts, cross-deck
-  card search in Decks, per-deck filtering, Custom Study modes (`study-ahead`, `increase-new`,
+  (SHA-256 stored in SQLite), collapsible nested `::` deck trees with rolled-up counts, a dedicated
+  global Search tab with inline match highlighting, per-deck filtering, Custom Study modes (`study-ahead`, `increase-new`,
   `review-forgotten`, `preview-new`), provenance inspection in review and Card Info, and full deck
   editing + FSRS deck options (`bury_related`, `show_timer`, weight optimization).
 - **Stats, habits, backups, `.apkg` import & billing:** 7D/30D/90D Swift Charts Stats dashboard
@@ -235,9 +234,7 @@ rem is a local-first spaced-repetition suite built around a shared Rust core (`r
 
 ### 1. Agent-first learning loop
 
-All four slices in
-[`2026-08-09-agent-first-learning-loop-design.md`](superpowers/specs/2026-08-09-agent-first-learning-loop-design.md)
-are implemented:
+All four slices are implemented:
 
 1. **Local drafts and agent command** — schema, collection operations, CLI/Tauri commands, and skill.
 2. **Desktop draft inbox** — active front-first triage, edits, provenance, acceptance, and rejection.
@@ -246,10 +243,7 @@ are implemented:
 
 ### 2. Cloud Sync & iOS Companion
 
-All four slices in
-[`2026-11-21-cloudflare-cloud-sync-and-mobile-design.md`](superpowers/specs/2026-11-21-cloudflare-cloud-sync-and-mobile-design.md)
-and [`2026-11-21-ios-companion-design.md`](superpowers/specs/2026-11-21-ios-companion-design.md)
-are implemented:
+All four slices are implemented:
 
 1. **`rem-core` sync engine** — SQLite HLCs, 7 commutative op types, transactional `sync_outbox`,
    `apply_remote_ops`, and bootstrap generator.
@@ -275,9 +269,7 @@ are implemented:
 
 ### 4. Daily-Driver Parity & Developer/Agent Wedge (Phase 2)
 
-All four slices in
-[`2026-11-26-phase-2-parity-and-agent-wedge-design.md`](superpowers/specs/2026-11-26-phase-2-parity-and-agent-wedge-design.md)
-are implemented:
+All four slices are implemented:
 
 1. **Desktop & TUI Undo/Suspend parity** — `can_undo` on `StudyView`, `study_undo_last_grade` /
    `study_suspend_current` Tauri commands, Desktop `⌘Z`/`u`/`s` controls (including Undo from
@@ -286,16 +278,15 @@ are implemented:
    `cards`, sync + backup round-trip, provenance inspection across Desktop/TUI/iOS, and interactive
    front-first `rem draft review` TUI with `$EDITOR` handoff.
 3. **Global cross-deck search** — trigger-maintained SQLite FTS5 index with code-operator fallback
-   in `rem-core`, Desktop `⌘K` search modal, iOS Decks cross-deck card search, and `rem card search`.
+   in `rem-core`, Desktop `⌘K` search modal, dedicated iOS Search tab with inline match highlighting,
+   and `rem card search`.
 4. **Unified stats & iOS parity** — shared stats engine in `rem-core` consumed by Desktop and iOS,
    iOS Custom Study modes (`CustomStudySheet` + preview-new flow), and iOS JSON backup import with
    replace confirmation.
 
 ### 5. Core Anki Compatibility & Migration (Wave 1)
 
-All five pillars in
-[`2026-11-27-anki-compatibility-wave-1-design.md`](superpowers/specs/2026-11-27-anki-compatibility-wave-1-design.md)
-are implemented:
+All five pillars are implemented:
 
 1. **Nested decks (`::` namespace convention)** — normalized `Parent::Child` paths, collapsible
    deck trees with virtual parent folders and rolled-up counts on Desktop and iOS, and parent-deck
@@ -315,7 +306,7 @@ are implemented:
 
 ### 6. Markdown-Native Image Occlusion
 
-Implemented in [`2026-11-28-image-occlusion-design.md`](superpowers/specs/2026-11-28-image-occlusion-design.md):
+Implemented across Desktop, iOS, `.apkg` import, and TUI fallback:
 
 1. **Zero-migration Markdown format (`rem-occlusion`)** — normalized `0..1` rectangle/ellipse masks
    referencing content-addressed `asset:<sha256>` images, reusing schema v6 `sibling_group_id`,
@@ -332,9 +323,7 @@ Implemented in [`2026-11-28-image-occlusion-design.md`](superpowers/specs/2026-1
 
 ### 7. Cloud Sync v1.1 (Compaction, `/v1/bootstrap` & WebSocket Pokes)
 
-All five slices in
-[`2026-11-28-cloud-sync-v1-1-compaction-and-pokes-design.md`](superpowers/specs/2026-11-28-cloud-sync-v1-1-compaction-and-pokes-design.md)
-are implemented:
+All five slices are implemented:
 
 1. **Wire & client quick wins** — `UserSyncDO` echo suppression (`device_id != ?`), transparent
    HTTP gzip on `POST /v1/sync` (with zip-bomb cap), push-time outbox coalescing (preserving atomic
@@ -484,5 +473,4 @@ prompts faster without weakening human control.
 
 Each future slice should have one user-visible outcome, a small design/spec, tests at the agreed
 public seams, and an explicit release or validation step. Update this document when a phase
-materially changes; keep implementation-specific investigation in dated files under
-`docs/superpowers/`.
+materially changes.
