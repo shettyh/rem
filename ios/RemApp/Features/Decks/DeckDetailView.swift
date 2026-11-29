@@ -198,6 +198,7 @@ struct DeckDetailView: View {
             }
 
             if !directSubdecks.isEmpty {
+                let subdecksHaveNested = directSubdecks.contains { !$0.node.children.isEmpty }
                 Section("Subdecks (\(directSubdecks.count))") {
                     ForEach(directSubdecks) { entry in
                         let child = entry.node
@@ -212,7 +213,7 @@ struct DeckDetailView: View {
                                 dueOverride: child.dueCount,
                                 newDueOverride: child.newDueCount,
                                 totalOverride: child.totalCards,
-                                iconSlotWidth: 16
+                                iconSlotWidth: subdecksHaveNested ? 16 : nil
                             )
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {

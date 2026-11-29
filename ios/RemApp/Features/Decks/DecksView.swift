@@ -217,10 +217,16 @@ struct DecksView: View {
                             .listRowBackground(RemColor.surface)
                             .listRowSeparatorTint(RemColor.border)
                         } else if !trimmedSearch.isEmpty && !filteredDecks.isEmpty {
+                            let roots = deckTreeRoots
+                            let searchMatches = filteredDecks.map { deck in
+                                (deck: deck, node: DeckTreeBuilder.findNode(deckId: deck.id, in: roots))
+                            }
+                            let searchHasSubdecks = searchMatches.contains { !($0.node?.children.isEmpty ?? true) }
                             Section("Decks") {
-                                ForEach(filteredDecks, id: \.id) { deck in
+                                ForEach(searchMatches, id: \.deck.id) { match in
+                                    let deck = match.deck
+                                    let matchedNode = match.node
                                     let totals = rolledUpTotals(for: deck)
-                                    let matchedNode = DeckTreeBuilder.findNode(deckId: deck.id, in: deckTreeRoots)
                                     let deleteCopy = DeckTreeBuilder.describeDelete(
                                         deckId: deck.id,
                                         deckName: deck.name,
@@ -235,7 +241,8 @@ struct DecksView: View {
                                             subdeckCount: matchedNode?.subdeckCount ?? 0,
                                             dueOverride: totals.due,
                                             newDueOverride: totals.newDue,
-                                            totalOverride: totals.total
+                                            totalOverride: totals.total,
+                                            iconSlotWidth: searchHasSubdecks ? 16 : nil
                                         )
                                     }
                                     .swipeActions(edge: .leading, allowsFullSwipe: true) {

@@ -412,29 +412,28 @@ struct DeckSummaryRow: View {
                     .frame(width: CGFloat(min(depth, 4)) * 16, height: 1)
             }
 
+            if hasSubdecks {
+                Image(systemName: "folder")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(RemColor.muted)
+                    .frame(width: iconSlotWidth ?? 16, alignment: .center)
+                    .accessibilityHidden(true)
+            } else {
+                Circle()
+                    .fill(Color(hexString: deck.color))
+                    .frame(width: 8, height: 8)
+                    .frame(width: iconSlotWidth, alignment: .center)
+            }
+
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    if hasSubdecks {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(RemColor.muted)
-                            .frame(width: iconSlotWidth ?? 16, alignment: .center)
-                    } else {
-                        Circle()
-                            .fill(Color(hexString: deck.color))
-                            .frame(width: 8, height: 8)
-                            .frame(width: iconSlotWidth, alignment: .center)
-                    }
-                    Text(effectiveName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(RemColor.text)
-                        .lineLimit(1)
-                }
+                Text(effectiveName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(RemColor.text)
+                    .lineLimit(1)
 
                 Text(subtitleText)
                     .font(.caption)
                     .foregroundStyle(RemColor.muted)
-                    .padding(.leading, (iconSlotWidth ?? (hasSubdecks ? 16 : 8)) + 8)
             }
 
             Spacer()
@@ -500,26 +499,27 @@ struct VirtualDeckFolderRow: View {
                     .foregroundStyle(RemColor.faint)
                     .frame(width: 24, height: 32)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(RemColor.muted)
-                            .frame(width: 16, alignment: .center)
+                HStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(RemColor.muted)
+                        .frame(width: 16, alignment: .center)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(node.label)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(RemColor.text)
                             .lineLimit(1)
+                        let countLabel = "\(node.totalCards) \(node.totalCards == 1 ? "card" : "cards")"
+                        let newPart = node.newDueCount > 0 ? " · \(node.newDueCount) new" : ""
+                        Text("\(countLabel)\(newPart)")
+                            .font(.caption)
+                            .foregroundStyle(RemColor.muted)
                     }
-                    let countLabel = "\(node.totalCards) \(node.totalCards == 1 ? "card" : "cards")"
-                    let newPart = node.newDueCount > 0 ? " · \(node.newDueCount) new" : ""
-                    Text("\(countLabel)\(newPart)")
-                        .font(.caption)
-                        .foregroundStyle(RemColor.muted)
-                        .padding(.leading, 24)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 if node.dueCount > 0 {
                     RemPillBadge(text: "\(node.dueCount) due", tone: .accent)
