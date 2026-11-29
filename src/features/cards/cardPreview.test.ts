@@ -128,6 +128,44 @@ describe('cloze-aware card previews', () => {
     expect(preview?.segments.find((s) => s.active)?.text).toBe('acquire-release')
   })
 
+  it('never splits UTF-16 surrogate pairs (emoji / supplementary CJK) on non-spaced window cuts', () => {
+    // Odd leading ASCII char + repeated astral-plane emoji (2 UTF-16 code units each) forces
+    // both `target = activeStart - leadingContext` and `winStart + maxLength` onto mid-surrogate offsets.
+    const prefix = `x${'🧬'.repeat(25)}` // 1 + 50 = 51 UTF-16 units (no spaces)
+    const suffix = `${'🫀'.repeat(40)}𠀀𠀁𠀂` // astral emoji + supplementary CJK Extension B
+    const note = `${prefix}{{c2::右心室}}${suffix}`
+
+    const preview = buildClozePreview(note, 2, {
+      maxLeadingWithoutEllipsis: 20,
+      leadingContext: 15, // 51 - 15 = 36 -> lands on low surrogate of 🧬 (aligned to 37)
+      maxLength: 28, // 37 + 28 = 65 -> lands right after high surrogate of 🫀 at 64 (aligned to 64)
+    })
+
+    expect(preview).not.toBeNull()
+    expect(preview!.text.startsWith('…')).toBe(true)
+    expect(preview!.text.endsWith('…')).toBe(true)
+    expect(preview!.segments.find((s) => s.active)?.text).toBe('右心室')
+
+    // Verify zero lone UTF-16 surrogates in combined text and every segment
+    const hasLoneSurrogate = (str: string) => {
+      for (let i = 0; i < str.length; i += 1) {
+        const c = str.charCodeAt(i)
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+          if (next < 0xdc00 || next > 0xdfff) return true
+          i += 1
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true
+        }
+      }
+      return false
+    }
+    expect(hasLoneSurrogate(preview!.text)).toBe(false)
+    for (const seg of preview!.segments) {
+      expect(hasLoneSurrogate(seg.text)).toBe(false)
+    }
+  })
+
   it('returns null for missing index, empty cloze answer, or cloze inside code spans', () => {
     expect(buildClozePreview('Plain text', 1)).toBeNull()
     expect(buildClozePreview('Prefix {{c1::answer}}', null)).toBeNull()

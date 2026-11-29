@@ -277,6 +277,30 @@ function cleanClozePreviewLine(line: string): string {
     .trim()
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
+/** Avoid slicing in the middle of a UTF-16 surrogate pair at the start of a window. */
+function alignSurrogateStart(text: string, index: number, limit: number): number {
+  if (index > 0 && index < limit && isLowSurrogate(text.charCodeAt(index))) {
+    return index + 1
+  }
+  return index
+}
+
+/** Avoid slicing in the middle of a UTF-16 surrogate pair at the end of a window. */
+function alignSurrogateEnd(text: string, index: number, min: number): number {
+  if (index > min && index < text.length && isHighSurrogate(text.charCodeAt(index - 1))) {
+    return index - 1
+  }
+  return index
+}
+
 function findRightmostBoundary(
   plain: string,
   lineStarts: number[],
@@ -424,6 +448,7 @@ export function buildClozePreview(
     while (winStart < firstActive.start && plain[winStart] === ' ') {
       winStart += 1
     }
+    winStart = alignSurrogateStart(plain, winStart, firstActive.start)
   }
 
   let winEnd = plain.length
@@ -438,6 +463,10 @@ export function buildClozePreview(
     }
     while (end > winStart && plain[end - 1] === ' ') {
       end -= 1
+    }
+    end = alignSurrogateEnd(plain, end, winStart)
+    if (end === winStart && winStart + 2 <= plain.length && isHighSurrogate(plain.charCodeAt(winStart))) {
+      end = winStart + 2
     }
     winEnd = end
   }
