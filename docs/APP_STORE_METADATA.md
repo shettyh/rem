@@ -6,7 +6,7 @@ Ready-to-paste App Store Connect listing sheet for **rem** (`com.shettyh.rem`, i
 > - **Positioning:** Lead with `rem` as a standalone, calm, local-first **FSRS-7** and Anki-compatible iPhone study app where every local study feature is 100% free forever. Position the free open-source Mac/Linux/Windows desktop apps, CLI, and AI-agent capture workflow as a distinct differentiating section lower in the description (keeping the Name and Subtitle approachable and free of developer jargon).
 > - **Voice:** Quiet Paper — calm, honest, focused on durable retention, zero hype or clutter.
 > - **App Store Guideline 3.1.1 / 3.1.2(c) compliance:** All pricing and subscription copy references only the native App Store In-App Purchase (`com.shettyh.rem.premium.yearly`, `$4.99/year`), the in-app 30-day no-card free trial available after sign-in in Settings, or the optional free self-hosted sync server.
-> - **Verified against `ios/RemApp/` (`v0.32.2`):** Every claimed capability corresponds directly to shipped SwiftUI / Rust (`rem-core` FSRS-7) code.
+> - **Verified against `ios/RemApp/` (`v1.0.0`):** Every claimed capability corresponds directly to shipped SwiftUI / Rust (`rem-core` FSRS-7) code.
 
 ---
 
@@ -19,7 +19,7 @@ Ready-to-paste App Store Connect listing sheet for **rem** (`com.shettyh.rem`, i
 | Promotional Text | 170 | 162 | Pass |
 | Keywords | 100 | 97 | Pass |
 | Description | 4000 | 3392 | Pass |
-| What's New (`v0.32`) | 4000 | 770 | Pass |
+| What's New (`v1.0.0`) | 4000 | 777 | Pass |
 
 *(Exact character counts are verified programmatically on the copy blocks below.)*
 
@@ -96,14 +96,14 @@ Terms of Use: https://rem-sync.shettyh.fyi/terms
 
 ---
 
-### What's New (`v0.32`, 770 / 4000 chars)
+### What's New (`v1.0.0`, 777 / 4000 chars)
 
 ```text
-What's new in rem 0.32:
+Welcome to rem 1.0:
 
 • Image Occlusion on iPhone — Review and create Image Occlusion cards right on your iPhone with rectangle and ellipse masks, Hide All / Hide One modes, zoomable lightbox inspection, and full import support for Anki 23.10+ and Image Occlusion Enhanced .apkg decks.
+• Dedicated Search Tab — Find any deck, card, tag, or rationale instantly from the Search tab with inline match highlighting.
 • Real-Time Cloud Sync — Instant foreground sync updates via WebSocket pokes with zero background battery drain, plus faster initial sync with compacted snapshots.
-• Global Full-Text Search — Search across all decks, cards, tags, and card rationales directly from the Decks tab.
 • Source & Rationale Provenance — Inspect retained source references and card rationale right inside the review screen and Card Info sheet.
 • Native Sign in with Apple & polished Quiet Paper onboarding.
 ```
@@ -176,6 +176,6 @@ All screenshots should use the **Quiet Paper Light** theme (plus one optional da
 | **1** | **Calm, adaptive spaced repetition.** | FSRS-7 scheduling that works 100% offline—free forever. | **`TodayView`** with an active due card (`24 cards due · 6 new · 18 review · ~5 min`, `14d streak` badge, `Start review →` button) and clean nested decks below (`Medicine` folder expanded into `Anatomy`, `Pharmacology`; `Systems`; `Japanese`) showing color dots and `due` pills. |
 | **2** | **Study with Image Occlusion.** | Hide labels on diagrams, tap to reveal, and zoom in cleanly. | **`ReviewScreen`** displaying an `IMAGE OCCLUSION · #1` card (e.g., cranial nerves or heart anatomy diagram) in revealed or pre-reveal state with crisp indigo active mask, muted inactive masks, and the 4-button FSRS grade dock (`Again`, `Hard`, `Good`, `Easy`) with real intervals (`10m`, `1d`, `4d`, `9d`). |
 | **3** | **Cloze, LaTeX math & audio.** | Native formatting for STEM, medicine, code, and languages. | **`ReviewScreen`** (revealed) showing a card combining Cloze pill reveal (`{{c1::...}}`), a crisp native LaTeX block formula (`MathBlockView`), an inline audio clip (`AssetAudioPlayerView`) or dark syntax-highlighted code block, `#tags`, and the collapsed `Source & rationale` provenance disclosure. |
-| **4** | **Bring your Anki decks.** | Import .apkg files on iPhone with media, subdecks & history. | **`DecksView`** showing nested collapsible subdecks (`Medicine / Anatomy`, `Languages / Japanese`) alongside the search bar (`Search decks and cards`) or the native `Import Anki deck?` preview alert (`Found 3 decks, 420 cards, 85 media, 1,240 review logs`) proving zero-friction migration. |
+| **4** | **Bring your Anki decks.** | Import .apkg files on iPhone with media, subdecks & history. | **`DecksView`** showing nested collapsible subdecks (`Medicine / Anatomy`, `Languages / Japanese`) or the native `Import Anki deck?` preview alert (`Found 3 decks, 420 cards, 85 media, 1,240 review logs`) proving zero-friction migration. |
 | **5** | **Capture & occlude in seconds.** | Markdown editor, Cloze shortcuts, and built-in mask drawing. | **`QuickCaptureSheet`** or **`ImageOcclusionEditorSheet`** showing the clean paper canvas with Rect/Ellipse mask tools and `Hide all` / `Hide one` controls over a diagram (or Markdown editor with `[…]` Cloze insertion and morphing formatting bar). |
 | **6** | **Track retention. Sync anywhere.** | Interactive Swift Charts stats + optional real-time Cloud Sync. | **`StatsView`** (30D range) showing the 4 KPI cards (`412 Reviews`, `92% Recall rate`, `14 days Current streak`, `26 Active days`), interactive Swift Charts `Review activity` bar chart with a scrubbed day tooltip, `Grade distribution` bars, and `By deck` breakdown. |
