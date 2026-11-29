@@ -97,10 +97,23 @@ a {
 
 a:focus-visible,
 button:focus-visible,
+summary:focus-visible,
 [tabindex]:focus-visible {
   outline: 3px solid rgba(90, 71, 232, 0.38);
   outline-offset: 3px;
   border-radius: 6px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .skip-link {
@@ -1495,9 +1508,9 @@ h2 em,
 
 .install-shell {
   display: grid;
-  grid-template-columns: 0.85fr 1.15fr;
-  align-items: center;
-  gap: 100px;
+  grid-template-columns: 0.82fr 1.18fr;
+  align-items: start;
+  gap: 72px;
 }
 
 .install-heading .eyebrow {
@@ -1509,26 +1522,320 @@ h2 em,
 }
 
 .install-heading > p:not(.eyebrow) {
-  max-width: 510px;
-  margin: 28px 0 0;
+  max-width: 480px;
+  margin: 26px 0 0;
   color: #aaa5a0;
   font-size: 16px;
 }
 
-.install-heading .button {
-  margin-top: 32px;
+.release-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin-top: 28px;
+}
+
+.release-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid #3a3733;
+  border-radius: 999px;
+  background: #282522;
+  color: #d6d1cb;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.release-badge::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3ecf8e;
+  content: '';
+}
+
+.release-all-link {
+  color: #c6c0ff;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.release-all-link:hover {
+  color: #fff;
+}
+
+.download-hub {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+.platform-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid #3a3733;
+  border-radius: 12px;
+  background: #262320;
+}
+
+.platform-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #aba59f;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.platform-tab svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.platform-tab .platform-icon-fill {
+  fill: currentColor;
+  stroke: none;
+}
+
+.platform-tab .platform-icon-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.platform-tab:hover {
+  color: #f7f5f2;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.platform-tab.is-active {
+  color: #fff;
+  border-color: rgba(155, 143, 255, 0.4);
+  background: var(--purple);
+  box-shadow: 0 6px 18px rgba(90, 71, 232, 0.34);
+}
+
+.download-card {
+  padding: 28px;
+  border: 1px solid #3a3733;
+  border-radius: 14px;
+  background: #282522;
+}
+
+.platform-panel[hidden] {
+  display: none;
+}
+
+.platform-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.platform-panel-head h3 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.platform-chip {
+  padding: 4px 10px;
+  border: 1px solid #3f3b37;
+  border-radius: 999px;
+  background: #1e1c1a;
+  color: #b5afa8;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.platform-panel-desc {
+  margin: 12px 0 22px;
+  color: #b7b1aa;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.platform-panel-desc strong {
+  color: #f3f0ec;
+}
+
+.platform-panel-desc code {
+  padding: 1px 6px;
+  border: 1px solid #3a3733;
+  border-radius: 5px;
+  background: #1e1c1a;
+  color: #e5e1dd;
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+
+.download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.download-actions-linux {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.download-actions-linux .download-btn {
+  flex: none;
+  width: 100%;
+}
+
+.download-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.download-btn,
+.download-btn-alt {
+  flex: 1 1 210px;
+  justify-content: flex-start;
+  min-height: 60px;
+  padding: 12px 18px;
+  text-align: left;
+  border-radius: 10px;
+}
+
+.download-btn span,
+.download-btn-alt span {
+  display: grid;
+  gap: 2px;
+}
+
+.download-btn strong,
+.download-btn-alt strong {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.download-btn small,
+.download-btn-alt small {
+  font-size: 11.5px;
+  font-weight: 400;
+  opacity: 0.84;
+  line-height: 1.3;
+}
+
+.download-btn .apple-mark {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.download-btn-alt {
+  color: #f4f1ed;
+  border: 1px solid #45403b;
+  background: #1f1d1b;
+}
+
+.download-btn-alt:hover {
+  border-color: #6b645d;
+  background: #2f2b28;
+}
+
+.platform-subnote {
+  margin: 18px 0 0;
+  color: #8f8983;
+  font-size: 12.5px;
+}
+
+.platform-subnote a {
+  color: #c6c0ff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dev-install {
+  min-width: 0;
+  border: 1px solid #35322e;
+  border-radius: 12px;
+  background: #23201e;
+}
+
+.dev-install summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  color: #bdb7b0;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.dev-install summary::-webkit-details-marker {
+  display: none;
+}
+
+.dev-install summary:hover {
+  color: #fff;
+}
+
+.dev-install summary svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 180ms ease;
+}
+
+.dev-install[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.dev-install .command-stack {
+  padding: 0 16px 16px;
 }
 
 .command-stack {
   display: grid;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 
 .command-card {
   overflow: hidden;
   border: 1px solid #3a3733;
   border-radius: 10px;
-  background: #282522;
+  background: #1e1c1a;
 }
 
 .command-label {
@@ -1822,13 +2129,16 @@ h2 em,
   }
 
   .trust-list {
+    flex-wrap: wrap;
     justify-content: center;
-    gap: 15px;
+    gap: 10px 14px;
     min-height: 64px;
+    padding-block: 14px;
   }
 
-  .trust-list > span:first-child,
-  .trust-list .trust-divider:nth-of-type(n + 5),
+  .trust-list > span:nth-of-type(1),
+  .trust-list > span:nth-of-type(2),
+  .trust-list > span:nth-of-type(n + 6),
   .trust-list strong:nth-of-type(n + 5) {
     display: none;
   }
@@ -1972,7 +2282,19 @@ h2 em,
   }
 
   .install-shell {
-    gap: 54px;
+    gap: 44px;
+  }
+
+  .platform-tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .download-card {
+    padding: 20px;
+  }
+
+  .download-secondary-row {
+    grid-template-columns: 1fr;
   }
 
   .command-label-right > span {

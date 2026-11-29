@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="rem is local-first spaced repetition across desktop, terminal, and iPhone — with Image Occlusion, Anki .apkg import, FTS5 global search, an AI agent skill and CLI for source-grounded capture, FSRS-7 scheduling, and optional real-time Cloud Sync."
+      content="rem is a calm, local-first spaced repetition app for Mac, Windows, Linux, and iPhone — compatible with Anki .apkg decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, optional AI agent capture, and real-time Cloud Sync."
     />
     <meta name="theme-color" content="#f8f7f4" />
     <meta property="og:title" content="rem — build understanding that lasts" />
     <meta
       property="og:description"
-      content="Pair your AI agents with a calm local-first memory system. Capture source-grounded drafts via CLI, build Cloze and Image Occlusion cards, import Anki .apkg decks, and study with FSRS-7 on desktop, terminal, and iPhone."
+      content="Calm, local-first flashcards for medicine, research, languages, exams, and engineering. Bring your Anki decks, create Cloze and Image Occlusion cards, and study with adaptive FSRS-7 on desktop and iPhone."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://shettyh.github.io/rem/" />
@@ -36,10 +36,10 @@
         </a>
         <div class="nav-links">
           <a href="#workflow">How it works</a>
-          <a href="#agents">Agents &amp; CLI</a>
           <a href="#showcase">App tour</a>
           <a href="#features">Features</a>
-          <a href="#install">Install</a>
+          <a href="#agents">AI agents</a>
+          <a href="#install">Download</a>
           <a href="https://rem-sync.shettyh.fyi/premium">Cloud</a>
         </div>
         <a class="github-link" href="https://github.com/shettyh/rem" aria-label="View rem on GitHub">
@@ -54,35 +54,45 @@
     <main id="main">
       <section class="hero shell" id="top">
         <div class="hero-copy">
-          <p class="eyebrow"><span></span> Desktop · Terminal · iPhone · Agent CLI</p>
-          <h1>Understand any system. <em>Remember what matters.</em></h1>
+          <p class="eyebrow"><span></span> Mac · Windows · Linux · iPhone</p>
+          <h1>Study deeply. <em>Remember what matters.</em></h1>
           <p class="hero-lede">
-            Pair your coding and research agents with a calm, local-first memory system. The
-            <code>rem</code> CLI and skill turn real work into concise, source-grounded drafts —
-            you approve what sticks, review Markdown, Cloze, LaTeX, and Image Occlusion cards with
-            FSRS-7, and sync in real time across desktop, terminal, and iPhone.
+            A calm, local-first flashcard app for medicine, research, languages, exams, and
+            engineering. Bring your existing Anki decks, create Cloze, LaTeX, and Image Occlusion
+            cards, study with adaptive spaced repetition (FSRS-7) across desktop and iPhone — and
+            optionally pair with AI agents to draft source-cited cards.
           </p>
           <div class="hero-actions">
-            <a class="button button-primary" href="https://github.com/shettyh/rem/releases/latest">
-              Download latest release
+            <a class="button button-primary" href="#install">
+              Download rem
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
               </svg>
             </a>
-            <a class="button button-secondary" href="#agents">See Agent Skill + CLI</a>
+            <a
+              class="button button-secondary"
+              href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Get iPhone app
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" />
+              </svg>
+            </a>
           </div>
           <ul class="hero-facts" aria-label="Product highlights">
             <li>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>
-              Local-first SQLite
+              Anki .apkg compatible
             </li>
             <li>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>
-              Image Occlusion
+              Image Occlusion &amp; Cloze
             </li>
             <li>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>
-              Agent Skill + CLI
+              100% free offline study
             </li>
             <li>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>
@@ -91,7 +101,7 @@
           </ul>
         </div>
 
-        <div class="hero-visual" aria-label="rem on macOS desktop and iPhone showing Today">
+        <div class="hero-visual" role="group" aria-label="rem on macOS desktop and iPhone showing Today">
           <div class="orbit orbit-one"></div>
           <div class="orbit orbit-two"></div>
 
@@ -131,26 +141,26 @@
             <span class="sync-pill-icon">
               <svg viewBox="0 0 18 18"><path d="m4 9 3 3 7-7" /></svg>
             </span>
-            <span><strong>Shared Rust FSRS-7</strong><small>Desktop · iPhone · CLI</small></span>
+            <span><strong>Adaptive FSRS-7</strong><small>Desktop · iPhone · Offline</small></span>
           </div>
         </div>
       </section>
 
-      <section class="trust-strip" aria-label="Core technologies">
+      <section class="trust-strip" aria-label="Core capabilities">
         <div class="shell trust-list">
-          <span>One shared Rust core</span>
+          <span>Built for every subject</span>
           <span class="trust-divider"></span>
-          <strong>Agent Skill + CLI</strong>
+          <strong>Anki .apkg Compatible</strong>
           <span class="trust-divider"></span>
-          <strong>FSRS-7</strong>
+          <strong>Adaptive FSRS-7</strong>
           <span class="trust-divider"></span>
           <strong>Image Occlusion</strong>
           <span class="trust-divider"></span>
-          <strong>SQLite + FTS5</strong>
+          <strong>Cloze &amp; LaTeX</strong>
           <span class="trust-divider"></span>
-          <strong>Tauri</strong>
+          <strong>Instant Search</strong>
           <span class="trust-divider"></span>
-          <strong>SwiftUI</strong>
+          <strong>AI Agent Skill</strong>
           <span class="trust-divider"></span>
           <strong>Cloud Sync</strong>
         </div>
@@ -158,12 +168,12 @@
 
       <section class="section workflow-section shell" id="workflow">
         <div class="section-heading centered-heading">
-          <p class="eyebrow">A deliberate capture loop</p>
-          <h2>Your agent can explore.<br /><em>You decide what sticks.</em></h2>
+          <p class="eyebrow">A calm study loop</p>
+          <h2>From medicine to research.<br /><em>You decide what sticks.</em></h2>
           <p>
-            Whether you are debugging a codebase, reading a paper, or learning a new language,
-            generated content never becomes a scheduled card by accident. Every prompt passes
-            through a clean, inspectable loop.
+            Whether you are preparing for medical boards, reading research papers, learning a new
+            language, or mastering technical concepts, rem keeps capture effortless and review
+            focused — with or without AI.
           </p>
         </div>
 
@@ -173,10 +183,10 @@
             <span class="step-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5V20h2.5L18 8.5 15.5 6 4 17.5ZM14 7.5l2.5 2.5M13 20h7" /></svg>
             </span>
-            <h3>Work in your agent</h3>
+            <h3>Import or create cards</h3>
             <p>
-              Debug code, read docs, or research a topic in Claude Code, Codex, pi, Cursor, or any
-              terminal agent.
+              Import your existing Anki <code>.apkg</code> decks with progress intact, write Cloze
+              and LaTeX cards, or draw Image Occlusion masks on any diagram.
             </p>
           </li>
           <li>
@@ -184,10 +194,10 @@
             <span class="step-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.74V19h8v-3.26A7 7 0 0 0 12 3ZM9 22h6M9 12h6M12 9v6" /></svg>
             </span>
-            <h3>Skill + CLI propose drafts</h3>
+            <h3>Or draft with AI</h3>
             <p>
-              <code>rem-card-capture</code> checks existing cards and drafts, then dry-runs at most
-              3 atomic drafts grounded in exact files, lines, or URLs.
+              Optionally connect Claude Code, Codex, Cursor, or another agent to distill papers,
+              notes, or work sessions into a few crisp, source-cited drafts.
             </p>
           </li>
           <li>
@@ -195,10 +205,10 @@
             <span class="step-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9 17l11-11M4 5h5M4 9h3" /></svg>
             </span>
-            <h3>Try, edit, and approve</h3>
+            <h3>Approve what belongs</h3>
             <p>
-              Test yourself front-first in Desktop Drafts or the <code>rem draft review</code> TUI,
-              and accept what belongs — rationale and sources stay attached during review.
+              Try AI proposals front-first in your Drafts inbox before anything enters your study
+              queue — edit freely and keep sources attached for future reviews.
             </p>
           </li>
           <li>
@@ -206,294 +216,21 @@
             <span class="step-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v5l3 2M8 2v3M16 2v3" /></svg>
             </span>
-            <h3>Study anywhere</h3>
+            <h3>Review anywhere</h3>
             <p>
-              FSRS-7 schedules accepted cards identically across Desktop, iPhone, and lightweight
-              <code>rem study</code> sessions — synced in real time via Cloud Sync.
+              Adaptive FSRS-7 schedules every card identically on Mac, Windows, Linux, and iPhone —
+              100% free offline, with optional live Cloud Sync between devices.
             </p>
           </li>
         </ol>
-      </section>
-
-      <section class="section agents-section" id="agents" aria-labelledby="agents-heading">
-        <div class="shell">
-          <div class="agents-header">
-            <div class="section-heading">
-              <p class="eyebrow">Agent Skill + CLI</p>
-              <h2 id="agents-heading">
-                Already in your agent’s context.<br /><em>Engineered to keep AI slop out.</em>
-              </h2>
-              <p>
-                Most flashcard workflows fail at capture time — copying context into another app
-                breaks flow, while unguided LLMs produce bloated cards you dread reviewing. Pairing
-                the bundled <code>rem</code> CLI with the installable
-                <code>rem-card-capture</code> skill turns any CLI-capable agent into a disciplined
-                spaced-repetition collaborator.
-              </p>
-            </div>
-            <div class="agents-links">
-              <a
-                class="button button-secondary"
-                href="https://github.com/shettyh/rem/blob/main/skills/rem-card-capture/SKILL.md"
-              >
-                Read SKILL.md
-              </a>
-              <a
-                class="button button-secondary"
-                href="https://github.com/shettyh/rem/blob/main/docs/cli.md"
-              >
-                CLI reference
-              </a>
-            </div>
-          </div>
-
-          <div class="agents-layout">
-            <div class="agent-pillars">
-              <article class="agent-pillar">
-                <span class="pillar-index">01</span>
-                <div>
-                  <h3>Any agent, zero plumbing</h3>
-                  <p>
-                    Works directly with Claude Code, Codex, pi, Cursor, Amp, or shell scripts over
-                    a plain CLI — no MCP server, no API key lock-in, and works even while the
-                    desktop app is closed.
-                  </p>
-                </div>
-              </article>
-
-              <article class="agent-pillar">
-                <span class="pillar-index">02</span>
-                <div>
-                  <h3>Card craft built into the skill</h3>
-                  <p>
-                    <code>rem-card-capture</code> enforces the <strong>3-month / 5-second test</strong>,
-                    caps batches at 3 atomic recall targets (zero is valid), prefers mechanism,
-                    contrast, and diagnosis prompts over essays or yes/no trivia, and keeps Markdown
-                    clean for desktop, iPhone, and terminal.
-                  </p>
-                </div>
-              </article>
-
-              <article class="agent-pillar">
-                <span class="pillar-index">03</span>
-                <div>
-                  <h3>Machine-safe, retry-proof CLI</h3>
-                  <p>
-                    Agents resolve exact deck IDs, search existing cards via
-                    <code>rem card search</code> and pending drafts via
-                    <code>rem draft list</code>, validate every batch with <code>--dry-run</code>
-                    and <code>--output json</code>, and get retry-safe
-                    <code>duplicateCard</code> / <code>duplicateDraft</code> no-ops.
-                  </p>
-                </div>
-              </article>
-
-              <article class="agent-pillar">
-                <span class="pillar-index">04</span>
-                <div>
-                  <h3>Local drafts, terminal triage &amp; provenance</h3>
-                  <p>
-                    Proposals land in the local-only <strong>Drafts</strong> inbox — triage them on
-                    Desktop or in the shell with <code>rem draft review</code> (front-first TUI with
-                    <code>$EDITOR</code> handoff). Accepted cards retain their rationale and source
-                    locators during review; <code>rem card add</code> and <code>rem sync</code> stay
-                    ready for scripts.
-                  </p>
-                </div>
-              </article>
-            </div>
-
-            <div class="agent-console" data-agent-tabs>
-              <div class="agent-console-bar">
-                <div class="agent-console-dots" aria-hidden="true">
-                  <span class="traffic red"></span>
-                  <span class="traffic yellow"></span>
-                  <span class="traffic green"></span>
-                </div>
-                <div class="agent-tab-list" role="tablist" aria-label="Agent workflow examples">
-                  <button
-                    type="button"
-                    role="tab"
-                    class="agent-tab is-active"
-                    id="agent-tab-debug"
-                    aria-selected="true"
-                    aria-controls="agent-panel-debug"
-                    data-agent-tab="0"
-                  >
-                    After debugging
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    class="agent-tab"
-                    id="agent-tab-codebase"
-                    aria-selected="false"
-                    aria-controls="agent-panel-codebase"
-                    data-agent-tab="1"
-                  >
-                    Codebase &amp; RFCs
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    class="agent-tab"
-                    id="agent-tab-scripts"
-                    aria-selected="false"
-                    aria-controls="agent-panel-scripts"
-                    data-agent-tab="2"
-                  >
-                    Scripts &amp; sync
-                  </button>
-                </div>
-              </div>
-
-              <div class="agent-console-body">
-                <!-- Panel 1: Debugging -->
-                <div
-                  class="agent-panel is-active"
-                  id="agent-panel-debug"
-                  role="tabpanel"
-                  aria-labelledby="agent-tab-debug"
-                  data-agent-panel="0"
-                >
-                  <div class="prompt-bubble">
-                    <span class="prompt-role">You → Claude Code / Codex / pi</span>
-                    <p>
-                      “We just fixed that stale-grade race condition — capture what’s worth
-                      remembering in my Rust internals deck.”
-                    </p>
-                  </div>
-
-                  <pre class="console-code"><code><span class="c-muted"># 1. Skill resolves target deck and validates batch with --dry-run</span>
-<span class="c-prompt">$</span> rem deck list --output json
-<span class="c-prompt">$</span> rem draft add --deck rust-internals --producer claude-code \
-    --input-json - --dry-run --output json &lt;&lt;'JSON'
-[{
-  <span class="c-key">"front"</span>: <span class="c-str">"In rem, how does optimistic concurrency prevent desktop and terminal sessions from grading the same stale card twice?"</span>,
-  <span class="c-key">"back"</span>: <span class="c-str">"Each study item carries local_revision; committing succeeds only if it still matches, else returns a conflict without logging."</span>,
-  <span class="c-key">"tags"</span>: [<span class="c-str">"rust"</span>, <span class="c-str">"concurrency"</span>],
-  <span class="c-key">"rationale"</span>: <span class="c-str">"Core invariant across shared SQLite surfaces."</span>,
-  <span class="c-key">"sources"</span>: [{ <span class="c-key">"locator"</span>: <span class="c-str">"src-tauri/crates/rem-core/src/study.rs:142-168"</span> }]
-}]
-JSON
-
-<span class="c-muted"># 2. Dry-run passes → submits identical payload without --dry-run</span>
-<span class="c-ok">{ "version": 1, "command": "draft.add", "data": { "drafts": [{ "status": "created" }] } }</span></code></pre>
-
-                  <div class="console-outcome">
-                    <span class="outcome-pill is-ok">1 atomic draft pending</span>
-                    <span>Triage in Desktop Drafts or <code>rem draft review</code> — provenance stays on the card</span>
-                  </div>
-                </div>
-
-                <!-- Panel 2: Codebase & RFCs -->
-                <div
-                  class="agent-panel"
-                  id="agent-panel-codebase"
-                  role="tabpanel"
-                  aria-labelledby="agent-tab-codebase"
-                  data-agent-panel="1"
-                  hidden
-                >
-                  <div class="prompt-bubble">
-                    <span class="prompt-role">You → Agent</span>
-                    <p>
-                      “Distill the key sync invariants from this design doc into rem drafts. Skip
-                      anything already in my deck or inbox.”
-                    </p>
-                  </div>
-
-                  <pre class="console-code"><code><span class="c-muted"># 1. Searches existing cards (FTS5) and pending drafts to avoid near-duplicates</span>
-<span class="c-prompt">$</span> rem card search "sync invariant" --output json
-<span class="c-prompt">$</span> rem draft list --output json
-
-<span class="c-muted"># 2. Picks ≤3 high-recall contrast/why prompts (rejects trivia &amp; list dumps)</span>
-<span class="c-prompt">$</span> rem draft add --deck distributed-systems --producer codex \
-    --input-json - --output json &lt;&lt;'JSON'
-[
-  {
-    <span class="c-key">"front"</span>: <span class="c-str">"Why don't pending rem drafts sync to Cloud or appear in backups?"</span>,
-    <span class="c-key">"back"</span>: <span class="c-str">"Drafts are unapproved local operational state without scheduling data; a card enters sync only after human acceptance."</span>,
-    <span class="c-key">"sources"</span>: [{ <span class="c-key">"locator"</span>: <span class="c-str">"docs/cli.md#L77-L80"</span> }]
-  }
-]
-JSON
-
-<span class="c-ok">{ "version": 1, "command": "draft.add", "data": { "drafts": [{ "status": "created" }] } }</span>
-
-<span class="c-muted"># 3. Triage front-first in your terminal (with $EDITOR handoff)</span>
-<span class="c-prompt">$</span> rem draft review --deck distributed-systems</code></pre>
-
-                  <div class="console-outcome">
-                    <span class="outcome-pill is-ok">FTS5 check + TUI triage</span>
-                    <span>Existing cards take precedence; accepted cards keep source provenance</span>
-                  </div>
-                </div>
-
-                <!-- Panel 3: Scripts & sync -->
-                <div
-                  class="agent-panel"
-                  id="agent-panel-scripts"
-                  role="tabpanel"
-                  aria-labelledby="agent-tab-scripts"
-                  data-agent-panel="2"
-                  hidden
-                >
-                  <div class="prompt-bubble">
-                    <span class="prompt-role">Terminal · Trusted scripts · CI</span>
-                    <p>
-                      Bypass drafts when you want immediate scheduling, import Anki decks, review
-                      Markdown cards in your shell, and sync in real time to Desktop and iPhone.
-                    </p>
-                  </div>
-
-                  <pre class="console-code"><code><span class="c-muted"># Direct scheduled capture for humans &amp; explicitly trusted scripts</span>
-<span class="c-prompt">$</span> rem card add --deck Systems --input-json notes.json --dry-run --output json
-<span class="c-prompt">$</span> rem card add --deck Systems --input-json notes.json --output json
-
-<span class="c-muted"># Import Anki .apkg (Cloze, Image Occlusion, LaTeX, audio &amp; FSRS-7 history)</span>
-<span class="c-prompt">$</span> rem import anatomy.apkg --dry-run
-<span class="c-prompt">$</span> rem import anatomy.apkg
-
-<span class="c-muted"># Lightweight terminal text/Markdown review (Desktop &amp; iOS for visual media)</span>
-<span class="c-prompt">$</span> rem study --deck Systems
-
-<span class="c-muted"># Fast snapshot bootstrap &amp; incremental sync via Keychain or REM_SYNC_TOKEN</span>
-<span class="c-prompt">$</span> rem sync status
-<span class="c-prompt">$</span> rem sync</code></pre>
-
-                  <div class="console-outcome">
-                    <span class="outcome-pill is-ok">Shared SQLite + Keychain</span>
-                    <span>Works when desktop is closed; Cloud Sync v1.1 keeps Desktop &amp; iPhone live</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="agent-console-footer">
-                <div class="mini-install">
-                  <span class="mini-install-label">Install skill</span>
-                  <code>npx skills add shettyh/rem --skill rem-card-capture --global</code>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy="npx skills add shettyh/rem --skill rem-card-capture --global"
-                    aria-label="Copy skill install command"
-                  >
-                    Copy
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
       </section>
 
       <section class="section showcase-section" id="showcase" aria-labelledby="showcase-heading">
         <div class="shell">
           <div class="showcase-top">
             <div class="showcase-intro">
-              <p class="eyebrow">Desktop + iPhone + Terminal</p>
-              <h2 id="showcase-heading">One calm engine.<br /><em>Everywhere you study.</em></h2>
+              <p class="eyebrow">Desktop + iPhone</p>
+              <h2 id="showcase-heading">One calm experience.<br /><em>Everywhere you study.</em></h2>
             </div>
 
             <div class="showcase-controls">
@@ -505,6 +242,7 @@ JSON
                   id="tab-today"
                   aria-selected="true"
                   aria-controls="slide-today"
+                  tabindex="0"
                   data-slide="0"
                 >
                   <span>01</span> Today
@@ -516,6 +254,7 @@ JSON
                   id="tab-review"
                   aria-selected="false"
                   aria-controls="slide-review"
+                  tabindex="-1"
                   data-slide="1"
                 >
                   <span>02</span> Review
@@ -527,6 +266,7 @@ JSON
                   id="tab-occlusion"
                   aria-selected="false"
                   aria-controls="slide-occlusion"
+                  tabindex="-1"
                   data-slide="2"
                 >
                   <span>03</span> Occlusion
@@ -538,6 +278,7 @@ JSON
                   id="tab-capture"
                   aria-selected="false"
                   aria-controls="slide-capture"
+                  tabindex="-1"
                   data-slide="3"
                 >
                   <span>04</span> Capture
@@ -549,6 +290,7 @@ JSON
                   id="tab-stats"
                   aria-selected="false"
                   aria-controls="slide-stats"
+                  tabindex="-1"
                   data-slide="4"
                 >
                   <span>05</span> Stats
@@ -560,6 +302,7 @@ JSON
                   id="tab-terminal"
                   aria-selected="false"
                   aria-controls="slide-terminal"
+                  tabindex="-1"
                   data-slide="5"
                 >
                   <span>06</span> Terminal
@@ -594,10 +337,10 @@ JSON
             </div>
           </div>
 
-          <div class="showcase-deck" data-showcase tabindex="0" aria-roledescription="carousel" aria-label="rem desktop and iPhone interface showcase">
+          <div class="showcase-deck" data-showcase role="region" tabindex="0" aria-roledescription="carousel" aria-label="rem desktop and iPhone interface showcase">
             <div class="mobile-surface-toggle" role="group" aria-label="Device view">
-              <button type="button" class="surface-btn is-active" data-surface="desktop">Desktop</button>
-              <button type="button" class="surface-btn" data-surface="phone">iPhone</button>
+              <button type="button" class="surface-btn is-active" data-surface="desktop" aria-pressed="true">Desktop</button>
+              <button type="button" class="surface-btn" data-surface="phone" aria-pressed="false">iPhone</button>
             </div>
 
             <div class="slides-viewport">
@@ -608,23 +351,24 @@ JSON
                 role="tabpanel"
                 aria-labelledby="tab-today"
                 data-slide-panel="0"
+                aria-hidden="false"
               >
                 <div class="slide-copy">
                   <p class="slide-tag">01 · Calm daily ritual</p>
                   <h3>Open rem, see what’s due,<br /><em>start in one tap or keystroke.</em></h3>
                   <p>
-                    Today keeps your queue inviting on both desktop and iPhone — estimated session
-                    time, nested <code>::</code> deck progress rings, real-time WebSocket sync
-                    status, and instant <code>⌘K</code> FTS5 search across every card.
+                    Today keeps your study queue inviting on both desktop and iPhone — estimated
+                    session time, collapsible nested subdecks with progress rings, live sync status,
+                    and instant <code>⌘K</code> / <code>Ctrl+K</code> search across your entire library.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Estimated duration, rolled-up subdeck counts &amp; live due badges</li>
-                    <li><span>✓</span> Press <code>⌘K</code> on desktop or search in iPhone Decks for FTS5 lookup</li>
-                    <li><span>✓</span> Identical Quiet Paper aesthetic in light and dark themes</li>
+                    <li><span>✓</span> Estimated session time, rolled-up subdeck counts &amp; due badges</li>
+                    <li><span>✓</span> Instant search across every deck, card, tag, and note</li>
+                    <li><span>✓</span> Identical Quiet Paper design in light and dark themes</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge">Desktop · Tauri</span>
-                    <span class="surface-badge">iPhone · SwiftUI</span>
+                    <span class="surface-badge">Mac · Windows · Linux</span>
+                    <span class="surface-badge">iPhone App</span>
                   </div>
                 </div>
 
@@ -651,6 +395,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone Today screen"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -677,23 +422,24 @@ JSON
                 aria-labelledby="tab-review"
                 data-slide-panel="1"
                 aria-hidden="true"
+                inert
               >
                 <div class="slide-copy">
                   <p class="slide-tag">02 · Focused recall</p>
-                  <h3>Distraction-free review<br />for <em>Cloze, math &amp; provenance.</em></h3>
+                  <h3>Distraction-free review<br />for <em>Cloze, math &amp; rich media.</em></h3>
                   <p>
                     Navigation folds away during review on both desktop and iPhone so attention stays
-                    on the prompt — Cloze deletions with sibling burying, native LaTeX math,
-                    syntax-highlighted code, inline audio, and retained source provenance.
+                    on the prompt — Cloze deletions with sibling burying, crisp LaTeX math, inline
+                    audio clips, language furigana, highlighted code, and attached source notes.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Cloze deletions with sibling burying, KaTeX &amp; native iOS LaTeX math</li>
-                    <li><span>✓</span> Expanded <em>Source &amp; rationale</em> provenance stays attached during review</li>
-                    <li><span>✓</span> Shared FSRS-7 grade dock with mid-session edit, suspend, and undo</li>
+                    <li><span>✓</span> Cloze deletions with hints, LaTeX formulas, audio &amp; furigana</li>
+                    <li><span>✓</span> <em>Source &amp; rationale</em> notes stay attached right inside review</li>
+                    <li><span>✓</span> Adaptive FSRS-7 grading with mid-session edit, suspend &amp; undo</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge is-dark">Dark mode</span>
-                    <span class="surface-badge">Shared StudySession</span>
+                    <span class="surface-badge is-dark">Dark &amp; Light themes</span>
+                    <span class="surface-badge">Adaptive FSRS-7</span>
                   </div>
                 </div>
 
@@ -711,7 +457,7 @@ JSON
                         src="./assets/rem-review-dark.png"
                         width="1200"
                         height="750"
-                        alt="Dark-mode desktop review of a Cloze card in Systems::Distributed showing KaTeX quorum math (R + W > N), expanded Source &amp; rationale provenance, and FSRS-7 grading intervals"
+                        alt="Dark-mode desktop review of a Cloze card showing LaTeX math, expanded Source &amp; rationale notes, and FSRS-7 grading intervals"
                       />
                     </picture>
                   </div>
@@ -720,6 +466,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame is-dark-phone"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone dark-mode Review screen"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -730,7 +477,7 @@ JSON
                           src="./assets/rem-ios-review-dark.png"
                           width="804"
                           height="1748"
-                          alt="Dark-mode iPhone review of an Amdahl's Law Cloze card in Distributed showing native LaTeX fraction rendering, tags, expanded Source &amp; rationale provenance, and 4-button FSRS-7 grade dock"
+                          alt="Dark-mode iPhone review of a Cloze card showing LaTeX math rendering, tags, expanded Source &amp; rationale notes, and 4-button FSRS-7 grade dock"
                         />
                       </picture>
                     </span>
@@ -746,22 +493,23 @@ JSON
                 aria-labelledby="tab-occlusion"
                 data-slide-panel="2"
                 aria-hidden="true"
+                inert
               >
                 <div class="slide-copy">
                   <p class="slide-tag">03 · Image Occlusion</p>
                   <h3>Turn diagrams into recall.<br /><em>Draw masks once, study anywhere.</em></h3>
                   <p>
-                    Author rectangle and ellipse masks on any diagram in the desktop SVG canvas or
-                    native iPhone editor, or import Anki 23.10+ and Image Occlusion Enhanced
-                    <code>.apkg</code> decks — complete with interactive reveal and spoiler-safe zoom.
+                    Hide labels on anatomy charts, biochemical pathways, maps, or architecture
+                    diagrams right inside desktop or iPhone — or import existing Anki Image
+                    Occlusion <code>.apkg</code> decks with interactive reveal and spoiler-safe zoom.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Active highlighted <code>?</code> mask with muted <em>Hide All</em> siblings until reveal</li>
-                    <li><span>✓</span> Desktop SVG canvas &amp; native iPhone editor with spoiler-safe lightbox zoom</li>
-                    <li><span>✓</span> Imports Anki 23.10+ built-in &amp; Image Occlusion Enhanced <code>.apkg</code> decks</li>
+                    <li><span>✓</span> Rectangle &amp; ellipse masks with <em>Hide All</em> and <em>Hide One</em> modes</li>
+                    <li><span>✓</span> Built-in diagram editor on desktop &amp; iPhone with zoomable lightbox</li>
+                    <li><span>✓</span> Imports Anki built-in &amp; Image Occlusion Enhanced <code>.apkg</code> decks</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge">Desktop SVG Occlusion</span>
+                    <span class="surface-badge">Desktop Diagram Editor</span>
                     <span class="surface-badge">iPhone Lightbox Zoom</span>
                   </div>
                 </div>
@@ -780,7 +528,7 @@ JSON
                         src="./assets/rem-occlusion.png"
                         width="1200"
                         height="750"
-                        alt="rem desktop Image Occlusion review on a TCP Segment Header diagram in Systems::Networking showing an active indigo question-mark mask, four muted Hide-All masks, and Show answer button"
+                        alt="rem desktop Image Occlusion review on a diagram showing an active indigo question-mark mask, four muted Hide-All masks, and Show answer button"
                       />
                     </picture>
                   </div>
@@ -789,6 +537,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone Image Occlusion review screen"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -815,23 +564,25 @@ JSON
                 aria-labelledby="tab-capture"
                 data-slide-panel="3"
                 aria-hidden="true"
+                inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">04 · Capture &amp; approval</p>
-                  <h3>Approve agent drafts.<br /><em>Capture Cloze or import on the go.</em></h3>
+                  <p class="slide-tag">04 · Capture, import &amp; approval</p>
+                  <h3>Author cards in seconds.<br /><em>Import Anki or approve AI drafts.</em></h3>
                   <p>
-                    Triage source-grounded AI proposals in Desktop Drafts or the
-                    <code>rem draft review</code> TUI, or tap <strong>+</strong> on iPhone to author
-                    Cloze and Image Occlusion cards or import Anki <code>.apkg</code> decks directly.
+                    Tap <strong>+</strong> on iPhone or desktop to create Cloze and Image Occlusion
+                    cards, import Anki <code>.apkg</code> and <code>.colpkg</code> decks directly
+                    with zero conversion steps, or review source-cited AI proposals in your Drafts
+                    inbox before they enter your schedule.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Front-first triage (Desktop &amp; <code>rem draft review</code>) with retained provenance</li>
-                    <li><span>✓</span> Paper-canvas iPhone editor with live Cloze count, <code>Occlude</code> &amp; <code>Preview</code> pills</li>
-                    <li><span>✓</span> Direct Anki <code>.apkg</code> import (23.10+ &amp; IO Enhanced) on Desktop, CLI &amp; iOS</li>
+                    <li><span>✓</span> Direct Anki <code>.apkg</code> &amp; <code>.colpkg</code> import on desktop and iPhone</li>
+                    <li><span>✓</span> Clean paper-canvas editor with Cloze shortcuts, math, photos &amp; masks</li>
+                    <li><span>✓</span> Front-first Drafts inbox keeps AI proposals separate until you approve</li>
                   </ul>
                   <div class="surface-badges">
                     <span class="surface-badge">Desktop Drafts Inbox</span>
-                    <span class="surface-badge">iPhone Capture + .apkg</span>
+                    <span class="surface-badge">iPhone Capture &amp; Anki Import</span>
                   </div>
                 </div>
 
@@ -849,7 +600,7 @@ JSON
                         src="./assets/rem-draft-approval.png"
                         width="1344"
                         height="840"
-                        alt="rem desktop Drafts inbox showing 3 pending agent proposals from claude-code for Systems::Distributed with Hybrid Logical Clock rationale, hlc.rs source locator, tags, and Reject, Skip, or Accept controls"
+                        alt="rem desktop Drafts inbox showing 3 pending agent proposals with rationale, source link, tags, and Reject, Skip, or Accept controls"
                       />
                     </picture>
                   </div>
@@ -858,6 +609,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone Quick Capture editor"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -868,7 +620,7 @@ JSON
                           src="./assets/rem-ios-capture.png"
                           width="804"
                           height="1748"
-                          alt="rem iPhone Quick Capture paper-canvas editor for Systems::Distributed with Raft Cloze deletions, Creates 2 cloze cards badge, Occlude and Preview pills, tag chips, and bottom formatting toolbar"
+                          alt="rem iPhone Quick Capture paper-canvas editor with Cloze deletions, Creates 2 cloze cards badge, Occlude and Preview pills, tag chips, and formatting toolbar"
                         />
                       </picture>
                     </span>
@@ -884,23 +636,24 @@ JSON
                 aria-labelledby="tab-stats"
                 data-slide-panel="4"
                 aria-hidden="true"
+                inert
               >
                 <div class="slide-copy">
                   <p class="slide-tag">05 · Actionable insight</p>
                   <h3>Watch your recall<br />and <em>rhythm compound.</em></h3>
                   <p>
                     Track daily review activity, recall rate, active streaks, grade distribution,
-                    and rolled-up nested deck performance across 7, 30, or 90-day windows — powered
-                    by one shared Rust stats engine with native Swift Charts and Custom Study on iPhone.
+                    and deck-by-deck progress across 7, 30, or 90-day windows — plus Custom Study
+                    modes whenever an exam is around the corner.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Filter globally or focus on any nested <code>::</code> deck tree</li>
-                    <li><span>✓</span> Custom Study modes (study-ahead, review-forgotten, preview-new) on Desktop &amp; iOS</li>
-                    <li><span>✓</span> FSRS-7 weight optimization &amp; optional daily iOS reminders</li>
+                    <li><span>✓</span> Filter globally or focus on any nested subdeck tree</li>
+                    <li><span>✓</span> Custom Study: study ahead, drill forgotten cards, or preview new ones</li>
+                    <li><span>✓</span> Personalized FSRS-7 optimization &amp; smart daily iPhone reminders</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge">Unified Rust Stats</span>
-                    <span class="surface-badge">iPhone Swift Charts</span>
+                    <span class="surface-badge">7 / 30 / 90-day Trends</span>
+                    <span class="surface-badge">Custom Study</span>
                   </div>
                 </div>
 
@@ -927,6 +680,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone Stats screen"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -937,7 +691,7 @@ JSON
                           src="./assets/rem-ios-stats.png"
                           width="804"
                           height="1748"
-                          alt="rem iPhone Stats screen showing 276 reviews, 92% recall rate, 12-day streak, 27 active days, 30-day native Swift Charts activity bars, and grade distribution"
+                          alt="rem iPhone Stats screen showing 276 reviews, 92% recall rate, 12-day streak, 27 active days, 30-day interactive activity bars, and grade distribution"
                         />
                       </picture>
                     </span>
@@ -945,7 +699,7 @@ JSON
                 </div>
               </article>
 
-              <!-- Slide 06: Terminal + Sync -->
+              <!-- Slide 06: Optional Terminal + Sync -->
               <article
                 class="slide"
                 id="slide-terminal"
@@ -953,24 +707,25 @@ JSON
                 aria-labelledby="tab-terminal"
                 data-slide-panel="5"
                 aria-hidden="true"
+                inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">06 · Terminal + Cloud Sync v1.1</p>
-                  <h3>Lightweight in the shell.<br /><em>Full richness on Desktop &amp; iPhone.</em></h3>
+                  <p class="slide-tag">06 · Optional Terminal &amp; Live Sync</p>
+                  <h3>Lightweight in the terminal.<br /><em>Full richness on Desktop &amp; iPhone.</em></h3>
                   <p>
-                    <code>rem study</code> brings lightweight text and Markdown review to your
-                    terminal over the same Rust <code>StudySession</code> — with undo, suspend, and
-                    source provenance — while Desktop and iPhone handle full rich media, Image
-                    Occlusion, and LaTeX.
+                    Prefer the command line for quick reviews or automation? The bundled
+                    <code>rem</code> CLI lets you study text cards, triage drafts, search decks, and
+                    import Anki files from your terminal — while Desktop and iPhone shine for rich
+                    media, Image Occlusion, and LaTeX.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Fast terminal Markdown review (graceful placeholders for visual cards)</li>
-                    <li><span>✓</span> Interactive <code>rem draft review</code> TUI &amp; <code>rem card search</code> FTS5 CLI</li>
-                    <li><span>✓</span> Cloud Sync v1.1: real-time WebSocket pokes &amp; fast snapshot bootstrap</li>
+                    <li><span>✓</span> Fast keyboard-only terminal review using the exact same schedule</li>
+                    <li><span>✓</span> Interactive draft triage and instant card search from the CLI</li>
+                    <li><span>✓</span> Optional Cloud Sync keeps desktop, iPhone, and CLI updated live</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge is-dark">rem study + draft TUI</span>
-                    <span class="surface-badge">Cloud Sync v1.1</span>
+                    <span class="surface-badge is-dark">Optional CLI Mode</span>
+                    <span class="surface-badge">Real-time Cloud Sync</span>
                   </div>
                 </div>
 
@@ -989,6 +744,7 @@ JSON
                     type="button"
                     class="stage-phone phone-frame is-dark-phone"
                     data-phone-spotlight
+                    aria-pressed="false"
                     aria-label="Inspect iPhone Review synced with terminal study"
                   >
                     <span class="phone-island" aria-hidden="true"></span>
@@ -999,7 +755,7 @@ JSON
                           src="./assets/rem-ios-review-dark.png"
                           width="804"
                           height="1748"
-                          alt="rem iPhone dark-mode review of an Amdahl's Law Cloze card using the same FSRS-7 StudySession as rem study"
+                          alt="rem iPhone dark-mode review using the same adaptive FSRS-7 schedule"
                         />
                       </picture>
                     </span>
@@ -1029,18 +785,19 @@ JSON
 
       <section class="section features-section shell" id="features">
         <div class="section-heading">
-          <p class="eyebrow">Built to remain yours</p>
+          <p class="eyebrow">Built for serious studying</p>
           <h2>A calm study tool with<br /><em>strong foundations.</em></h2>
         </div>
         <div class="feature-grid">
           <article>
             <span class="feature-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 4.5 3.2 7.7 8 9 4.8-1.3 8-4.5 8-9V7l-8-4Zm-3 9 2 2 4-4" /></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5" /></svg>
             </span>
-            <h3>Local by default</h3>
+            <h3>Bring your Anki decks</h3>
             <p>
-              Your decks, cards, media assets, and complete review history live on your device in
-              SQLite — no account or cloud service required, with portable JSON export and import.
+              Import Anki <code>.apkg</code> and <code>.colpkg</code> decks directly on Mac,
+              Windows, Linux, or iPhone — preserving your cards, full review history, images, audio,
+              Cloze, Image Occlusion, and nested subdecks.
             </p>
           </article>
           <article>
@@ -1049,65 +806,70 @@ JSON
             </span>
             <h3>Image Occlusion</h3>
             <p>
-              Author rectangle and ellipse masks in the desktop SVG canvas editor (or on iPhone)
-              with <em>Hide All</em> / <em>Hide One</em> grouping, interactive reveal &amp;
-              spoiler-safe zoom on Desktop and iOS, plus Anki 23.10+ and Image Occlusion Enhanced
-              <code>.apkg</code> import.
-            </p>
-          </article>
-          <article>
-            <span class="feature-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
-            </span>
-            <h3>Instant FTS5 search</h3>
-            <p>
-              Search front, back, tags, and rationale across every deck in milliseconds via
-              trigger-maintained SQLite FTS5 (with substring fallback for code operators) using
-              <code>⌘K</code> on desktop, Decks search on iPhone, or <code>rem card search</code>.
+              Draw rectangle and ellipse masks on any diagram directly on desktop or iPhone with
+              <em>Hide All</em> and <em>Hide One</em> modes, interactive reveal, zoomable lightbox,
+              and Anki Image Occlusion import.
             </p>
           </article>
           <article>
             <span class="feature-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l4 2" /></svg>
             </span>
-            <h3>FSRS-7 &amp; Custom Study</h3>
+            <h3>Adaptive FSRS-7 &amp; Custom Study</h3>
             <p>
-              Modern FSRS-7 scheduling in Rust with Anki-aligned steps, configurable retention,
-              sibling burying, Custom Study modes, and per-deck weight optimization across desktop
-              and iPhone.
+              Modern FSRS-7 scheduling adapts to how you actually remember, with configurable
+              retention targets, learning steps, sibling burying, Custom Study for exams, and
+              one-click weight optimization.
             </p>
           </article>
           <article>
             <span class="feature-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 9l2.5 3L8 15m5 0h3" /></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7M17 13v6m-3-3h6" /></svg>
             </span>
-            <h3>Agent Skill, TUI &amp; Provenance</h3>
+            <h3>Rich cards for every subject</h3>
             <p>
-              <code>rem-card-capture</code> and the versioned JSON CLI propose ≤3 atomic drafts;
-              triage them on Desktop or in the <code>rem draft review</code> TUI with
-              <code>$EDITOR</code> handoff, keeping source provenance visible during review.
+              Format cards with Cloze deletions and hints, crisp LaTeX math equations, Japanese
+              furigana readings, inline audio playback, offline images, nested subdecks, and
+              syntax-highlighted code.
             </p>
           </article>
           <article>
             <span class="feature-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5" /></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
             </span>
-            <h3>Anki import, Cloze &amp; LaTeX</h3>
+            <h3>Instant full-text search</h3>
             <p>
-              Import Anki <code>.apkg</code> decks on desktop, CLI, or iPhone with
-              <code>revlog</code> replayed into FSRS-7. Write cloze deletions with sibling burying,
-              LaTeX math, inline audio clips, nested <code>::</code> subdecks, and highlighted code.
+              Find any card across every deck in milliseconds — matching questions, answers, tags,
+              and notes — with <code>⌘K</code> / <code>Ctrl+K</code> on desktop or straight from the
+              Decks tab on iPhone.
+            </p>
+          </article>
+          <article>
+            <span class="feature-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 4.5 3.2 7.7 8 9 4.8-1.3 8-4.5 8-9V7l-8-4Zm-3 9 2 2 4-4" /></svg>
+            </span>
+            <h3>Local-first &amp; private</h3>
+            <p>
+              Your decks, media, and complete review history stay on your device with no account
+              required and zero tracking — 100% free offline, with full JSON backup export and
+              import anytime.
             </p>
           </article>
           <article>
             <span class="feature-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></svg>
             </span>
-            <h3>Native iOS companion</h3>
+            <h3>Native iPhone app</h3>
             <p>
-              SwiftUI iPhone app backed by the same Rust core via UniFFI — direct <code>.apkg</code>
-              import on iPhone, Image Occlusion, native LaTeX math, audio playback, nested
-              <code>::</code> subdecks, Custom Study, global search, Swift Charts stats, and
+              Available on the
+              <a
+                class="inline-link"
+                href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
+                target="_blank"
+                rel="noopener noreferrer"
+              >App Store</a>.
+              Study offline with direct Anki <code>.apkg</code> import, Image Occlusion authoring,
+              LaTeX math, audio playback, Custom Study, interactive charts, and smart daily
               reminders.
             </p>
           </article>
@@ -1115,124 +877,652 @@ JSON
             <span class="feature-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 7.2 8.7 3.8 3.8 0 0 0 7 18Z" /></svg>
             </span>
-            <h3>Cloud Sync v1.1</h3>
+            <h3>Optional live Cloud Sync</h3>
             <p>
-              Real-time WebSocket pokes, fast compacted snapshot bootstrap for new devices, and 500
-              MB R2 media for images, occlusion diagrams, and audio via
+              Keep decks, progress, images, diagrams, and audio synced in real time across desktop
+              and iPhone with 500 MB media storage via
               <a class="inline-link" href="https://rem-sync.shettyh.fyi/premium">rem Premium</a>
-              (30-day free trial, $5/year) — or self-host the Apache-2.0 Worker free.
+              (30-day free trial, no card required, then $5/year or $4.99/year on iOS) — or
+              self-host free.
             </p>
           </article>
           <article>
             <span class="feature-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="m7.5 10 2.5 2-2.5 2m4.5 0h4.5" /></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 9l2.5 3L8 15m5 0h3" /></svg>
             </span>
-            <h3>Lightweight terminal review</h3>
+            <h3>Optional AI agent capture</h3>
             <p>
-              <code>rem study</code> gives you fast terminal review for text and Markdown cards over
-              the shared Rust <code>StudySession</code> — with undo, suspend, and provenance — while
-              Desktop and iPhone handle rich media, Image Occlusion, and LaTeX.
+              Pair the installable <code>rem-card-capture</code> skill and bundled CLI with AI
+              agents to draft source-cited cards from papers, notes, or code straight into your
+              Drafts inbox.
             </p>
           </article>
+        </div>
+      </section>
+
+      <section class="section agents-section" id="agents" aria-labelledby="agents-heading">
+        <div class="shell">
+          <div class="agents-header">
+            <div class="section-heading">
+              <p class="eyebrow">Optional AI Agent Skill + CLI</p>
+              <h2 id="agents-heading">
+                Already where you read and work.<br /><em>Built to keep low-quality cards out.</em>
+              </h2>
+              <p>
+                Already using AI tools to read papers, organize lecture notes, or write code? Pair
+                the bundled <code>rem</code> CLI with the installable
+                <code>rem-card-capture</code> skill so any CLI-capable agent can propose a few
+                crisp, source-grounded drafts — without flooding your decks.
+              </p>
+            </div>
+            <div class="agents-links">
+              <a
+                class="button button-secondary"
+                href="https://github.com/shettyh/rem/blob/main/skills/rem-card-capture/SKILL.md"
+              >
+                Read SKILL.md
+              </a>
+              <a
+                class="button button-secondary"
+                href="https://github.com/shettyh/rem/blob/main/docs/cli.md"
+              >
+                CLI reference
+              </a>
+            </div>
+          </div>
+
+          <div class="agents-layout">
+            <div class="agent-pillars">
+              <article class="agent-pillar">
+                <span class="pillar-index">01</span>
+                <div>
+                  <h3>Works with any agent, zero setup</h3>
+                  <p>
+                    Connects to Claude Code, Codex, pi, Cursor, Amp, or custom scripts through a
+                    simple command — no extra server, no API key lock-in, and works even while the
+                    desktop app is closed.
+                  </p>
+                </div>
+              </article>
+
+              <article class="agent-pillar">
+                <span class="pillar-index">02</span>
+                <div>
+                  <h3>Card craft built into the skill</h3>
+                  <p>
+                    <code>rem-card-capture</code> applies the <strong>3-month / 5-second test</strong>,
+                    caps batches at 3 focused cards (zero is valid), favors mechanism and contrast
+                    prompts over vague essays, and supports Cloze, LaTeX math, and furigana.
+                  </p>
+                </div>
+              </article>
+
+              <article class="agent-pillar">
+                <span class="pillar-index">03</span>
+                <div>
+                  <h3>Duplicate-safe by default</h3>
+                  <p>
+                    Agents check your existing decks, search current cards, inspect pending drafts,
+                    and preview every batch with <code>--dry-run</code> first so retries never
+                    create duplicate clutter.
+                  </p>
+                </div>
+              </article>
+
+              <article class="agent-pillar">
+                <span class="pillar-index">04</span>
+                <div>
+                  <h3>You approve every card</h3>
+                  <p>
+                    AI proposals wait in your local-only <strong>Drafts</strong> inbox with their
+                    rationale and source references attached. Nothing is scheduled or synced until
+                    you test, edit, and accept it.
+                  </p>
+                </div>
+              </article>
+            </div>
+
+            <div class="agent-console" data-agent-tabs>
+              <div class="agent-console-bar">
+                <div class="agent-console-dots" aria-hidden="true">
+                  <span class="traffic red"></span>
+                  <span class="traffic yellow"></span>
+                  <span class="traffic green"></span>
+                </div>
+                <div class="agent-tab-list" role="tablist" aria-label="Agent workflow examples">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="agent-tab is-active"
+                    id="agent-tab-medicine"
+                    aria-selected="true"
+                    aria-controls="agent-panel-medicine"
+                    tabindex="0"
+                    data-agent-tab="0"
+                  >
+                    Medicine &amp; Notes
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="agent-tab"
+                    id="agent-tab-research"
+                    aria-selected="false"
+                    aria-controls="agent-panel-research"
+                    tabindex="-1"
+                    data-agent-tab="1"
+                  >
+                    Research &amp; Papers
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="agent-tab"
+                    id="agent-tab-engineering"
+                    aria-selected="false"
+                    aria-controls="agent-panel-engineering"
+                    tabindex="-1"
+                    data-agent-tab="2"
+                  >
+                    Coding &amp; Anki CLI
+                  </button>
+                </div>
+              </div>
+
+              <div class="agent-console-body">
+                <!-- Panel 1: Medicine & Study Notes -->
+                <div
+                  class="agent-panel is-active"
+                  id="agent-panel-medicine"
+                  role="tabpanel"
+                  aria-labelledby="agent-tab-medicine"
+                  data-agent-panel="0"
+                >
+                  <div class="prompt-bubble">
+                    <span class="prompt-role">You → Claude / Codex / Cursor</span>
+                    <p>
+                      “Distill the key physiology concepts from my cardiology lecture notes into rem
+                      drafts under Medicine::Cardiology.”
+                    </p>
+                  </div>
+
+                  <pre class="console-code"><code><span class="c-muted"># 1. Skill resolves the deck ID and validates the batch with --dry-run</span>
+<span class="c-prompt">$</span> rem deck list --output json
+<span class="c-prompt">$</span> rem draft add --deck &lt;deck-id&gt; --producer claude-code \
+    --input-json - --dry-run --output json &lt;&lt;'JSON'
+[{
+  <span class="c-key">"front"</span>: <span class="c-str">"Why does the AV node delay electrical conduction before impulses reach the ventricles?"</span>,
+  <span class="c-key">"back"</span>: <span class="c-str">"To allow complete atrial contraction and ventricular filling before ventricular systole begins."</span>,
+  <span class="c-key">"tags"</span>: [<span class="c-str">"cardiology"</span>, <span class="c-str">"physiology"</span>],
+  <span class="c-key">"rationale"</span>: <span class="c-str">"Core mechanism behind the PR interval and AV block pathology."</span>,
+  <span class="c-key">"sources"</span>: [{ <span class="c-key">"locator"</span>: <span class="c-str">"notes/cardiology-week-3.md#av-node"</span> }]
+}]
+JSON
+
+<span class="c-muted"># 2. Dry-run passes → submits identical payload without --dry-run</span>
+<span class="c-ok">{ "version": 1, "command": "draft.add", "data": { "dryRun": false, "drafts": [{ "id": "...", "status": "created" }] } }</span></code></pre>
+
+                  <div class="console-outcome">
+                    <span class="outcome-pill is-ok">1 focused draft pending</span>
+                    <span>Review front-first in Desktop Drafts — source notes stay attached</span>
+                  </div>
+                </div>
+
+                <!-- Panel 2: Research & Papers -->
+                <div
+                  class="agent-panel"
+                  id="agent-panel-research"
+                  role="tabpanel"
+                  aria-labelledby="agent-tab-research"
+                  data-agent-panel="1"
+                  hidden
+                >
+                  <div class="prompt-bubble">
+                    <span class="prompt-role">You → Agent</span>
+                    <p>
+                      “Capture the statistical distinction from this methods section into my
+                      Research::Statistics deck. Skip anything already covered.”
+                    </p>
+                  </div>
+
+                  <pre class="console-code"><code><span class="c-muted"># 1. Checks existing cards and pending drafts to avoid duplicates</span>
+<span class="c-prompt">$</span> rem card search "standard error" --output json
+<span class="c-prompt">$</span> rem draft list --output json
+
+<span class="c-muted"># 2. Dry-runs ≤3 math-ready cards, then submits without --dry-run</span>
+<span class="c-prompt">$</span> rem draft add --deck &lt;deck-id&gt; --producer codex \
+    --input-json - --dry-run --output json &lt;&lt;'JSON'
+[{
+  <span class="c-key">"front"</span>: <span class="c-str">"As sample size $n$ increases, how do sample standard deviation ($s$) and standard error of the mean ($\\text{SE}$) behave differently?"</span>,
+  <span class="c-key">"back"</span>: <span class="c-str">"$s$ converges toward the population spread, while $\\text{SE} = s/\\sqrt{n}$ shrinks toward $0$ as the mean estimate becomes more precise."</span>,
+  <span class="c-key">"tags"</span>: [<span class="c-str">"statistics"</span>, <span class="c-str">"inference"</span>],
+  <span class="c-key">"sources"</span>: [{ <span class="c-key">"locator"</span>: <span class="c-str">"doi:10.1136/bmj.331.7521.903"</span>, <span class="c-key">"label"</span>: <span class="c-str">"BMJ Statistics Notes"</span> }]
+}]
+JSON
+
+<span class="c-ok">{ "version": 1, "command": "draft.add", "data": { "dryRun": false, "drafts": [{ "id": "...", "status": "created" }] } }</span></code></pre>
+
+                  <div class="console-outcome">
+                    <span class="outcome-pill is-ok">Duplicate-checked + source-cited</span>
+                    <span>Renders native LaTeX math on Desktop &amp; iPhone once accepted</span>
+                  </div>
+                </div>
+
+                <!-- Panel 3: Coding & Anki CLI -->
+                <div
+                  class="agent-panel"
+                  id="agent-panel-engineering"
+                  role="tabpanel"
+                  aria-labelledby="agent-tab-engineering"
+                  data-agent-panel="2"
+                  hidden
+                >
+                  <div class="prompt-bubble">
+                    <span class="prompt-role">Terminal · Coding agents · Scripts</span>
+                    <p>
+                      Capture engineering takeaways, import Anki decks from the command line,
+                      review text cards in your shell, and sync across all your devices.
+                    </p>
+                  </div>
+
+                  <pre class="console-code"><code><span class="c-muted"># Import an Anki .apkg deck (Cloze, Image Occlusion, LaTeX, audio &amp; history)</span>
+<span class="c-prompt">$</span> rem import anatomy.apkg --dry-run
+<span class="c-prompt">$</span> rem import anatomy.apkg
+
+<span class="c-muted"># Triage pending drafts front-first or study text cards in your terminal</span>
+<span class="c-prompt">$</span> rem draft review
+<span class="c-prompt">$</span> rem study --deck "Systems::Rust"
+
+<span class="c-muted"># Sync changes immediately to Desktop and iPhone</span>
+<span class="c-prompt">$</span> rem sync</code></pre>
+
+                  <div class="console-outcome">
+                    <span class="outcome-pill is-ok">Works even when Desktop is closed</span>
+                    <span>Live Cloud Sync keeps Mac, Windows, Linux &amp; iPhone in sync</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="agent-console-footer">
+                <div class="mini-install">
+                  <span class="mini-install-label">Install skill</span>
+                  <code>npx skills add shettyh/rem --skill rem-card-capture --global</code>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy="npx skills add shettyh/rem --skill rem-card-capture --global"
+                    aria-label="Copy skill install command"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
       <section class="section install-section" id="install">
         <div class="shell install-shell">
           <div class="install-heading">
-            <p class="eyebrow">Start remembering</p>
-            <h2>Native where you study.<br /><em>Effortless with your agents.</em></h2>
+            <p class="eyebrow">Free &amp; open source</p>
+            <h2>Download rem.<br /><em>Start studying in minutes.</em></h2>
             <p>
-              Install the desktop app and bundled <code>rem</code> CLI together on macOS or Linux,
-              add the <code>rem-card-capture</code> skill for your local agents, download Windows
-              packages from Releases, or build the SwiftUI iPhone companion locally with Xcode 16+
-              (TestFlight builds are published automatically on releases).
+              Every local study feature is 100% free forever — no account required. Choose your
+              device to download a ready-to-install app, or get rem for iPhone on the App Store.
             </p>
-            <a class="button button-primary" href="https://github.com/shettyh/rem/releases/latest">
-              View all downloads
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m0 0-4-4m4 4-4 4" /></svg>
-            </a>
+            <div class="release-meta">
+              <span class="release-badge" data-release-version>Latest release</span>
+              <a
+                class="release-all-link"
+                href="https://github.com/shettyh/rem/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                All release files on GitHub ↗
+              </a>
+            </div>
           </div>
 
-          <div class="command-stack">
-            <div class="command-card">
-              <div class="command-label">
-                <span>macOS · Homebrew</span>
-                <div class="command-label-right">
-                  <span>Single install: App + CLI</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy="brew install --cask shettyh/tap/rem"
-                    aria-label="Copy Homebrew install command"
+          <div class="download-hub" data-download-hub>
+            <div class="platform-tabs" role="tablist" aria-label="Choose your platform">
+              <button
+                type="button"
+                role="tab"
+                class="platform-tab is-active"
+                id="platform-tab-macos"
+                aria-selected="true"
+                aria-controls="platform-panel-macos"
+                tabindex="0"
+                data-platform-tab="macos"
+              >
+                <svg class="platform-icon-fill" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M16.5 12.6c0-2.1 1.7-3.2 1.8-3.3-1-1.5-2.6-1.7-3.1-1.7-1.3-.1-2.6.8-3.3.8-.7 0-1.7-.8-2.8-.8-1.5 0-2.8.9-3.5 2.2-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.5-.1 0-2.3-.9-2.3-3.3ZM14.3 5.9c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z" />
+                </svg>
+                <span>macOS</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="platform-tab"
+                id="platform-tab-windows"
+                aria-selected="false"
+                aria-controls="platform-panel-windows"
+                tabindex="-1"
+                data-platform-tab="windows"
+              >
+                <svg class="platform-icon-fill" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 5.5 11 4.4v7.1H3V5.5Zm9-1.2L21 3v8.5h-9V4.3ZM3 12.5h8v7.1l-8-1.1v-6Zm9 0h9V21l-9-1.3v-7.2Z" />
+                </svg>
+                <span>Windows</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="platform-tab"
+                id="platform-tab-linux"
+                aria-selected="false"
+                aria-controls="platform-panel-linux"
+                tabindex="-1"
+                data-platform-tab="linux"
+              >
+                <svg class="platform-icon-stroke" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="14" rx="2.5" />
+                  <path d="M8 21h8M12 18v3M7.5 10l2.5 2-2.5 2m4.5 0h4" />
+                </svg>
+                <span>Linux</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="platform-tab"
+                id="platform-tab-ios"
+                aria-selected="false"
+                aria-controls="platform-panel-ios"
+                tabindex="-1"
+                data-platform-tab="ios"
+              >
+                <svg class="platform-icon-stroke" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
+                  <path d="M10.5 18.5h3" />
+                </svg>
+                <span>iPhone</span>
+              </button>
+            </div>
+
+            <div class="download-card">
+              <!-- macOS -->
+              <div
+                class="platform-panel is-active"
+                id="platform-panel-macos"
+                role="tabpanel"
+                aria-labelledby="platform-tab-macos"
+                data-platform-panel="macos"
+              >
+                <div class="platform-panel-head">
+                  <h3>rem for macOS</h3>
+                  <span class="platform-chip">Signed &amp; notarized · Auto-updates</span>
+                </div>
+                <p class="platform-panel-desc">
+                  Open the downloaded disk image and drag <strong>rem</strong> into Applications.
+                  Includes automatic updates and optional one-click command-line setup inside Settings.
+                </p>
+                <div class="download-actions">
+                  <a
+                    class="button button-primary download-btn"
+                    href="https://github.com/shettyh/rem/releases/latest"
+                    rel="noopener noreferrer"
+                    data-asset-key="macos-arm"
                   >
-                    Copy
-                  </button>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                    </svg>
+                    <span>
+                      <strong>Download for Apple Silicon</strong>
+                      <small data-asset-meta="macos-arm">Apple Silicon Macs · .dmg</small>
+                    </span>
+                  </a>
+                  <a
+                    class="button download-btn-alt"
+                    href="https://github.com/shettyh/rem/releases/latest"
+                    rel="noopener noreferrer"
+                    data-asset-key="macos-intel"
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                    </svg>
+                    <span>
+                      <strong>Intel Mac</strong>
+                      <small data-asset-meta="macos-intel">Intel Macs · .dmg</small>
+                    </span>
+                  </a>
                 </div>
               </div>
-              <code><span>$</span> brew install --cask shettyh/tap/rem</code>
-            </div>
-            <div class="command-card">
-              <div class="command-label">
-                <span>macOS &amp; Linux</span>
-                <div class="command-label-right">
-                  <span>Curl installer</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy="curl -fsSL https://raw.githubusercontent.com/shettyh/rem/main/install.sh | sh"
-                    aria-label="Copy curl install command"
+
+              <!-- Windows -->
+              <div
+                class="platform-panel"
+                id="platform-panel-windows"
+                role="tabpanel"
+                aria-labelledby="platform-tab-windows"
+                data-platform-panel="windows"
+                hidden
+              >
+                <div class="platform-panel-head">
+                  <h3>rem for Windows</h3>
+                  <span class="platform-chip">Windows 10 / 11 · 64-bit</span>
+                </div>
+                <p class="platform-panel-desc">
+                  Run the <code>.exe</code> installer to set up <strong>rem</strong> with automatic
+                  updates (or use the <code>.msi</code> package for manual installs). Windows
+                  packages are currently unsigned — if SmartScreen appears, choose
+                  <em>More info → Run anyway</em>.
+                </p>
+                <div class="download-actions">
+                  <a
+                    class="button button-primary download-btn"
+                    href="https://github.com/shettyh/rem/releases/latest"
+                    rel="noopener noreferrer"
+                    data-asset-key="win-exe"
                   >
-                    Copy
-                  </button>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                    </svg>
+                    <span>
+                      <strong>Download Windows Installer</strong>
+                      <small data-asset-meta="win-exe">64-bit · .exe setup</small>
+                    </span>
+                  </a>
+                  <a
+                    class="button download-btn-alt"
+                    href="https://github.com/shettyh/rem/releases/latest"
+                    rel="noopener noreferrer"
+                    data-asset-key="win-msi"
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                    </svg>
+                    <span>
+                      <strong>MSI package</strong>
+                      <small data-asset-meta="win-msi">64-bit · .msi</small>
+                    </span>
+                  </a>
                 </div>
               </div>
-              <code><span>$</span> curl -fsSL https://raw.githubusercontent.com/shettyh/rem/main/install.sh | sh</code>
-            </div>
-            <div class="command-card">
-              <div class="command-label">
-                <span>Agent skill</span>
-                <div class="command-label-right">
-                  <span>Claude Code · Codex · pi</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy="npx skills add shettyh/rem --skill rem-card-capture --global"
-                    aria-label="Copy agent skill install command"
+
+              <!-- Linux -->
+              <div
+                class="platform-panel"
+                id="platform-panel-linux"
+                role="tabpanel"
+                aria-labelledby="platform-tab-linux"
+                data-platform-panel="linux"
+                hidden
+              >
+                <div class="platform-panel-head">
+                  <h3>rem for Linux</h3>
+                  <span class="platform-chip">64-bit · AppImage, .deb &amp; .rpm</span>
+                </div>
+                <p class="platform-panel-desc">
+                  Pick the package format for your distribution — portable AppImage works on most
+                  distros with automatic updates, or install natively with <code>.deb</code>
+                  (Ubuntu/Debian) or <code>.rpm</code> (Fedora/RHEL).
+                </p>
+                <div class="download-actions download-actions-linux">
+                  <a
+                    class="button button-primary download-btn"
+                    href="https://github.com/shettyh/rem/releases/latest"
+                    rel="noopener noreferrer"
+                    data-asset-key="linux-appimage"
                   >
-                    Copy
-                  </button>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                    </svg>
+                    <span>
+                      <strong>Download AppImage</strong>
+                      <small data-asset-meta="linux-appimage">Portable · 64-bit</small>
+                    </span>
+                  </a>
+                  <div class="download-secondary-row">
+                    <a
+                      class="button download-btn-alt"
+                      href="https://github.com/shettyh/rem/releases/latest"
+                      rel="noopener noreferrer"
+                      data-asset-key="linux-deb"
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                      </svg>
+                      <span>
+                        <strong>Debian / Ubuntu</strong>
+                        <small data-asset-meta="linux-deb">64-bit · .deb</small>
+                      </span>
+                    </a>
+                    <a
+                      class="button download-btn-alt"
+                      href="https://github.com/shettyh/rem/releases/latest"
+                      rel="noopener noreferrer"
+                      data-asset-key="linux-rpm"
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" />
+                      </svg>
+                      <span>
+                        <strong>Fedora / RHEL</strong>
+                        <small data-asset-meta="linux-rpm">64-bit · .rpm</small>
+                      </span>
+                    </a>
+                  </div>
                 </div>
               </div>
-              <code><span>$</span> npx skills add shettyh/rem --skill rem-card-capture --global</code>
-            </div>
-            <div class="command-card">
-              <div class="command-label">
-                <span>iPhone companion</span>
-                <div class="command-label-right">
-                  <span>iOS 17+ · Xcode 16+ · Rust iOS targets</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy="bash tools/build-ios-xcframework.sh --debug && open ios/Rem.xcodeproj"
-                    aria-label="Copy iOS build command"
-                  >
-                    Copy
-                  </button>
+
+              <!-- iPhone -->
+              <div
+                class="platform-panel"
+                id="platform-panel-ios"
+                role="tabpanel"
+                aria-labelledby="platform-tab-ios"
+                data-platform-panel="ios"
+                hidden
+              >
+                <div class="platform-panel-head">
+                  <h3>rem for iPhone</h3>
+                  <span class="platform-chip">iOS 17+ · Free offline study</span>
                 </div>
+                <p class="platform-panel-desc">
+                  Study offline anywhere with direct Anki <code>.apkg</code> import, Image Occlusion
+                  editing, Cloze, LaTeX math, audio playback, stats, and optional Cloud Sync.
+                </p>
+                <div class="download-actions">
+                  <a
+                    class="button button-primary download-btn"
+                    href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <svg viewBox="0 0 24 24" class="apple-mark" aria-hidden="true">
+                      <path d="M16.5 12.6c0-2.1 1.7-3.2 1.8-3.3-1-1.5-2.6-1.7-3.1-1.7-1.3-.1-2.6.8-3.3.8-.7 0-1.7-.8-2.8-.8-1.5 0-2.8.9-3.5 2.2-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.5-.1 0-2.3-.9-2.3-3.3ZM14.3 5.9c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z" />
+                    </svg>
+                    <span>
+                      <strong>Download on the App Store</strong>
+                      <small>Free on iPhone · iOS 17+</small>
+                    </span>
+                  </a>
+                </div>
+                <p class="platform-subnote">
+                  Want to inspect or build the open-source iOS app?
+                  <a href="https://github.com/shettyh/rem/blob/main/ios/README.md">View iOS source guide ↗</a>
+                </p>
               </div>
-              <code><span>$</span> bash tools/build-ios-xcframework.sh --debug &amp;&amp; open ios/Rem.xcodeproj</code>
             </div>
-            <p class="install-note">
-              macOS releases are signed, notarized, bundle the <code>rem</code> CLI, and include
-              in-app auto-updates. Windows installers are available from Releases (unsigned). Local
-              iPhone builds require Xcode 16+ (iOS 17+ SDK) and
-              <code>rustup target add aarch64-apple-ios aarch64-apple-ios-sim</code> (pass
-              <code>--sim-only</code> for faster Simulator builds). See
-              <a href="https://github.com/shettyh/rem#code-signing">code signing</a>,
-              <a href="https://github.com/shettyh/rem/blob/main/docs/cli.md">CLI docs</a>, and the
-              <a href="https://github.com/shettyh/rem/blob/main/ios/README.md">iOS build guide</a>.
-            </p>
+
+            <details class="dev-install">
+              <summary>
+                <span>Prefer the terminal? Homebrew, curl &amp; AI Agent Skill</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+              </summary>
+              <div class="command-stack">
+                <div class="command-card">
+                  <div class="command-label">
+                    <span>macOS · Homebrew</span>
+                    <div class="command-label-right">
+                      <span>Installs App + CLI</span>
+                      <button
+                        type="button"
+                        class="copy-btn"
+                        data-copy="brew install --cask shettyh/tap/rem"
+                        aria-label="Copy Homebrew install command"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                  <code><span>$</span> brew install --cask shettyh/tap/rem</code>
+                </div>
+                <div class="command-card">
+                  <div class="command-label">
+                    <span>macOS &amp; Linux</span>
+                    <div class="command-label-right">
+                      <span>Shell installer</span>
+                      <button
+                        type="button"
+                        class="copy-btn"
+                        data-copy="curl -fsSL https://raw.githubusercontent.com/shettyh/rem/main/install.sh | sh"
+                        aria-label="Copy curl install command"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                  <code><span>$</span> curl -fsSL https://raw.githubusercontent.com/shettyh/rem/main/install.sh | sh</code>
+                </div>
+                <div class="command-card">
+                  <div class="command-label">
+                    <span>AI Agent Skill</span>
+                    <div class="command-label-right">
+                      <span>Claude Code · Codex · Cursor · pi</span>
+                      <button
+                        type="button"
+                        class="copy-btn"
+                        data-copy="npx skills add shettyh/rem --skill rem-card-capture --global"
+                        aria-label="Copy agent skill install command"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                  <code><span>$</span> npx skills add shettyh/rem --skill rem-card-capture --global</code>
+                </div>
+                <p class="install-note">
+                  Standalone CLI archives (including Windows <code>rem.exe</code>) are on
+                  <a href="https://github.com/shettyh/rem/releases/latest">GitHub Releases</a>. See
+                  <a href="https://github.com/shettyh/rem#code-signing">code signing</a> and
+                  <a href="https://github.com/shettyh/rem/blob/main/docs/cli.md">CLI docs</a>.
+                </p>
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -1242,7 +1532,15 @@ JSON
         <p class="eyebrow">Build durable understanding</p>
         <h2>Understand it now.<br /><em>Remember it later.</em></h2>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://github.com/shettyh/rem/releases/latest">Download rem</a>
+          <a class="button button-primary" href="#install">Download rem</a>
+          <a
+            class="button button-secondary"
+            href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            App Store (iPhone)
+          </a>
           <a class="button button-secondary" href="https://github.com/shettyh/rem">Explore the source</a>
         </div>
       </section>
@@ -1254,18 +1552,25 @@ JSON
           <img src="./assets/favicon.png" width="30" height="30" alt="" />
           <span>rem</span>
         </a>
-        <p>Local-first spaced repetition across desktop, terminal, and iPhone.</p>
+        <p>Calm, local-first spaced repetition for desktop and iPhone.</p>
         <div class="footer-links">
+          <a
+            href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            App Store
+          </a>
           <a href="https://rem-sync.shettyh.fyi/premium">Cloud sync</a>
           <a href="https://github.com/shettyh/rem/blob/main/skills/rem-card-capture/SKILL.md">Agent skill</a>
           <a href="https://github.com/shettyh/rem/blob/main/docs/cli.md">CLI docs</a>
-          <a href="https://github.com/shettyh/rem/blob/main/ios/README.md">iOS app</a>
           <a href="https://github.com/shettyh/rem/releases">Releases</a>
           <a href="https://github.com/shettyh/rem/blob/main/LICENSE">Apache-2.0</a>
         </div>
       </div>
     </footer>
 
+    <div class="sr-only" role="status" aria-live="polite" data-live-status></div>
     <script src="./showcase.js" defer></script>
   </body>
 </html>
