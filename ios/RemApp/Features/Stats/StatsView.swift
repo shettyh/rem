@@ -52,12 +52,19 @@ struct StatsView: View {
     }
 
     @Bindable var appState: AppState
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var rangeDays: UInt32 = 30
     @State private var selectedDeckId: String? = nil
     @State private var stats: StatsDto?
     @State private var selectedActivityDate: Date? = nil
     @State private var selectedForecastLabel: String? = nil
+    @State private var containerWidth: CGFloat = 0
+
+    private static let wideLayoutThreshold: CGFloat = 720
+    private static let wideDashboardMeasure: CGFloat = 960
+
+    private var isWideLayout: Bool {
+        containerWidth >= Self.wideLayoutThreshold
+    }
 
     private var selectedDeckName: String {
         guard let selectedDeckId,
@@ -137,6 +144,8 @@ struct StatsView: View {
                                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                                         .strokeBorder(RemColor.border, lineWidth: 1)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .hoverEffect(.highlight)
                             }
                         }
 
@@ -149,181 +158,210 @@ struct StatsView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 162)
+                        .hoverEffect(.highlight)
                     }
 
                     if let stats {
-                    let kpiColumns = horizontalSizeClass == .regular
-                        ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
-                        : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
-                    LazyVGrid(columns: kpiColumns, spacing: 10) {
-                        kpiCard(value: "\(stats.reviews)", label: "Reviews")
-                        kpiCard(value: stats.recallRatePercent.map { "\($0)%" } ?? "—", label: "Recall rate")
-                        kpiCard(value: "\(stats.currentStreakDays) \(stats.currentStreakDays == 1 ? "day" : "days")", label: "Current streak")
-                        kpiCard(value: "\(stats.activeDays)", label: "Active days")
-                    }
-
-                    RemCardSurface(padding: 16) {
-                        let points = activityPoints
-                        let maxCount = points.map(\.count).max() ?? 0
-                        let yUpperBound = max(4, maxCount)
-                        let selected = selectedActivityPoint
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Review activity")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(RemColor.text)
-                                    if let selected {
-                                        Text("\(Self.shortDayFormatter.string(from: selected.date)) · \(selected.count) \(selected.count == 1 ? "review" : "reviews")")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(RemColor.accent)
-                                    } else if stats.reviews == 0 {
-                                        Text("No reviews in the last \(rangeDays) days")
-                                            .font(.caption)
-                                            .foregroundStyle(RemColor.muted)
-                                    } else {
-                                        Text("Touch and drag to inspect daily reviews")
-                                            .font(.caption)
-                                            .foregroundStyle(RemColor.muted)
-                                    }
-                                }
-                                Spacer()
-                                Text("last \(rangeDays) days")
-                                    .font(.caption)
-                                    .foregroundStyle(RemColor.muted)
-                            }
-
-                            Chart {
-                                if let selected {
-                                    RuleMark(x: .value("Selected", selected.date, unit: .day))
-                                        .foregroundStyle(RemColor.accent.opacity(0.25))
-                                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                }
-
-                                ForEach(points) { point in
-                                    BarMark(
-                                        x: .value("Day", point.date, unit: .day),
-                                        y: .value("Reviews", point.count)
-                                    )
-                                    .foregroundStyle(
-                                        selected == nil || selected?.id == point.id
-                                            ? RemColor.accent
-                                            : RemColor.accent.opacity(0.32)
-                                    )
-                                    .cornerRadius(3)
-                                }
-                            }
-                            .chartXSelection(value: $selectedActivityDate)
-                            .chartYScale(domain: 0...yUpperBound)
-                            .chartXAxis {
-                                AxisMarks(values: .stride(by: .day, count: xAxisStrideDays)) { _ in
-                                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                                        .foregroundStyle(RemColor.border.opacity(0.5))
-                                    AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: false)
-                                        .font(.caption2)
-                                        .foregroundStyle(RemColor.faint)
-                                }
-                            }
-                            .chartYAxis {
-                                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
-                                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                                        .foregroundStyle(RemColor.border)
-                                    AxisValueLabel()
-                                        .font(.caption2)
-                                        .foregroundStyle(RemColor.faint)
-                                }
-                            }
-                            .frame(height: 136)
+                        let kpiColumns = isWideLayout
+                            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+                            : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+                        LazyVGrid(columns: kpiColumns, spacing: 10) {
+                            kpiCard(value: "\(stats.reviews)", label: "Reviews")
+                            kpiCard(value: stats.recallRatePercent.map { "\($0)%" } ?? "—", label: "Recall rate")
+                            kpiCard(value: "\(stats.currentStreakDays) \(stats.currentStreakDays == 1 ? "day" : "days")", label: "Current streak")
+                            kpiCard(value: "\(stats.activeDays)", label: "Active days")
                         }
-                    }
 
-                    if !forecastPoints.isEmpty {
-                        upcomingForecastCard(points: forecastPoints)
-                    }
-
-                    RemCardSurface(padding: 16) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Grade distribution")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(RemColor.text)
-
-                            let total = max(1, stats.reviews)
-                            gradeRow("Again", count: stats.againCount, total: total, color: RemColor.again)
-                            gradeRow("Hard", count: stats.hardCount, total: total, color: RemColor.hard)
-                            gradeRow("Good", count: stats.goodCount, total: total, color: RemColor.good)
-                            gradeRow("Easy", count: stats.easyCount, total: total, color: RemColor.easy)
-                        }
-                    }
-
-                    if selectedDeckId == nil && !stats.byDeck.isEmpty {
-                        RemCardSurface(padding: 16) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("By deck")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(RemColor.text)
-
-                                ForEach(stats.byDeck, id: \.deckId) { item in
-                                    Button {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            selectedDeckId = item.deckId
-                                        }
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Circle()
-                                                .fill(Color(hexString: item.deckColor))
-                                                .frame(width: 7, height: 7)
-                                            Text(item.deckName)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(RemColor.text)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            Text("\(item.reviews)")
-                                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                                .foregroundStyle(RemColor.text)
-                                            Text(item.recallRatePercent.map { "\($0)%" } ?? "—")
-                                                .font(.footnote.monospacedDigit())
-                                                .foregroundStyle(RemColor.muted)
-                                                .frame(width: 40, alignment: .trailing)
-                                            Image(systemName: "chevron.right")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(RemColor.faint)
-                                        }
-                                        .padding(.vertical, 3)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
+                        if isWideLayout && !forecastPoints.isEmpty {
+                            Grid(alignment: .top, horizontalSpacing: 14, verticalSpacing: 14) {
+                                GridRow {
+                                    reviewActivityCard(stats: stats, matchRowHeight: true)
+                                    upcomingForecastCard(points: forecastPoints, matchRowHeight: true)
                                 }
+                            }
+                        } else {
+                            reviewActivityCard(stats: stats, matchRowHeight: false)
+                            if !forecastPoints.isEmpty {
+                                upcomingForecastCard(points: forecastPoints, matchRowHeight: false)
                             }
                         }
+
+                        if isWideLayout && selectedDeckId == nil && !stats.byDeck.isEmpty {
+                            HStack(alignment: .top, spacing: 14) {
+                                gradeDistributionCard(stats: stats)
+                                    .frame(maxWidth: .infinity)
+                                byDeckCard(items: stats.byDeck)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            gradeDistributionCard(stats: stats)
+                            if selectedDeckId == nil && !stats.byDeck.isEmpty {
+                                byDeckCard(items: stats.byDeck)
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 160)
                     }
-                } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: 160)
                 }
-                }
-                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
+                .padding(.horizontal, isWideLayout ? 24 : 18)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
-                .remReadableMeasure(RemLayout.wideContentMeasure)
+                .remReadableMeasure(isWideLayout ? Self.wideDashboardMeasure : RemLayout.wideContentMeasure)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                containerWidth = width
             }
             .background(RemColor.groupedBg)
             .navigationTitle("Stats")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        appState.openQuickCapture()
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("New card")
-                }
-            }
             .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")-\(appState.dataVersion)") { await loadStats() }
         }
     }
 
-    private func upcomingForecastCard(points: [ForecastPoint]) -> some View {
+    private func reviewActivityCard(stats: StatsDto, matchRowHeight: Bool) -> some View {
+        let points = activityPoints
+        let maxCount = points.map(\.count).max() ?? 0
+        let yUpperBound = max(4, maxCount)
+        let selected = selectedActivityPoint
+
+        return RemCardSurface(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Review activity")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(RemColor.text)
+                        if let selected {
+                            Text("\(Self.shortDayFormatter.string(from: selected.date)) · \(selected.count) \(selected.count == 1 ? "review" : "reviews")")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(RemColor.accent)
+                        } else if stats.reviews == 0 {
+                            Text("No reviews in the last \(rangeDays) days")
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                        } else {
+                            Text("Drag to inspect daily reviews")
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                        }
+                    }
+                    Spacer()
+                    Text("last \(rangeDays) days")
+                        .font(.caption)
+                        .foregroundStyle(RemColor.muted)
+                }
+
+                Chart {
+                    if let selected {
+                        RuleMark(x: .value("Selected", selected.date, unit: .day))
+                            .foregroundStyle(RemColor.accent.opacity(0.25))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
+
+                    ForEach(points) { point in
+                        BarMark(
+                            x: .value("Day", point.date, unit: .day),
+                            y: .value("Reviews", point.count)
+                        )
+                        .foregroundStyle(
+                            selected == nil || selected?.id == point.id
+                                ? RemColor.accent
+                                : RemColor.accent.opacity(0.32)
+                        )
+                        .cornerRadius(3)
+                    }
+                }
+                .chartXSelection(value: $selectedActivityDate)
+                .chartYScale(domain: 0...yUpperBound)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .day, count: xAxisStrideDays)) { _ in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                            .foregroundStyle(RemColor.border.opacity(0.5))
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: false)
+                            .font(.caption2)
+                            .foregroundStyle(RemColor.faint)
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                            .foregroundStyle(RemColor.border)
+                        AxisValueLabel()
+                            .font(.caption2)
+                            .foregroundStyle(RemColor.faint)
+                    }
+                }
+                .frame(height: isWideLayout ? 192 : 136)
+            }
+            .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .top)
+        }
+    }
+
+    private func gradeDistributionCard(stats: StatsDto) -> some View {
+        RemCardSurface(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Grade distribution")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(RemColor.text)
+
+                let total = max(1, stats.reviews)
+                gradeRow("Again", count: stats.againCount, total: total, color: RemColor.again)
+                gradeRow("Hard", count: stats.hardCount, total: total, color: RemColor.hard)
+                gradeRow("Good", count: stats.goodCount, total: total, color: RemColor.good)
+                gradeRow("Easy", count: stats.easyCount, total: total, color: RemColor.easy)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func byDeckCard(items: [DeckStatsDto]) -> some View {
+        RemCardSurface(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("By deck")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(RemColor.text)
+
+                ForEach(items, id: \.deckId) { item in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            selectedDeckId = item.deckId
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(Color(hexString: item.deckColor))
+                                .frame(width: 7, height: 7)
+                            Text(item.deckName)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RemColor.text)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(item.reviews)")
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(RemColor.text)
+                            Text(item.recallRatePercent.map { "\($0)%" } ?? "—")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(RemColor.muted)
+                                .frame(width: 40, alignment: .trailing)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(RemColor.faint)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func upcomingForecastCard(points: [ForecastPoint], matchRowHeight: Bool) -> some View {
         let upcomingTotal = points.reduce(0) { $0 + $1.count }
         let maxCount = points.map(\.count).max() ?? 0
         let yUpperBound = max(4, maxCount + max(1, maxCount / 4))
@@ -404,8 +442,9 @@ struct StatsView: View {
                             .foregroundStyle(RemColor.faint)
                     }
                 }
-                .frame(height: 144)
+                .frame(height: isWideLayout ? 192 : 144)
             }
+            .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .top)
         }
     }
 
@@ -426,9 +465,13 @@ struct StatsView: View {
                     .font(.title2.weight(.bold).monospacedDigit())
                     .tracking(-0.5)
                     .foregroundStyle(RemColor.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Text(label)
                     .font(.caption)
                     .foregroundStyle(RemColor.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
