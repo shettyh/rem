@@ -1,4 +1,5 @@
 import { mapOutsideCode } from './mathPreprocess'
+import { stripRubyMarkup } from './ruby'
 
 export interface ClozeSpan {
   start: number
@@ -6,6 +7,26 @@ export interface ClozeSpan {
   index: number
   answer: string
   hint: string | null
+}
+
+export interface ClozePreviewSegment {
+  text: string
+  active: boolean
+}
+
+export interface ClozePreviewOptions {
+  /** Keep the opening prefix without ellipsis when the active cloze starts at or before this offset. */
+  maxLeadingWithoutEllipsis?: number
+  /** Target leading characters before the active cloze when windowing past the opening prefix. */
+  leadingContext?: number
+  /** Maximum total preview characters before trimming with a trailing ellipsis. */
+  maxLength?: number
+}
+
+export interface ClozePreviewResult {
+  segments: ClozePreviewSegment[]
+  text: string
+  hasActive: boolean
 }
 
 const MAX_CLOZE_INDEX = 4_294_967_295 // matches Rust u32::MAX
@@ -225,4 +246,251 @@ function renderClozeSegment(
 export function nextClozeIndex(text: string): number {
   const indices = extractClozeIndices(text)
   return indices.length > 0 ? indices[indices.length - 1] + 1 : 1
+}
+
+const DEFAULT_MAX_LEADING_WITHOUT_ELLIPSIS = 40
+const DEFAULT_LEADING_CONTEXT = 32
+const DEFAULT_PREVIEW_MAX_LENGTH = 160
+const MIN_BOUNDARY_PREFIX = 4
+const BOUNDARY_DELIMITERS = ['. ', '? ', '! ', '; ', ' · ']
+
+function pickUnusedSentinels(text: string): [string, string] {
+  let start = '\uE000'
+  let end = '\uE001'
+  while (text.includes(start) || text.includes(end)) {
+    start += '\uE000'
+    end += '\uE001'
+  }
+  return [start, end]
+}
+
+function cleanClozePreviewLine(line: string): string {
+  return stripRubyMarkup(line)
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^>\s?/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^\d+\.\s+/, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => alt.trim() || '[image]')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__|~~|[*_`])/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+}
+
+function findRightmostBoundary(
+  plain: string,
+  lineStarts: number[],
+  minStart: number,
+  maxBoundary: number,
+): number | null {
+  if (maxBoundary < minStart) return null
+  let best: number | null = null
+
+  for (const ls of lineStarts) {
+    if (ls >= minStart && ls <= maxBoundary) {
+      best = best === null ? ls : Math.max(best, ls)
+    }
+  }
+
+  const searchFrom = Math.max(0, minStart - 3)
+  const slice = plain.slice(searchFrom, maxBoundary)
+  for (const delim of BOUNDARY_DELIMITERS) {
+    let idx = slice.indexOf(delim)
+    while (idx !== -1) {
+      const candidate = searchFrom + idx + delim.length
+      if (candidate >= minStart && candidate <= maxBoundary) {
+        best = best === null ? candidate : Math.max(best, candidate)
+      }
+      idx = slice.indexOf(delim, idx + 1)
+    }
+  }
+
+  return best
+}
+
+/**
+ * Build a plain-text card-list preview windowed around the active cloze deletion
+ * matching `clozeIndex`, with highlighted active segments and ellipses when offset
+ * past the opening prefix or trimmed at the end. Returns `null` when `clozeIndex`
+ * is absent or matches no non-empty cloze span outside code.
+ */
+export function buildClozePreview(
+  markdown: string,
+  clozeIndex?: number | null,
+  options?: ClozePreviewOptions,
+): ClozePreviewResult | null {
+  if (!clozeIndex || clozeIndex < 1 || !markdown.includes('{{')) return null
+
+  const [startSentinel, endSentinel] = pickUnusedSentinels(markdown)
+  let foundActive = false
+
+  const marked = mapOutsideCode(markdown, (segment) => {
+    const spans = parseClozeSpans(segment)
+    if (spans.length === 0) return segment
+    let out = ''
+    let cursor = 0
+    for (const span of spans) {
+      out += segment.slice(cursor, span.start)
+      const collapsed = span.answer.replace(/\r?\n+/g, ' ')
+      if (span.index === clozeIndex) {
+        if (collapsed.trim().length > 0) {
+          foundActive = true
+          out += `${startSentinel}${collapsed}${endSentinel}`
+        }
+      } else {
+        out += collapsed
+      }
+      cursor = span.end
+    }
+    out += segment.slice(cursor)
+    return out
+  })
+
+  if (!foundActive) return null
+
+  const cleanedLines: string[] = []
+  for (const rawLine of marked.split('\n')) {
+    if (/^\s*(`{3,}|~{3,})/.test(rawLine)) continue
+    const cleaned = cleanClozePreviewLine(rawLine)
+    const withoutSentinels = cleaned
+      .replaceAll(startSentinel, '')
+      .replaceAll(endSentinel, '')
+      .trim()
+    if (!withoutSentinels) continue
+    cleanedLines.push(cleaned)
+  }
+
+  if (cleanedLines.length === 0) return null
+
+  let plain = ''
+  const lineStarts: number[] = []
+  const activeRanges: Array<{ start: number; end: number }> = []
+
+  for (let lineIdx = 0; lineIdx < cleanedLines.length; lineIdx += 1) {
+    if (lineIdx > 0) {
+      plain += /[.!?:;—–-]$/.test(plain) ? ' ' : ' · '
+    }
+    lineStarts.push(plain.length)
+
+    const line = cleanedLines[lineIdx]
+    let i = 0
+    let activeStart = -1
+    while (i < line.length) {
+      if (line.startsWith(startSentinel, i)) {
+        activeStart = plain.length
+        i += startSentinel.length
+        continue
+      }
+      if (line.startsWith(endSentinel, i)) {
+        if (activeStart !== -1) {
+          let s = activeStart
+          let e = plain.length
+          while (s < e && plain[s] === ' ') s += 1
+          while (e > s && plain[e - 1] === ' ') e -= 1
+          if (s < e) activeRanges.push({ start: s, end: e })
+          activeStart = -1
+        }
+        i += endSentinel.length
+        continue
+      }
+      plain += line[i]
+      i += 1
+    }
+  }
+
+  if (activeRanges.length === 0) return null
+
+  const maxLeading = options?.maxLeadingWithoutEllipsis ?? DEFAULT_MAX_LEADING_WITHOUT_ELLIPSIS
+  const leadingContext = options?.leadingContext ?? DEFAULT_LEADING_CONTEXT
+  const maxLength = options?.maxLength ?? DEFAULT_PREVIEW_MAX_LENGTH
+
+  const firstActive = activeRanges[0]
+  let winStart = 0
+  if (firstActive.start > maxLeading) {
+    const minStart = Math.max(0, firstActive.start - maxLeading)
+    const maxBoundary = firstActive.start - MIN_BOUNDARY_PREFIX
+    const boundary = findRightmostBoundary(plain, lineStarts, minStart, maxBoundary)
+    if (boundary !== null) {
+      winStart = boundary
+    } else {
+      const target = Math.max(0, firstActive.start - leadingContext)
+      if (target > 0 && plain[target - 1] !== ' ') {
+        const nextSpace = plain.indexOf(' ', target)
+        winStart = nextSpace !== -1 && nextSpace + 1 < firstActive.start ? nextSpace + 1 : target
+      } else {
+        winStart = target
+      }
+    }
+    while (winStart < firstActive.start && plain[winStart] === ' ') {
+      winStart += 1
+    }
+  }
+
+  let winEnd = plain.length
+  if (plain.length - winStart > maxLength) {
+    let end = winStart + maxLength
+    if (end < plain.length && plain[end] !== ' ') {
+      const lastSpace = plain.lastIndexOf(' ', end)
+      const minAcceptableEnd = Math.max(winStart, Math.min(firstActive.end, end - 20))
+      if (lastSpace > minAcceptableEnd) {
+        end = lastSpace
+      }
+    }
+    while (end > winStart && plain[end - 1] === ' ') {
+      end -= 1
+    }
+    winEnd = end
+  }
+
+  const rawSegments: ClozePreviewSegment[] = []
+  let cursor = winStart
+  for (const range of activeRanges) {
+    if (range.end <= winStart) continue
+    if (range.start >= winEnd) break
+    const segStart = Math.max(range.start, winStart)
+    const segEnd = Math.min(range.end, winEnd)
+    if (segStart > cursor) {
+      rawSegments.push({ text: plain.slice(cursor, segStart), active: false })
+    }
+    if (segEnd > segStart) {
+      rawSegments.push({ text: plain.slice(segStart, segEnd), active: true })
+    }
+    cursor = segEnd
+  }
+  if (cursor < winEnd) {
+    rawSegments.push({ text: plain.slice(cursor, winEnd), active: false })
+  }
+
+  if (winStart > 0) {
+    if (rawSegments.length > 0 && !rawSegments[0].active) {
+      rawSegments[0] = { text: `…${rawSegments[0].text}`, active: false }
+    } else {
+      rawSegments.unshift({ text: '…', active: false })
+    }
+  }
+  if (winEnd < plain.length) {
+    const last = rawSegments[rawSegments.length - 1]
+    if (last && !last.active) {
+      rawSegments[rawSegments.length - 1] = { text: `${last.text}…`, active: false }
+    } else {
+      rawSegments.push({ text: '…', active: false })
+    }
+  }
+
+  const segments: ClozePreviewSegment[] = []
+  for (const seg of rawSegments) {
+    if (!seg.text) continue
+    const prev = segments[segments.length - 1]
+    if (prev && prev.active === seg.active) {
+      prev.text += seg.text
+    } else {
+      segments.push({ ...seg })
+    }
+  }
+
+  return {
+    segments,
+    text: segments.map((s) => s.text).join(''),
+    hasActive: segments.some((s) => s.active),
+  }
 }
