@@ -140,6 +140,30 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.match(infoPlist, /<key>CFBundleShortVersionString<\/key>\s*<string>\$\(MARKETING_VERSION\)<\/string>/)
   assert.match(infoPlist, /<key>CFBundleVersion<\/key>\s*<string>\$\(CURRENT_PROJECT_VERSION\)<\/string>/)
   assert.match(infoPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/)
+  // Universal iPhone + iPad apps without UIRequiresFullScreen must declare all four
+  // iPad interface orientations to satisfy App Store Connect ITMS-90474.
+  assert.match(
+    infoPlist,
+    /<key>UISupportedInterfaceOrientations~ipad<\/key>\s*<array>[\s\S]*UIInterfaceOrientationPortrait[\s\S]*UIInterfaceOrientationPortraitUpsideDown[\s\S]*UIInterfaceOrientationLandscapeLeft[\s\S]*UIInterfaceOrientationLandscapeRight[\s\S]*<\/array>/,
+    'RemApp must declare all four iPad orientations for universal multitasking (ITMS-90474)',
+  )
+
+  for (const extPlistRel of [
+    'ios/RemWidgets/Resources/Info.plist',
+    'ios/RemShareExtension/Resources/Info.plist',
+  ]) {
+    const extPlist = fs.readFileSync(path.join(ROOT_DIR, extPlistRel), 'utf8')
+    assert.match(
+      extPlist,
+      /<key>CFBundleShortVersionString<\/key>\s*<string>\$\(MARKETING_VERSION\)<\/string>/,
+      `${extPlistRel} must inherit MARKETING_VERSION`,
+    )
+    assert.match(
+      extPlist,
+      /<key>CFBundleVersion<\/key>\s*<string>\$\(CURRENT_PROJECT_VERSION\)<\/string>/,
+      `${extPlistRel} must inherit CURRENT_PROJECT_VERSION`,
+    )
+  }
 
   const privacyManifest = fs.readFileSync(
     path.join(ROOT_DIR, 'ios/RemApp/Resources/PrivacyInfo.xcprivacy'),
@@ -147,6 +171,7 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   )
   assert.match(privacyManifest, /NSPrivacyAccessedAPICategoryUserDefaults/)
   assert.match(privacyManifest, /<string>CA92\.1<\/string>/)
+  assert.match(privacyManifest, /<string>1C8F\.1<\/string>/)
 
   // App Store Connect (ITMS-90717) rejects 1024x1024 AppIcon PNGs containing an alpha channel.
   // PNG IHDR sits at bytes 8..32; byte 25 is the PNG color type (2 = Truecolour RGB, no alpha).
@@ -159,18 +184,22 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.equal(iconPng.readUInt32BE(20), 1024)
   assert.equal(iconPng[25], 2, 'AppIcon-1024.png must be opaque RGB (PNG color type 2) without alpha')
 
-  // RemApp is iPhone-only (portrait). XcodeGen defaults iOS targets to TARGETED_DEVICE_FAMILY = "1,2"
-  // unless set at target level, which triggers App Store Connect ITMS-90474 iPad multitasking errors.
+  // RemApp, RemWidgets, and RemShareExtension are universal iPhone + iPad targets ("1,2").
   const pbxproj = fs.readFileSync(
     path.join(ROOT_DIR, 'ios/Rem.xcodeproj/project.pbxproj'),
     'utf8',
   )
+  assert.match(
+    pbxproj,
+    /TARGETED_DEVICE_FAMILY\s*=\s*"1,2"/,
+    'RemApp targets must use universal TARGETED_DEVICE_FAMILY = "1,2"',
+  )
   assert.doesNotMatch(
     pbxproj,
-    /TARGETED_DEVICE_FAMILY\s*=\s*"?1,2"?/,
-    'RemApp must remain iPhone-only (TARGETED_DEVICE_FAMILY = 1)',
+    /TARGETED_DEVICE_FAMILY\s*=\s*"?1"?;/,
+    'RemApp targets must not regress to iPhone-only TARGETED_DEVICE_FAMILY = 1',
   )
-  console.log('ok   - iOS Info.plist, PrivacyInfo.xcprivacy, Version.xcconfig, device family, and opaque AppIcon are TestFlight-ready')
+  console.log('ok   - iOS Info.plist, extensions, PrivacyInfo.xcprivacy, Version.xcconfig, universal device family, and opaque AppIcon are TestFlight-ready')
 }
 
 // 6. Latest stable Xcode selector (`tools/select-latest-xcode.sh`)
