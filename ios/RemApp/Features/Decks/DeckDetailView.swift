@@ -123,15 +123,21 @@ struct DeckDetailView: View {
                                             Text(crumb.label)
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(RemColor.muted)
+                                                .lineLimit(1)
+                                                .padding(.vertical, 2)
                                         }
                                         .buttonStyle(.borderless)
                                     } else {
                                         Text(crumb.label)
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(RemColor.muted)
+                                            .lineLimit(1)
+                                            .padding(.vertical, 2)
                                     }
                                 }
                             }
+                            .padding(.vertical, 2)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 
@@ -193,7 +199,7 @@ struct DeckDetailView: View {
                         }
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+                .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 6, trailing: 4))
                 .listRowBackground(Color.clear)
             }
 
@@ -303,7 +309,7 @@ struct DeckDetailView: View {
             } else {
                 Section {
                     ForEach(filteredCards, id: \.id) { card in
-                        CardBrowserRow(card: card, searchQuery: trimmedSearchText) {
+                        CardBrowserRow(card: card, store: appState.store, searchQuery: trimmedSearchText) {
                             appState.openQuickCapture(deckId: deckId, editingCard: card) {
                                 Task { await loadCards() }
                             }
@@ -515,58 +521,101 @@ struct DeckDetailView: View {
 
 struct CardBrowserRow: View {
     let card: CardDto
+    var store: RemStore? = nil
     var searchQuery: String = ""
     let onTap: () -> Void
 
-    var body: some View {
-        let preview = MarkdownBlockParser.plainTextPreview(card.front)
-        let rationaleMatch = CardSearchResultMeta.rationaleOnlyPreview(card: card, query: searchQuery)
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(preview.isEmpty ? card.front : preview)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(card.suspended ? RemColor.muted : RemColor.text)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+    private var previewAttributed: AttributedString {
+        let terms = CardSearchResultMeta.searchTerms(from: searchQuery)
+        if let ioPreview = ImageOcclusionParser.cardPreviewText(front: card.front, back: card.back) {
+            return terms.isEmpty
+                ? AttributedString(ioPreview)
+                : CardSearchResultMeta.highlighted(ioPreview, terms: terms)
+        }
+        if let clozeIdx = card.clozeIndex, clozeIdx > 0 {
+            let clozeResult = MarkdownBlockParser.clozeAwarePreview(
+                card.front,
+                activeClozeIndex: clozeIdx,
+                maxLength: 110,
+                searchTerms: terms
+            )
+            if !clozeResult.text.isEmpty {
+                return clozeResult.attributed
+            }
+        }
+        let plain = MarkdownBlockParser.plainTextPreview(card.front)
+        let resolved = plain.isEmpty ? card.front : plain
+        if terms.isEmpty {
+            return AttributedString(resolved)
+        }
+        let snippet = CardSearchResultMeta.windowedSnippet(resolved, terms: terms, maxLength: 110)
+        return CardSearchResultMeta.highlighted(snippet, terms: terms)
+    }
 
-                if let rationaleMatch {
-                    Text(rationaleMatch)
-                        .font(.caption.italic())
-                        .foregroundStyle(RemColor.muted)
-                        .lineLimit(1)
+    var body: some View {
+        let occlusionBlock = ImageOcclusionParser.parseBlocks(card.front).first
+        let badge = ImageOcclusionParser.badgeDescriptor(for: card)
+        let rationaleMatch = CardSearchResultMeta.rationaleOnlyPreview(card: card, query: searchQuery)
+
+        Button(action: onTap) {
+            HStack(alignment: .center, spacing: 12) {
+                if let occlusionBlock {
+                    OcclusionRowThumbnail(block: occlusionBlock, store: store)
                 }
 
-                HStack(spacing: 8) {
-                    if let clozeIdx = card.clozeIndex, clozeIdx > 0 {
-                        Text(ImageOcclusionParser.hasOcclusion(card.front) ? "IO \(clozeIdx)" : "c\(clozeIdx)")
-                            .font(.caption2.weight(.bold).monospaced())
-                            .foregroundStyle(RemColor.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(RemColor.accentTint)
-                            .clipShape(Capsule())
-                    }
-                    if rationaleMatch != nil {
-                        RemPillBadge(text: "Rationale", tone: .neutral)
-                    }
-                    if let firstTag = card.tags.first {
-                        Text("#\(firstTag)")
-                            .font(.caption)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(previewAttributed)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(card.suspended ? RemColor.muted : RemColor.text)
+                        .lineSpacing(1.5)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    if let rationaleMatch {
+                        Text(rationaleMatch)
+                            .font(.caption.italic())
                             .foregroundStyle(RemColor.muted)
+                            .lineLimit(1)
                     }
-                    if !card.assetHashes.isEmpty {
-                        Label("\(card.assetHashes.count)", systemImage: "photo")
-                            .font(.caption)
+
+                    HStack(spacing: 8) {
+                        if let badge {
+                            Text(badge.text)
+                                .font(.caption2.weight(.bold).monospaced())
+                                .foregroundStyle(badge.isEmphasized ? RemColor.accent : RemColor.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(badge.isEmphasized ? RemColor.accentTint : RemColor.bgInset)
+                                .clipShape(Capsule())
+                        }
+                        if rationaleMatch != nil {
+                            RemPillBadge(text: "Rationale", tone: .neutral)
+                        }
+                        if let firstTag = card.tags.first {
+                            Text("#\(firstTag)")
+                                .font(.caption)
+                                .foregroundStyle(RemColor.muted)
+                                .lineLimit(1)
+                        }
+                        if !card.assetHashes.isEmpty {
+                            HStack(spacing: 3) {
+                                Image(systemName: "photo")
+                                    .font(.caption2)
+                                Text("\(card.assetHashes.count)")
+                                    .font(.caption)
+                            }
                             .foregroundStyle(RemColor.muted)
+                        }
+                        Spacer(minLength: 4)
+                        statusPill
                     }
-                    Spacer()
-                    statusPill
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 7)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     private var statusPill: some View {
