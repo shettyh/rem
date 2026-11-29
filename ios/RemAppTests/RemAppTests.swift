@@ -1972,10 +1972,28 @@ final class RemAppTests: XCTestCase {
         XCTAssertGreaterThan(decksLightLum, decksDarkLum + 40)
         exportScreenshotIfConfigured(decksLight, filename: "ios-decks-nested-tree.png")
 
-        // Also render nested deck tree rows directly via ImageRenderer (materialized ancestors + child rows)
-        let roots = DeckTreeBuilder.build(from: appState.todaySummary?.decks ?? [])
+        let todayLight = await renderWithHostingController(TodayView(appState: appState), size: phoneSize, interfaceStyle: .light, settleMs: 220)
+        let todayDark = await renderWithHostingController(TodayView(appState: appState), size: phoneSize, interfaceStyle: .dark, settleMs: 220)
+        let todayLightLum = try inspectRenderedImage(todayLight, expectedSize: phoneSize, label: "TodayView(light)")
+        let todayDarkLum = try inspectRenderedImage(todayDark, expectedSize: phoneSize, label: "TodayView(dark)")
+        XCTAssertGreaterThan(todayLightLum, todayDarkLum + 40)
+        exportScreenshotIfConfigured(todayLight, filename: "ios-today-nested-decks.png")
+
+        // Also render nested deck tree rows directly via ImageRenderer (materialized ancestors, child rows, and a synthetic virtual parent folder)
+        let syntheticVirtualLeaf = DeckSummaryDto(
+            id: "virtual-archive-notes",
+            name: "Archive::Notes",
+            color: "#3ba0e8",
+            totalCards: 4,
+            dueCount: 2,
+            newDueCount: 1,
+            masteredRatio: 0.5,
+            desiredRetention: 0.9
+        )
+        let roots = DeckTreeBuilder.build(from: (appState.todaySummary?.decks ?? []) + [syntheticVirtualLeaf])
         let flatNodes = DeckTreeBuilder.flatten(roots, collapsed: [])
-        XCTAssertEqual(flatNodes.count, 8)
+        XCTAssertEqual(flatNodes.count, 10)
+        XCTAssertTrue(flatNodes.contains { $0.deck == nil && $0.path == "Archive" })
         let treeRowsView = VStack(spacing: 0) {
             ForEach(Array(flatNodes.enumerated()), id: \.element.id) { idx, node in
                 if let deck = node.deck {
