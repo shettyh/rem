@@ -1,3 +1,7 @@
+/* Bundled web fonts cover Latin / Latin-ext (and Vietnamese for Space Mono).
+   Explicit unicode-range declarations let CJK, Cyrillic, and other non-Latin
+   scripts fall back cleanly to the platform font stacks defined in tokens.css. */
+
 /* latin-ext */
 @font-face {
   font-family: 'Instrument Serif';

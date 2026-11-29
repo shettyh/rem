@@ -1,6 +1,8 @@
 mod cli;
+mod file_open;
 mod fsrs_sched;
 mod relaunch;
+mod reminders;
 mod storage;
 mod study;
 mod sync;
@@ -15,6 +17,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             cli::cli_status,
             cli::cli_install,
+            file_open::file_open_ready,
+            file_open::file_open_preview_apkg,
+            file_open::file_open_import_apkg,
+            file_open::file_open_dismiss,
+            reminders::reminder_notify_due,
             relaunch::app_relaunch,
             fsrs_sched::fsrs_optimize,
             study::study_start,
@@ -77,6 +84,9 @@ pub fn run() {
             app.manage(collection);
             app.manage(study::StudySessions::default());
             app.manage(sync::SyncManager::default());
+            let open_files = file_open::OpenFileState::default();
+            open_files.ingest_cli_args(std::env::args_os().skip(1));
+            app.manage(open_files);
             app.state::<sync::SyncManager>()
                 .reconcile_poke_listener(app.handle(), &app.state::<rem_core::Collection>());
 
@@ -89,8 +99,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                file_open::handle_opened_urls(app_handle, urls);
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+            let _ = (app_handle, event);
+        });
 }
 
 #[cfg(test)]
@@ -136,5 +154,25 @@ mod tests {
         assert_eq!(release["bundle"]["createUpdaterArtifacts"], true);
         let external_bin = release["bundle"]["externalBin"].as_array().unwrap();
         assert!(external_bin.iter().any(|v| v == "binaries/rem"));
+    }
+
+    #[test]
+    fn bundle_registers_apkg_and_colpkg_file_associations() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let assocs = base["bundle"]["fileAssociations"]
+            .as_array()
+            .expect("bundle.fileAssociations must be configured");
+        let exts: Vec<&str> = assocs
+            .iter()
+            .flat_map(|assoc| assoc["ext"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(exts.contains(&"apkg"), "must associate .apkg");
+        assert!(exts.contains(&"colpkg"), "must associate .colpkg");
+        for assoc in assocs {
+            assert_eq!(assoc["role"], "Viewer");
+            assert_eq!(assoc["rank"], "Alternate");
+        }
     }
 }

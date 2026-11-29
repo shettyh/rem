@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { parseBackup, planImport, type DeckBackup } from '../../data/backup'
 import type { Storage } from '../../data/Storage'
-import type { ApkgImportPreview } from '../../domain/models'
+import type { ApkgImportPreview, ApkgImportResult } from '../../domain/models'
 
 export const BACKUP_FILE_ACCEPT = 'application/json,.json'
 export const APKG_FILE_ACCEPT = '.apkg,.colpkg,application/octet-stream,application/zip'
@@ -26,7 +26,7 @@ export function formatBackupReplaceDescription(pending: PendingBackupImport): st
   return `Importing will replace existing deck${pending.replaced.length === 1 ? '' : 's'}: ${names}.`
 }
 
-export function formatApkgReplaceDescription(preview: ApkgImportPreview): string {
+export function formatApkgReplaceDescription(preview: ApkgImportPreview, fileName?: string): string {
   const parts = [`${preview.totalCards} card${preview.totalCards === 1 ? '' : 's'}`]
   if (preview.mediaCount > 0) parts.push(`${preview.mediaCount} media`)
   if (preview.reviewLogs > 0) parts.push(`${preview.reviewLogs} review logs`)
@@ -36,7 +36,39 @@ export function formatApkgReplaceDescription(preview: ApkgImportPreview): string
       : ''
   const warningNote =
     preview.warnings.length > 0 ? ` Warnings: ${preview.warnings.join(' · ')}` : ''
-  return `Importing ${parts.join(', ')}${addedNote} will replace existing deck${preview.replaced.length === 1 ? '' : 's'}: ${preview.replaced.join(', ')}.${warningNote}`
+  const sourcePrefix = fileName ? `Importing ${fileName} (${parts.join(', ')})${addedNote}` : `Importing ${parts.join(', ')}${addedNote}`
+  return `${sourcePrefix} will replace existing deck${preview.replaced.length === 1 ? '' : 's'}: ${preview.replaced.join(', ')}.${warningNote}`
+}
+
+export function formatApkgPreviewDescription(preview: ApkgImportPreview, fileName?: string): string {
+  const parts = [`${preview.totalCards} card${preview.totalCards === 1 ? '' : 's'}`]
+  if (preview.mediaCount > 0) parts.push(`${preview.mediaCount} media`)
+  if (preview.reviewLogs > 0) parts.push(`${preview.reviewLogs} review logs`)
+  const deckList =
+    preview.added.length > 0
+      ? ` into ${preview.added.length === 1 ? 'deck' : `${preview.added.length} decks`}: ${preview.added.join(', ')}`
+      : ''
+  const warningNote =
+    preview.warnings.length > 0 ? ` Warnings: ${preview.warnings.join(' · ')}` : ''
+  const sourceLabel = fileName ? `${fileName} (${parts.join(', ')})` : parts.join(', ')
+  return `Import ${sourceLabel}${deckList}.${warningNote}`
+}
+
+export function formatApkgImportSummary(result: ApkgImportResult): string {
+  const deckTotal = result.added.length + result.replaced.length
+  const parts = [
+    `${result.importedCards} card${result.importedCards === 1 ? '' : 's'}`,
+    `${deckTotal} deck${deckTotal === 1 ? '' : 's'}`,
+  ]
+  if (result.importedReviews > 0) {
+    parts.push(`${result.importedReviews} review${result.importedReviews === 1 ? '' : 's'}`)
+  }
+  if (result.importedMedia > 0) {
+    parts.push(`${result.importedMedia} media`)
+  }
+  const replacedNote = result.replaced.length ? ` (replaced ${result.replaced.length})` : ''
+  const warningNote = result.warnings.length ? ` · Warnings: ${result.warnings.join(' ')}` : ''
+  return `Imported Anki deck: ${parts.join(', ')}${replacedNote}.${warningNote}`
 }
 
 export function useDeckImport(storage: Storage) {
@@ -87,20 +119,7 @@ export function useDeckImport(storage: Storage) {
       const result = await storage.importApkg(bytes)
       if (!mountedRef.current) return
       setPendingApkg(null)
-      const deckTotal = result.added.length + result.replaced.length
-      const parts = [
-        `${result.importedCards} card${result.importedCards === 1 ? '' : 's'}`,
-        `${deckTotal} deck${deckTotal === 1 ? '' : 's'}`,
-      ]
-      if (result.importedReviews > 0) {
-        parts.push(`${result.importedReviews} review${result.importedReviews === 1 ? '' : 's'}`)
-      }
-      if (result.importedMedia > 0) {
-        parts.push(`${result.importedMedia} media`)
-      }
-      const replacedNote = result.replaced.length ? ` (replaced ${result.replaced.length})` : ''
-      const warningNote = result.warnings.length ? ` · Warnings: ${result.warnings.join(' ')}` : ''
-      setMessage(`Imported Anki deck: ${parts.join(', ')}${replacedNote}.${warningNote}`)
+      setMessage(formatApkgImportSummary(result))
     } catch (err) {
       if (!mountedRef.current) return
       setPendingApkg(null)

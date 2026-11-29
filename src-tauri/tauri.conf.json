@@ -50,6 +50,24 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["apkg"],
+        "name": "Anki Deck Package",
+        "description": "Anki Deck Package (.apkg)",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.anki.apkg"
+      },
+      {
+        "ext": ["colpkg"],
+        "name": "Anki Collection Package",
+        "description": "Anki Collection Package (.colpkg)",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.anki.colpkg"
+      }
+    ],
     "macOS": {
       "hardenedRuntime": true,
       "signingIdentity": "-"

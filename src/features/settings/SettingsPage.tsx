@@ -34,6 +34,7 @@ import {
   BACKUP_FILE_ACCEPT,
   useDeckImport,
 } from '../decks/useDeckImport'
+import { DailyReminderSection } from './DailyReminderSection'
 
 const SELF_HOSTING_GUIDE_URL = 'https://shettyh.github.io/rem/'
 
@@ -1173,6 +1174,8 @@ export function SettingsPage() {
             </label>
           </div>
         </section>
+
+        <DailyReminderSection />
 
         {updater?.supported && (
           <section className="settings-group" aria-labelledby="app-updates-heading">

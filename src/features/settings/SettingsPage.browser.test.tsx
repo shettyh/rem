@@ -730,3 +730,45 @@ test('keeps Local only and Cloud sync toggle buttons on a single line when switc
     expect(getComputedStyle(el).whiteSpace).toBe('nowrap')
   }
 })
+
+test('defaults daily study reminder to off and persists toggling and time selection', async () => {
+  localStorage.removeItem('rem-daily-reminder')
+  localStorage.removeItem('rem-daily-reminder-last-sent')
+  try {
+    const storage = freshStorage()
+    renderSettings(storage)
+
+    await expect.element(page.getByRole('heading', { name: 'Reminders' })).toBeVisible()
+    const toggle = page.getByRole('checkbox', { name: /Daily study reminder/ })
+    await expect.element(toggle).not.toBeChecked()
+    await expect.element(page.getByLabelText('Reminder time')).not.toBeInTheDocument()
+
+    await toggle.click()
+    await expect.element(toggle).toBeChecked()
+    const timeInput = page.getByLabelText('Reminder time')
+    await expect.element(timeInput).toBeVisible()
+    await expect.element(timeInput).toHaveValue('09:00')
+    expect(JSON.parse(localStorage.getItem('rem-daily-reminder')!)).toEqual({
+      enabled: true,
+      time: '09:00',
+    })
+
+    await timeInput.fill('20:30')
+    await expect.element(timeInput).toHaveValue('20:30')
+    expect(JSON.parse(localStorage.getItem('rem-daily-reminder')!)).toEqual({
+      enabled: true,
+      time: '20:30',
+    })
+
+    await toggle.click()
+    await expect.element(toggle).not.toBeChecked()
+    await expect.element(page.getByLabelText('Reminder time')).not.toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('rem-daily-reminder')!)).toEqual({
+      enabled: false,
+      time: '20:30',
+    })
+  } finally {
+    localStorage.removeItem('rem-daily-reminder')
+    localStorage.removeItem('rem-daily-reminder-last-sent')
+  }
+})
