@@ -153,9 +153,9 @@ jobs:
         run: bash tools/run-sync-e2e.sh
 
   ios:
-    name: iOS (xcframework · test)
+    name: iOS (xcframework · unit · ui)
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -174,65 +174,185 @@ jobs:
       - name: Build RemCore.xcframework (simulator) & Swift bindings
         run: bash tools/build-ios-xcframework.sh --debug --sim-only
 
-      - name: Select available iPhone Simulator
-        id: simulator
+      - name: Select available iOS simulators (iPhone, iPad, optional Duo)
+        id: simulators
         run: |
           set -euo pipefail
-          sim_info=$(xcrun simctl list devices available -j | python3 -c '
+          sim_lines=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           data = json.load(sys.stdin)["devices"]
-          candidates = []
+          iphones = []
+          ipads = []
+          duos = []
           for rt, devs in data.items():
               if "iOS" not in rt:
                   continue
               m = re.search(r"iOS-(\d+(?:-\d+)*)(.*)$", rt)
               ver = tuple(int(n) for n in m.group(1).split("-")) if m else ()
               ver3 = (ver + (0, 0, 0))[:3]
+              ver_key = tuple(-v for v in ver3)
               is_device_specific_rt = bool(m and m.group(2))
               for d in devs:
                   name = d.get("name", "")
-                  if not d.get("isAvailable") or "iPhone" not in name:
+                  if not d.get("isAvailable"):
                       continue
-                  is_duo = ("Duo" in name) or is_device_specific_rt
-                  candidates.append((is_duo, tuple(-v for v in ver3), name, d["udid"], rt))
-          if not candidates:
+                  if "iPhone" in name:
+                      is_duo = ("Duo" in name) or is_device_specific_rt
+                      if is_duo:
+                          duos.append((ver_key, name, d["udid"], rt))
+                      else:
+                          iphones.append((ver_key, name, d["udid"], rt))
+                  elif "iPad" in name:
+                      if "iPad Pro 11" in name:
+                          pad_rank = 0
+                      elif "iPad Pro" in name:
+                          pad_rank = 1
+                      elif "iPad Air" in name:
+                          pad_rank = 2
+                      else:
+                          pad_rank = 3
+                      ipads.append((pad_rank, ver_key, name, d["udid"], rt))
+          if not iphones:
+              print("No available standard iPhone simulator found", file=sys.stderr)
               sys.exit(1)
-          candidates.sort()
-          _, _, name, udid, rt = candidates[0]
-          print("\t".join((udid, name, rt)))
+          if not ipads:
+              print("No available iPad simulator found", file=sys.stderr)
+              sys.exit(1)
+          iphones.sort()
+          ipads.sort()
+          duos.sort()
+          _, iphone_name, iphone_udid, iphone_rt = iphones[0]
+          _, _, ipad_name, ipad_udid, ipad_rt = ipads[0]
+          print("\t".join(("iphone", iphone_udid, iphone_name, iphone_rt)))
+          print("\t".join(("ipad", ipad_udid, ipad_name, ipad_rt)))
+          if duos:
+              _, duo_name, duo_udid, duo_rt = duos[0]
+              print("\t".join(("duo", duo_udid, duo_name, duo_rt)))
+          else:
+              print("\t".join(("duo", "", "", "")))
           ')
-          IFS=$'\t' read -r sim_udid sim_name sim_runtime <<< "$sim_info"
-          echo "Selected simulator: $sim_name ($sim_runtime, UDID: $sim_udid)"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
-          xcrun simctl boot "$sim_udid" || true
-          xcrun simctl bootstatus "$sim_udid" -b
-          echo "udid=$sim_udid" >> "$GITHUB_OUTPUT"
+          while IFS=$'\t' read -r role udid name runtime; do
+            if [ -n "$udid" ]; then
+              echo "Selected $role simulator: $name ($runtime, UDID: $udid)"
+              xcrun simctl boot "$udid" || true
+              xcrun simctl bootstatus "$udid" -b
+            else
+              echo "Optional $role simulator not available on runner; skipping."
+            fi
+            echo "${role}_udid=$udid" >> "$GITHUB_OUTPUT"
+            echo "${role}_name=$name" >> "$GITHUB_OUTPUT"
+          done <<< "$sim_lines"
 
-      - name: Build and test iOS app
+      - name: Build iOS app & tests once (build-for-testing)
+        id: build_tests
         run: |
           set -euo pipefail
+          xcodebuild build-for-testing \
+            -project ios/Rem.xcodeproj \
+            -scheme RemApp \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+            -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Test on iPhone simulator (RemAppTests + RemAppUITests)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone"
           # Skip the local SKTestSession purchase-sheet test on headless GitHub
           # Actions simulators: `SKTestSession` fails with `SKInternalErrorDomain Code=3`
           # under headless `xcodebuild test`, leaving `disableDialogs = true` inactive
           # so `product.purchase()` blocks forever waiting on the confirmation sheet.
           # Run it locally in Xcode; all other StoreKit/entitlement unit tests run here.
-          xcodebuild test \
+          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone" \
+            xcodebuild test-without-building \
+              -project ios/Rem.xcodeproj \
+              -scheme RemApp \
+              -configuration Debug \
+              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+              -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+              -resultBundlePath "$RUNNER_TEMP/RemAppTests-iphone.xcresult" \
+              -only-testing:RemAppTests \
+              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 120
+
+          xcodebuild test-without-building \
             -project ios/Rem.xcodeproj \
             -scheme RemApp \
             -configuration Debug \
-            -destination "id=${{ steps.simulator.outputs.udid }}" \
-            -resultBundlePath "$RUNNER_TEMP/RemAppTests.xcresult" \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+            -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/RemAppUITests-iphone.xcresult" \
+            -only-testing:RemAppUITests \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120 \
-            -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO
+            -default-test-execution-time-allowance 120
+
+      - name: Test on iPad simulator (RemAppTests + RemAppUITests)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-screenshots/ipad"
+          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/ipad" \
+            xcodebuild test-without-building \
+              -project ios/Rem.xcodeproj \
+              -scheme RemApp \
+              -configuration Debug \
+              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+              -destination "id=${{ steps.simulators.outputs.ipad_udid }}" \
+              -resultBundlePath "$RUNNER_TEMP/RemAppTests-ipad.xcresult" \
+              -only-testing:RemAppTests \
+              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 120
+
+          xcodebuild test-without-building \
+            -project ios/Rem.xcodeproj \
+            -scheme RemApp \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+            -destination "id=${{ steps.simulators.outputs.ipad_udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/RemAppUITests-ipad.xcresult" \
+            -only-testing:RemAppUITests \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120
+
+      - name: Test on iPhone Duo simulator (RemAppTests, optional)
+        if: ${{ steps.simulators.outputs.duo_udid != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone-duo"
+          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone-duo" \
+            xcodebuild test-without-building \
+              -project ios/Rem.xcodeproj \
+              -scheme RemApp \
+              -configuration Debug \
+              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+              -destination "id=${{ steps.simulators.outputs.duo_udid }}" \
+              -resultBundlePath "$RUNNER_TEMP/RemAppTests-duo.xcresult" \
+              -only-testing:RemAppTests \
+              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 120
+
+      - name: Upload iOS UI screenshots
+        if: ${{ !cancelled() && steps.build_tests.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ui-screenshots
+          path: ${{ runner.temp }}/ios-screenshots/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Dump iOS test diagnostics on failure
         if: failure()
         run: |
           set +e
-          if [ -d "$RUNNER_TEMP/RemAppTests.xcresult" ]; then
-            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/RemAppTests.xcresult" || true
-          fi
+          for bundle in "$RUNNER_TEMP"/RemApp*.xcresult; do
+            if [ -d "$bundle" ]; then
+              echo "=== Diagnostics: $(basename "$bundle") ==="
+              xcrun xcresulttool get test-results summary --path "$bundle" || true
+            fi
+          done
           find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -name '*rem*' -mmin -15 -print -exec head -n 120 {} + 2>/dev/null || true

@@ -69,6 +69,7 @@
 		C9F507E8A6F1310A403B9376 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0CD712873D1AF04E96AFCF06 /* UniformTypeIdentifiers.framework */; };
 		D19929A93E0EB1BB1467D57F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6564B229B20BA26BC37F4291 /* Security.framework */; };
 		D3DCCF33397A1A676DCD1378 /* RemMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E670AF040422AD01B9994B2F /* RemMarkdownView.swift */; };
+		D8793EC488184CC1A064BABF /* RemAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */; };
 		D98E184FBE92A160FD24DD8B /* RemStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38E2DD644390DD61851BB031 /* RemStore.swift */; };
 		D993148BD033563EA25808C0 /* AssetImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F2429A3C21B7147D7B9238 /* AssetImageCache.swift */; };
 		DB3C769514E6176A0C681F1C /* RemAppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFB4D23553181BC5A79529F5 /* RemAppGroup.swift */; };
@@ -99,6 +100,13 @@
 			remoteInfo = RemWidgets;
 		};
 		B1B3764BDBF48BC55C80B3F0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = ED0DA921D2FD6756829C23AA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0222BDDF4A59AE4F1D2B36AF;
+			remoteInfo = RemApp;
+		};
+		E5D5E3F1A125FACB2503B63F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = ED0DA921D2FD6756829C23AA /* Project object */;
 			proxyType = 1;
@@ -147,6 +155,7 @@
 		534AC0D3F195EC3564582F59 /* ImageOcclusionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageOcclusionView.swift; sourceTree = "<group>"; };
 		546BA5F0BA2799E2D26112CC /* RemShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RemShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		54D94B7CE203BF3CB10432A5 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		56094E95C37023139EAC2738 /* RemAppUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RemAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A82164C97EA91F4038CA3AC /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		5F7C6EFCE09D515EB7EB3A1D /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		63FD9975AC3D5F1809A91781 /* AuthSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionManager.swift; sourceTree = "<group>"; };
@@ -154,6 +163,7 @@
 		65C674A494879C0641B3B50C /* StoreKitTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKitTest.framework; path = System/Library/Frameworks/StoreKitTest.framework; sourceTree = SDKROOT; };
 		6D0289A5C08D311C5739C02D /* ReminderManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderManager.swift; sourceTree = "<group>"; };
 		7116D371F3ACE8655E429EDA /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
+		7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemAppUITests.swift; sourceTree = "<group>"; };
 		7D1815B3EB1508F3BED353BD /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		7FB84FD3E47A57C8786B55E1 /* PDFKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = PDFKit.framework; path = System/Library/Frameworks/PDFKit.framework; sourceTree = SDKROOT; };
 		82581381AD6AC6E10D3D734B /* RemApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemApp.swift; sourceTree = "<group>"; };
@@ -258,6 +268,7 @@
 				E3C02D0437B76BE9E2CB40DB /* Config */,
 				69129F51316EB3ACA3A0BD4D /* RemApp */,
 				67368321CC746AE59269C5EE /* RemAppTests */,
+				24E3EE8F083CB8A14A509ABF /* RemAppUITests */,
 				00303EB4D42E01E74D8FAE6B /* RemShared */,
 				49584BB39C29BDCA7E125030 /* RemShareExtension */,
 				D9ADE48CDA673508FAF1DCF2 /* RemWidgets */,
@@ -291,6 +302,14 @@
 				18E47F2E81FEB1CEAD6E46CA /* ReviewScreen.swift */,
 			);
 			path = Review;
+			sourceTree = "<group>";
+		};
+		24E3EE8F083CB8A14A509ABF /* RemAppUITests */ = {
+			isa = PBXGroup;
+			children = (
+				7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */,
+			);
+			path = RemAppUITests;
 			sourceTree = "<group>";
 		};
 		2770B69EA9EEB6D724ED3B54 /* Onboarding */ = {
@@ -379,6 +398,7 @@
 			children = (
 				A0621EFAD1B2EA7FDF89398A /* RemApp.app */,
 				523C20E8C6C0E5941D8ABA9D /* RemAppTests.xctest */,
+				56094E95C37023139EAC2738 /* RemAppUITests.xctest */,
 				546BA5F0BA2799E2D26112CC /* RemShareExtension.appex */,
 				DED21D267FC48B1F4ABE706F /* RemWidgets.appex */,
 			);
@@ -553,6 +573,24 @@
 			productReference = 523C20E8C6C0E5941D8ABA9D /* RemAppTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		61072BEDE552D67D14957BE5 /* RemAppUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCF6BB04415AC631E82846CE /* Build configuration list for PBXNativeTarget "RemAppUITests" */;
+			buildPhases = (
+				FE0449A87FEC697F933C1E8E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2F24AD4EA22A3E78837A988E /* PBXTargetDependency */,
+			);
+			name = RemAppUITests;
+			packageProductDependencies = (
+			);
+			productName = RemAppUITests;
+			productReference = 56094E95C37023139EAC2738 /* RemAppUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		D962476C4001BC8C3489EE2B /* RemWidgets */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = EFC0FBB3E20D0CCE5DBAF87A /* Build configuration list for PBXNativeTarget "RemWidgets" */;
@@ -608,6 +646,11 @@
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
+					61072BEDE552D67D14957BE5 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+						TestTargetID = 0222BDDF4A59AE4F1D2B36AF;
+					};
 					D962476C4001BC8C3489EE2B = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
@@ -636,6 +679,7 @@
 				D962476C4001BC8C3489EE2B /* RemWidgets */,
 				EF533362E001159F65D67867 /* RemShareExtension */,
 				4BBE1B15DB541D4559861E96 /* RemAppTests */,
+				61072BEDE552D67D14957BE5 /* RemAppUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -759,6 +803,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FE0449A87FEC697F933C1E8E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D8793EC488184CC1A064BABF /* RemAppUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -771,6 +823,11 @@
 			isa = PBXTargetDependency;
 			target = EF533362E001159F65D67867 /* RemShareExtension */;
 			targetProxy = 38955D3C949BF6CAB73C5D89 /* PBXContainerItemProxy */;
+		};
+		2F24AD4EA22A3E78837A988E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0222BDDF4A59AE4F1D2B36AF /* RemApp */;
+			targetProxy = E5D5E3F1A125FACB2503B63F /* PBXContainerItemProxy */;
 		};
 		C1F39D9323FBD5B41E898BE4 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -848,6 +905,24 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
+		};
+		2E73227988C891EFC9D1A1BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shettyh.rem.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = RemApp;
+			};
+			name = Release;
 		};
 		3190EBB196E407715918D298 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -1018,6 +1093,24 @@
 			};
 			name = Debug;
 		};
+		A84397DEC2F96B4632269610 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shettyh.rem.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = RemApp;
+			};
+			name = Debug;
+		};
 		D17BC2B8D25199279A497677 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1120,6 +1213,15 @@
 			buildConfigurations = (
 				F719E008B38EA0428CBE10EB /* Debug */,
 				3190EBB196E407715918D298 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		CCF6BB04415AC631E82846CE /* Build configuration list for PBXNativeTarget "RemAppUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A84397DEC2F96B4632269610 /* Debug */,
+				2E73227988C891EFC9D1A1BA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
