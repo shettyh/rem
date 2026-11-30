@@ -140,7 +140,7 @@ struct DeckDetailView: View {
         }
         .navigationTitle(leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-        .modifier(CompactDeckSearchableModifier(isEnabled: !isRegularWidth, searchText: $searchText))
+        .remDetailSearchToolbarItem()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -306,6 +306,10 @@ struct DeckDetailView: View {
                                     compactMetadataRow
                                     compactStudyButton(fullWidth: true)
                                 }
+                            }
+
+                            if !cards.isEmpty || !trimmedSearchText.isEmpty {
+                                inlineFilterField(fullWidth: true)
                             }
                         }
 
@@ -627,7 +631,7 @@ struct DeckDetailView: View {
                     Spacer(minLength: 12)
 
                     if !cards.isEmpty || !trimmedSearchText.isEmpty {
-                        regularInlineFilterField
+                        inlineFilterField(fullWidth: false)
                     }
 
                     if rolledUpDueCount > 0 {
@@ -656,7 +660,7 @@ struct DeckDetailView: View {
         .background(RemColor.chrome)
     }
 
-    private var regularInlineFilterField: some View {
+    private func inlineFilterField(fullWidth: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.footnote.weight(.medium))
@@ -685,8 +689,8 @@ struct DeckDetailView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(minWidth: 160, maxWidth: 230)
+        .padding(.vertical, fullWidth ? 8 : 6)
+        .frame(minWidth: fullWidth ? nil : 160, maxWidth: fullWidth ? .infinity : 230)
         .background(RemColor.surface)
         .clipShape(Capsule())
         .overlay(
@@ -849,18 +853,5 @@ struct CardBrowserRow: View {
         }
         let days = max(1, Int(round(Double(card.due - nowMs) / 86_400_000.0)))
         return RemPillBadge(text: "\(days)d", tone: .neutral)
-    }
-}
-
-private struct CompactDeckSearchableModifier: ViewModifier {
-    let isEnabled: Bool
-    @Binding var searchText: String
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.searchable(text: $searchText, prompt: "Filter cards in deck")
-        } else {
-            content
-        }
     }
 }

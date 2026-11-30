@@ -20,108 +20,122 @@ struct TodayView: View {
     @State private var pendingDelete: PendingDeckDelete?
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(formattedDate)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(RemColor.muted)
-                            Spacer()
-                            SyncStatusChip(appState: appState)
+        // When embedded inside regular-width `NavigationSplitView` (`onSelectDeck != nil`),
+        // use an unbound `NavigationStack` matching `StatsView`, `SettingsView`, and `DeckDetailView`
+        // so SwiftUI's `NavigationColumnState` never hits `AnyNavigationPath.Error.comparisonTypeMismatch`.
+        if onSelectDeck != nil {
+            NavigationStack {
+                todayScrollContent
+            }
+        } else {
+            NavigationStack(path: $navPath) {
+                todayScrollContent
+                    .onChange(of: navPath) { oldPath, newPath in
+                        if let topId = newPath.last {
+                            appState.activeDeckId = topId
+                        } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
+                            appState.activeDeckId = nil
                         }
-                        Text(greetingText)
-                            .font(.largeTitle.bold())
-                            .tracking(-0.6)
-                            .foregroundStyle(RemColor.text)
-                        Text(subtitleText)
-                            .font(.subheadline)
-                            .foregroundStyle(RemColor.muted)
                     }
-
-                    heroSection
-
-                    decksSection
-                }
-                .padding(.top, 8)
-                .padding(.bottom, 24)
-                .remReadableMeasure(RemLayout.contentMeasure)
-                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
-            }
-            .background(RemColor.groupedBg)
-            .refreshable {
-                if appState.needsReauth {
-                    appState.showToast("Session expired · open Settings to sign in again")
-                } else if appState.isSyncPaused {
-                    await appState.refreshAccount(triggerSyncIfUnlocked: true)
-                } else {
-                    await appState.syncNow(silent: true)
-                }
-                await appState.refreshAll()
-            }
-            .navigationTitle("Today")
-            .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: navPath) { oldPath, newPath in
-                if let topId = newPath.last {
-                    appState.activeDeckId = topId
-                } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
-                    appState.activeDeckId = nil
-                }
-            }
-            .onChange(of: appState.dataVersion) { _, _ in
-                guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
-                let validIds = Set(decks.map(\.id))
-                let pruned = navPath.filter { validIds.contains($0) }
-                if pruned.count != navPath.count {
-                    navPath = pruned
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        appState.openQuickCapture()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
+                    .onChange(of: appState.dataVersion) { _, _ in
+                        guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+                        let validIds = Set(decks.map(\.id))
+                        let pruned = navPath.filter { validIds.contains($0) }
+                        if pruned.count != navPath.count {
+                            navPath = pruned
+                        }
                     }
-                    .accessibilityLabel("New card")
-                }
-            }
-            .navigationDestination(for: String.self) { deckId in
-                DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                    if let existingIndex = navPath.firstIndex(of: targetId) {
-                        navPath.removeSubrange((existingIndex + 1)..<navPath.count)
-                    } else {
-                        navPath.append(targetId)
-                    }
-                }
-            }
-            .alert(
-                pendingDelete?.copy.title ?? "Delete deck?",
-                isPresented: Binding(
-                    get: { pendingDelete != nil },
-                    set: { if !$0 { pendingDelete = nil } }
-                )
-            ) {
-                if let target = pendingDelete {
-                    Button(target.copy.confirmLabel, role: .destructive) {
-                        pendingDelete = nil
-                        Task {
-                            switch target {
-                            case .deck(let id, _):
-                                await appState.deleteDeck(id: id)
-                            case .tree(let path, _):
-                                await appState.deleteDeckTree(path: path)
+                    .navigationDestination(for: String.self) { deckId in
+                        DeckDetailView(appState: appState, deckId: deckId) { targetId in
+                            if let existingIndex = navPath.firstIndex(of: targetId) {
+                                navPath.removeSubrange((existingIndex + 1)..<navPath.count)
+                            } else {
+                                navPath.append(targetId)
                             }
                         }
                     }
-                }
-                Button("Cancel", role: .cancel) {
-                    pendingDelete = nil
-                }
-            } message: {
-                Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
             }
+        }
+    }
+
+    private var todayScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text(formattedDate)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(RemColor.muted)
+                        Spacer()
+                        SyncStatusChip(appState: appState)
+                    }
+                    Text(greetingText)
+                        .font(.largeTitle.bold())
+                        .tracking(-0.6)
+                        .foregroundStyle(RemColor.text)
+                    Text(subtitleText)
+                        .font(.subheadline)
+                        .foregroundStyle(RemColor.muted)
+                }
+
+                heroSection
+
+                decksSection
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .remReadableMeasure(RemLayout.contentMeasure)
+            .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
+        }
+        .background(RemColor.groupedBg)
+        .refreshable {
+            if appState.needsReauth {
+                appState.showToast("Session expired · open Settings to sign in again")
+            } else if appState.isSyncPaused {
+                await appState.refreshAccount(triggerSyncIfUnlocked: true)
+            } else {
+                await appState.syncNow(silent: true)
+            }
+            await appState.refreshAll()
+        }
+        .navigationTitle("Today")
+        .navigationBarTitleDisplayMode(.inline)
+        .remDetailSearchToolbarItem()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    appState.openQuickCapture()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("New card")
+            }
+        }
+        .alert(
+            pendingDelete?.copy.title ?? "Delete deck?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            )
+        ) {
+            if let target = pendingDelete {
+                Button(target.copy.confirmLabel, role: .destructive) {
+                    pendingDelete = nil
+                    Task {
+                        switch target {
+                        case .deck(let id, _):
+                            await appState.deleteDeck(id: id)
+                        case .tree(let path, _):
+                            await appState.deleteDeckTree(path: path)
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
         }
     }
 

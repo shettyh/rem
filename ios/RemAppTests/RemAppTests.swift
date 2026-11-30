@@ -4437,7 +4437,8 @@ final class RemAppTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(googleFrame.width, 200, "\(viewport.name): Google button collapsed")
                 }
 
-                // Matching button heights (~48pt) and stacked cleanly without overlap.
+                // Matching button heights (~48pt) and arranged without overlap
+                // (side-by-side on regular width, stacked vertically on compact width).
                 XCTAssertEqual(
                     appleFrame.height,
                     googleFrame.height,
@@ -4445,11 +4446,25 @@ final class RemAppTests: XCTestCase {
                     "\(viewport.name): auth button heights mismatched (apple=\(appleFrame.height), google=\(googleFrame.height))"
                 )
                 XCTAssertGreaterThanOrEqual(appleFrame.height, 44, "\(viewport.name): Apple button too short")
-                XCTAssertLessThanOrEqual(
-                    appleFrame.maxY,
-                    googleFrame.minY + 1.0,
-                    "\(viewport.name): Apple and Google buttons overlap vertically"
-                )
+                if viewport.horizontalSizeClass == .regular {
+                    XCTAssertLessThanOrEqual(
+                        appleFrame.maxX,
+                        googleFrame.minX + 1.0,
+                        "\(viewport.name): Apple and Google buttons overlap horizontally"
+                    )
+                    XCTAssertEqual(
+                        appleFrame.midY,
+                        googleFrame.midY,
+                        accuracy: 4.0,
+                        "\(viewport.name): side-by-side Apple and Google buttons should align vertically"
+                    )
+                } else {
+                    XCTAssertLessThanOrEqual(
+                        appleFrame.maxY,
+                        googleFrame.minY + 1.0,
+                        "\(viewport.name): Apple and Google buttons overlap vertically"
+                    )
+                }
             }
 
             let darkImg = await renderWithHostingController(
@@ -5982,7 +5997,7 @@ final class RemAppTests: XCTestCase {
         appState.isGlobalSearchPresented = false
         appState.globalSearchText = ""
         await settle(200)
-        for item: RemSidebarItem in [.today, .allDecks, .deck(deckA.id), .stats, .settings, .deck(deckB.id), .today] {
+        for item: RemSidebarItem in [.today, .deck(deckA.id), .stats, .settings, .deck(deckB.id), .today] {
             appState.sidebarSelection = item
             await settle(80)
         }
@@ -6062,6 +6077,115 @@ final class RemAppTests: XCTestCase {
         appState.syncForCompactWidth()
         XCTAssertFalse(appState.isGlobalSearchPresented)
         XCTAssertEqual(appState.selectedTab, .search)
+    }
+
+    @MainActor
+    func testRegularSplitViewSidebarCyclingAndGlobalSearchSheetNoCrash() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Systems::Rust", color: "#5a47e8", nowMs: now - 200)
+        let deckB = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 150)
+        _ = try await store.createCard(
+            deckId: deckA.id,
+            front: "What does Pin<P> guarantee?",
+            back: "Pointee cannot move unless Unpin.",
+            tags: ["rust"],
+            nowMs: now - 100
+        )
+        _ = try await store.createCard(
+            deckId: deckB.id,
+            front: "Primary pacemaker?",
+            back: "SA node.",
+            tags: ["cardiology"],
+            nowMs: now - 50
+        )
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        await appState.refreshAll()
+
+        // Verify compact .decks tab does not bounce back to .today via didSet re-entrancy,
+        // and Cmd+2 picks a valid deck on regular width while staying on .decks for compact.
+        appState.selectedTab = .decks
+        XCTAssertEqual(appState.selectedTab, .decks)
+        appState.triggerKeyboardSelectTab(.decks)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        if case .deck = appState.sidebarSelection {
+            // Expected on regular width when decks exist.
+        } else {
+            XCTFail("Expected Cmd+2 to select a deck in sidebar when decks exist, got \(String(describing: appState.sidebarSelection))")
+        }
+
+        // Regression test for Crash #4 (AnyNavigationPath.Error.comparisonTypeMismatch):
+        // Rapidly cycling RegularSplitRootView detail branches across Today, Deck, Stats, Settings,
+        // and legacy `.allDecks` fallback, plus presenting/dismissing GlobalSearchSheet, must never crash.
+        let regularSize = RenderViewport.duoLandscape.size
+        let driver = SizeClassTransitionDriver(horizontal: .regular, vertical: .regular)
+        let controller = UIHostingController(rootView: SizeClassTransitionHost(appState: appState, driver: driver))
+        controller.traitOverrides.horizontalSizeClass = .regular
+        controller.traitOverrides.verticalSizeClass = .regular
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let window = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: regularSize))
+        window.frame = CGRect(origin: .zero, size: regularSize)
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.view.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func settle(_ ms: UInt64 = 150) async {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(ms))
+            window.layoutIfNeeded()
+        }
+
+        await settle(250)
+
+        let cycle: [RemSidebarItem] = [
+            .today,
+            .deck(deckA.id),
+            .stats,
+            .settings,
+            .deck(deckB.id),
+            .today,
+            .allDecks,
+            .stats,
+            .deck(deckA.id),
+            .settings,
+            .today,
+        ]
+        for item in cycle {
+            appState.sidebarSelection = item
+            await settle(120)
+        }
+
+        // Open GlobalSearchSheet via keyboard shortcut, query, select a deck, and dismiss.
+        appState.triggerKeyboardSearch()
+        await settle(250)
+        XCTAssertTrue(appState.isGlobalSearchPresented)
+        appState.globalSearchText = "Pin"
+        await settle(200)
+        appState.selectSidebarDeck(deckA.id)
+        appState.isGlobalSearchPresented = false
+        appState.globalSearchText = ""
+        await settle(250)
+        XCTAssertEqual(appState.sidebarSelection, .deck(deckA.id))
+        XCTAssertFalse(appState.isGlobalSearchPresented)
+
+        // Delete active deck -> regular sidebar must fall back cleanly to `.today` (not `.allDecks`).
+        await appState.deleteDeck(id: deckA.id)
+        await settle(150)
+        XCTAssertEqual(appState.sidebarSelection, .today)
     }
 }
 

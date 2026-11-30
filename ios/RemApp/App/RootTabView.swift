@@ -2,8 +2,9 @@ import SwiftUI
 
 /// Adaptive root navigation shell:
 /// - `.regular` (iPad & unfolded 7.6" iPhone Duo): native persistent `NavigationSplitView`
-///   with `.balanced` tiling, a live collapsible Decks tree in the sidebar (Master–Detail),
-///   and global `.searchable` attached directly to the split view.
+///   with `.balanced` tiling, a desktop-parity sidebar (brand mark + wordmark, top Search button,
+///   Today & Stats, non-collapsible DECKS tree with inline `+`, pinned Settings / Sync / Theme
+///   footer), and a top-anchored `GlobalSearchSheet` modal.
 /// - `.compact` (iPhone, folded 5.4" iPhone Duo, iPad Slide Over): native bottom `TabView`
 ///   with `Today`, `Decks`, `Stats`, `Settings`, and `Tab(role: .search)` on iOS 18+.
 struct RootTabView: View {
@@ -26,19 +27,9 @@ struct RootTabView: View {
 
 private struct RegularSplitRootView: View {
     @Bindable var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    @State private var isDecksSectionExpanded: Bool = true
-    @State private var splitSearchSubmitToken: Int = 0
     @State private var handledSearchFocusToken: Int = 0
-    @FocusState private var isSplitSearchFocused: Bool
-
-    private var trimmedGlobalSearch: String {
-        appState.globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var isSearchActive: Bool {
-        appState.isGlobalSearchPresented || !trimmedGlobalSearch.isEmpty
-    }
 
     private var totalDueCount: Int {
         Int(appState.todaySummary?.totalDue ?? 0)
@@ -62,17 +53,76 @@ private struct RegularSplitRootView: View {
         }
     }
 
+    private var resolvedSidebarSelection: RemSidebarItem {
+        switch appState.sidebarSelection ?? .today {
+        case .allDecks:
+            return .today
+        case .deck(let deckId) where !deckExists(deckId):
+            return .today
+        case let other:
+            return other
+        }
+    }
+
     private var sidebarSelectionBinding: Binding<RemSidebarItem?> {
         Binding(
-            get: { appState.sidebarSelection ?? .today },
+            get: {
+                let resolved = resolvedSidebarSelection
+                return resolved == .settings ? nil : resolved
+            },
             set: { newValue in
                 guard let newValue else { return }
-                if isSearchActive {
+                if appState.isGlobalSearchPresented {
                     dismissGlobalSearch()
                 }
                 appState.sidebarSelection = newValue
             }
         )
+    }
+
+    private var isCloudSignedIn: Bool {
+        appState.syncStatus?.mode == .cloud && appState.syncStatus?.signedIn == true
+    }
+
+    private var isSyncPausedOrPastDue: Bool {
+        isCloudSignedIn && (appState.isSyncPaused || appState.effectiveEntitlementState == .pastDue)
+    }
+
+    private var settingsNeedsAttention: Bool {
+        isCloudSignedIn && (appState.needsReauth || isSyncPausedOrPastDue || appState.lastSyncError != nil)
+    }
+
+    private var syncStatusDotColor: Color {
+        if appState.needsReauth || appState.lastSyncError != nil {
+            return RemColor.again
+        }
+        if isSyncPausedOrPastDue || (appState.syncStatus?.pendingOutboxCount ?? 0) > 0 {
+            return RemColor.hard
+        }
+        return RemColor.good
+    }
+
+    private var syncButtonAccessibilityLabel: String {
+        if appState.isSyncing { return "Syncing cloud collection" }
+        if appState.needsReauth { return "Session expired — open Settings to sign in again" }
+        if isSyncPausedOrPastDue { return "Cloud sync paused — open Settings" }
+        if appState.lastSyncError != nil { return "Cloud sync error — open Settings" }
+        let pending = appState.syncStatus?.pendingOutboxCount ?? 0
+        if pending > 0 {
+            return "Sync now (\(pending) pending)"
+        }
+        return "Cloud synced — sync now"
+    }
+
+    private var themeToggleIconName: String {
+        switch appState.appearance {
+        case .light:
+            return "moon"
+        case .dark:
+            return "sun.max"
+        case .system:
+            return colorScheme == .dark ? "sun.max" : "moon"
+        }
     }
 
     var body: some View {
@@ -86,60 +136,131 @@ private struct RegularSplitRootView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: sidebarSelectionBinding) {
                 Section {
+                    Button {
+                        openGlobalSearch()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Label("Search", systemImage: "magnifyingglass")
+                                .foregroundStyle(RemColor.text)
+                            Spacer()
+                            Text("⌘K")
+                                .font(.caption2.weight(.medium).monospaced())
+                                .foregroundStyle(RemColor.faint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RemColor.bgInset)
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("sidebar.searchButton")
+
                     Label("Today", systemImage: "calendar")
                         .badge(totalDueCount)
                         .tag(RemSidebarItem.today)
                         .accessibilityIdentifier("sidebar.today")
-
-                    Label("All Decks", systemImage: "rectangle.stack")
-                        .tag(RemSidebarItem.allDecks)
-                        .accessibilityIdentifier("sidebar.allDecks")
 
                     Label("Stats", systemImage: "chart.bar")
                         .tag(RemSidebarItem.stats)
                         .accessibilityIdentifier("sidebar.stats")
                 }
 
-                Section(isExpanded: $isDecksSectionExpanded) {
-                    ForEach(flattenedNodes) { node in
-                        sidebarDeckNodeRow(node: node, showTreeGutter: showTreeGutter)
-                    }
-
-                    Button {
-                        appState.showNewDeckSheet = true
-                    } label: {
-                        Label("New Deck", systemImage: "plus")
-                            .foregroundStyle(RemColor.accent)
-                    }
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("sidebar.newDeckButton")
-                } header: {
-                    Text("Decks")
-                }
-
                 Section {
-                    Label("Settings", systemImage: "gearshape")
-                        .tag(RemSidebarItem.settings)
-                        .accessibilityIdentifier("sidebar.settings")
+                    if flattenedNodes.isEmpty {
+                        Text("No decks yet")
+                            .font(.footnote)
+                            .foregroundStyle(RemColor.faint)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(flattenedNodes) { node in
+                            sidebarDeckNodeRow(node: node, showTreeGutter: showTreeGutter)
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("DECKS")
+                            .font(.caption2.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(RemColor.muted)
+                        Spacer()
+                        Menu {
+                            Button {
+                                appState.showNewDeckSheet = true
+                            } label: {
+                                Label("New deck", systemImage: "folder.badge.plus")
+                            }
+
+                            Divider()
+
+                            Button {
+                                appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                            } label: {
+                                Label("Import Anki (.apkg)", systemImage: "tray.and.arrow.down")
+                            }
+                            .disabled(!appState.canRequestDeckImport)
+
+                            Button {
+                                appState.requestDeckImport(.backup, afterDelayMs: 150)
+                            } label: {
+                                Label("Import backup (.json)", systemImage: "square.and.arrow.down")
+                            }
+                            .disabled(!appState.canRequestDeckImport)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(RemColor.muted)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        } primaryAction: {
+                            appState.showNewDeckSheet = true
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("New deck")
+                        .accessibilityIdentifier("sidebar.newDeckButton")
+                    }
+                    .textCase(nil)
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                sidebarFooter
+            }
             .accessibilityIdentifier("sidebar.list")
-            .navigationTitle("rem")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 8) {
+                        RemLogoBadge(size: 24)
+                        Text("rem")
+                            .font(.system(size: 19, weight: .bold))
+                            .tracking(-0.5)
+                            .foregroundStyle(RemColor.text)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("rem")
+                }
+            }
             .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 290)
         } detail: {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
-        .modifier(SplitSearchFieldModifier(
-            text: $appState.globalSearchText,
-            isPresented: $appState.isGlobalSearchPresented,
-            isFocused: $isSplitSearchFocused,
-            prompt: "Search decks, cards, tags…",
-            onSubmit: {
-                splitSearchSubmitToken &+= 1
-            }
-        ))
+        .sheet(isPresented: $appState.isGlobalSearchPresented) {
+            GlobalSearchSheet(
+                appState: appState,
+                onSelectDeck: { deckId in
+                    appState.selectSidebarDeck(deckId)
+                },
+                onDismiss: {
+                    dismissGlobalSearch()
+                }
+            )
+            .modifier(GlobalSearchSheetSizingModifier())
+        }
         .onAppear {
             appState.syncForRegularWidth()
             consumePendingSearchFocusIfNeeded()
@@ -149,68 +270,160 @@ private struct RegularSplitRootView: View {
         }
         .onChange(of: appState.isGlobalSearchPresented) { wasPresented, isPresented in
             if wasPresented && !isPresented {
-                isSplitSearchFocused = false
                 appState.restoreTabAfterSearchDismissal()
-            }
-        }
-        .onChange(of: trimmedGlobalSearch) { _, newValue in
-            if !appState.isGlobalSearchPresented && newValue.isEmpty {
-                appState.restoreTabAfterSearchDismissal()
-            }
-        }
-        .onChange(of: appState.sidebarSelection) { _, newValue in
-            if newValue != nil && isSearchActive {
-                dismissGlobalSearch()
             }
         }
     }
 
-    @ViewBuilder
-    private var detailContent: some View {
-        if isSearchActive {
-            NavigationStack {
-                SearchResultsContent(
-                    appState: appState,
-                    searchText: $appState.globalSearchText,
-                    onSelectDeck: { deckId in
-                        appState.selectSidebarDeck(deckId)
+    private var sidebarFooter: some View {
+        let isSettingsSelected = resolvedSidebarSelection == .settings
+
+        return VStack(spacing: 0) {
+            Divider().overlay(RemColor.border)
+
+            HStack(spacing: 8) {
+                Button {
+                    if appState.isGlobalSearchPresented {
                         dismissGlobalSearch()
-                    },
-                    immediateSearchToken: splitSearchSubmitToken,
-                    isActive: true
-                )
-                .navigationTitle("Search")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") {
-                            dismissGlobalSearch()
+                    }
+                    appState.sidebarSelection = .settings
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(isSettingsSelected ? RemColor.text : RemColor.muted)
+
+                        Text("Settings")
+                            .font(.subheadline.weight(isSettingsSelected ? .semibold : .medium))
+                            .foregroundStyle(isSettingsSelected ? RemColor.text : RemColor.muted)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if settingsNeedsAttention {
+                            Circle()
+                                .fill(appState.needsReauth || appState.lastSyncError != nil ? RemColor.again : RemColor.hard)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: RemRadius.md, style: .continuous)
+                            .fill(isSettingsSelected ? RemColor.surfaceInset : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: RemRadius.md, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityIdentifier("sidebar.settings")
+
+                if isCloudSignedIn {
+                    Button {
+                        if settingsNeedsAttention {
+                            appState.sidebarSelection = .settings
+                        } else {
+                            Task { await appState.syncNow(silent: false) }
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            if appState.isSyncing {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(RemColor.muted)
+                            }
+
+                            if !appState.isSyncing {
+                                Circle()
+                                    .fill(syncStatusDotColor)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 4, y: -3)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .contentShape(RoundedRectangle(cornerRadius: RemRadius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(appState.isSyncing)
+                    .accessibilityLabel(syncButtonAccessibilityLabel)
+                    .accessibilityIdentifier("sidebar.syncButton")
+                }
+
+                Menu {
+                    ForEach(AppAppearance.allCases) { option in
+                        Button {
+                            appState.appearance = option
+                        } label: {
+                            if appState.appearance == option {
+                                Label(option.label, systemImage: "checkmark")
+                            } else {
+                                Text(option.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: themeToggleIconName)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(RemColor.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(RoundedRectangle(cornerRadius: RemRadius.sm, style: .continuous))
+                } primaryAction: {
+                    switch appState.appearance {
+                    case .system:
+                        appState.appearance = colorScheme == .dark ? .light : .dark
+                    case .light:
+                        appState.appearance = .dark
+                    case .dark:
+                        appState.appearance = .light
+                    }
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Appearance: \(appState.appearance.label)")
+                .accessibilityIdentifier("sidebar.themeButton")
             }
-        } else {
-            switch appState.sidebarSelection ?? .today {
-            case .today:
-                TodayView(appState: appState)
-            case .allDecks:
-                DecksView(appState: appState)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(RemColor.chrome)
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        let selection = resolvedSidebarSelection
+        // Every branch renders an unbound `NavigationStack` (uniform `NavigationPath`),
+        // and `.id(selection)` guarantees clean teardown between destinations so SwiftUI's
+        // `NavigationColumnState` never throws `AnyNavigationPath.Error.comparisonTypeMismatch`.
+        Group {
+            switch selection {
+            case .today, .allDecks:
+                TodayView(appState: appState) { deckId in
+                    appState.selectSidebarDeck(deckId)
+                }
             case .stats:
                 StatsView(appState: appState)
             case .settings:
                 SettingsView(appState: appState)
             case .deck(let deckId):
-                if deckExists(deckId) {
-                    NavigationStack {
-                        DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                            appState.selectSidebarDeck(targetId)
-                        }
-                        .id(deckId)
+                NavigationStack {
+                    DeckDetailView(appState: appState, deckId: deckId) { targetId in
+                        appState.selectSidebarDeck(targetId)
                     }
-                } else {
-                    DecksView(appState: appState)
+                    .id(deckId)
                 }
             }
         }
+        .id(selection)
+        .environment(
+            \.remDetailSearchAction,
+            columnVisibility == .detailOnly ? { openGlobalSearch() } : nil
+        )
     }
 
     @ViewBuilder
@@ -317,55 +530,26 @@ private struct RegularSplitRootView: View {
     private func consumePendingSearchFocusIfNeeded() {
         guard appState.searchFocusRequestToken != handledSearchFocusToken else { return }
         handledSearchFocusToken = appState.searchFocusRequestToken
-        activateSplitSearch()
+        openGlobalSearch()
     }
 
-    private func activateSplitSearch() {
-        columnVisibility = .all
+    private func openGlobalSearch() {
         appState.isGlobalSearchPresented = true
-        isSplitSearchFocused = true
-        Task { @MainActor in
-            await Task.yield()
-            appState.isGlobalSearchPresented = true
-            isSplitSearchFocused = true
-        }
     }
 
     private func dismissGlobalSearch() {
         appState.isGlobalSearchPresented = false
         appState.globalSearchText = ""
-        isSplitSearchFocused = false
         appState.restoreTabAfterSearchDismissal()
     }
 }
 
-private struct SplitSearchFieldModifier: ViewModifier {
-    @Binding var text: String
-    @Binding var isPresented: Bool
-    var isFocused: FocusState<Bool>.Binding
-    let prompt: String
-    let onSubmit: () -> Void
-
+private struct GlobalSearchSheetSizingModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content
-                .searchable(
-                    text: $text,
-                    isPresented: $isPresented,
-                    placement: .sidebar,
-                    prompt: prompt
-                )
-                .searchFocused(isFocused)
-                .onSubmit(of: .search, onSubmit)
+            content.presentationSizing(.page)
         } else {
             content
-                .searchable(
-                    text: $text,
-                    isPresented: $isPresented,
-                    placement: .sidebar,
-                    prompt: prompt
-                )
-                .onSubmit(of: .search, onSubmit)
         }
     }
 }
@@ -399,7 +583,6 @@ private struct CompactTabRootView: View {
                         SearchView(appState: appState)
                     }
                 }
-                .modifier(SearchTabActivationModifier())
             } else {
                 TabView(selection: $appState.selectedTab) {
                     TodayView(appState: appState)
@@ -436,16 +619,6 @@ private struct CompactTabRootView: View {
         }
         .onAppear {
             appState.syncForCompactWidth()
-        }
-    }
-}
-
-private struct SearchTabActivationModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.tabViewSearchActivation(.searchTabSelection)
-        } else {
-            content
         }
     }
 }

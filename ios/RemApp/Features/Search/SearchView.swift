@@ -595,6 +595,8 @@ struct GlobalSearchSheet: View {
                     )
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
 
                     Divider().overlay(RemColor.border)
                 }

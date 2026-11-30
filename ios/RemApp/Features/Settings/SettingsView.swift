@@ -41,6 +41,7 @@ struct SettingsView: View {
             .remReadableListMargins()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
+            .remDetailSearchToolbarItem()
             .onAppear {
                 if appState.expandCustomServerInSettings {
                     useCustomServer = true

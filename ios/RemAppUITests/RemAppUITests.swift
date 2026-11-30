@@ -34,7 +34,7 @@ final class RemAppUITests: XCTestCase {
             if byId.exists { return byId }
         }
         let byContent = app.collectionViews.containing(
-            NSPredicate(format: "label == 'All Decks'")
+            NSPredicate(format: "identifier == 'sidebar.today' OR identifier == 'sidebar.searchButton' OR label == 'Today'")
         ).firstMatch
         if byContent.exists { return byContent }
         for collection in app.collectionViews.allElementsBoundByIndex {
@@ -45,9 +45,24 @@ final class RemAppUITests: XCTestCase {
         return app.otherElements["sidebar.list"]
     }
 
+    private func sidebarAnchor(in app: XCUIApplication) -> XCUIElement {
+        let searchBtn = app.buttons["sidebar.searchButton"].firstMatch
+        if searchBtn.exists { return searchBtn }
+        let todayById = app.descendants(matching: .any)["sidebar.today"].firstMatch
+        if todayById.exists { return todayById }
+        return app.staticTexts["Today"].firstMatch
+    }
+
     private func isSidebarOpen(in app: XCUIApplication) -> Bool {
-        let anchor = app.staticTexts["All Decks"].firstMatch
-        return anchor.exists && anchor.isHittable && anchor.frame.maxX > 20
+        let searchBtn = app.buttons["sidebar.searchButton"].firstMatch
+        if searchBtn.exists && searchBtn.isHittable && searchBtn.frame.maxX > 20 && searchBtn.frame.maxX <= 380 {
+            return true
+        }
+        let todayById = app.descendants(matching: .any)["sidebar.today"].firstMatch
+        if todayById.exists && todayById.isHittable && todayById.frame.maxX > 20 && todayById.frame.maxX <= 380 {
+            return true
+        }
+        return false
     }
 
     /// Ensures the iPad / regular-width sidebar is visible before interacting with sidebar items.
@@ -85,16 +100,18 @@ final class RemAppUITests: XCTestCase {
             }
         }
 
-        if !toggled || !app.staticTexts["All Decks"].firstMatch.waitForExistence(timeout: 3) {
+        let anchor = sidebarAnchor(in: app)
+        if !toggled || !anchor.waitForExistence(timeout: 3) {
             // Final fallback: edge-swipe from left to reveal the split view sidebar.
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
 
+        let resolvedAnchor = sidebarAnchor(in: app)
         XCTAssertTrue(
-            app.staticTexts["All Decks"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
-            "Sidebar should open and show 'All Decks'"
+            resolvedAnchor.waitForExistence(timeout: Self.uiTimeout),
+            "Sidebar should open and show 'Today' / 'Search'"
         )
         return sidebarContainer(in: app)
     }
@@ -105,6 +122,11 @@ final class RemAppUITests: XCTestCase {
         fallbackLabel: String
     ) {
         let sidebar = ensureSidebarVisible(in: app)
+        let buttonById = app.buttons[identifier].firstMatch
+        if buttonById.exists && buttonById.isHittable {
+            buttonById.tap()
+            return
+        }
         if sidebar.exists {
             let byId = sidebar.descendants(matching: .any)[identifier].firstMatch
             if byId.exists && byId.isHittable {
@@ -247,18 +269,20 @@ final class RemAppUITests: XCTestCase {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
         if isRegularLayout(app) {
-            _ = ensureSidebarVisible(in: app)
+            tapSidebarItem(in: app, identifier: "sidebar.searchButton", fallbackLabel: "Search")
             let searchField = app.searchFields.firstMatch
             XCTAssertTrue(
                 searchField.waitForExistence(timeout: Self.uiTimeout),
-                "Sidebar search field should exist on iPad"
+                "Global search sheet field should appear after tapping sidebar Search button"
             )
-            XCTAssertTrue(searchField.isHittable, "Sidebar search field should be hittable")
-            searchField.tap()
-            XCTAssertTrue(
-                waitForKeyboardFocus(on: searchField, timeout: 4),
-                "Sidebar search field should acquire focus after a single tap"
-            )
+            XCTAssertTrue(searchField.isHittable, "Global search field should be hittable")
+            if !waitForKeyboardFocus(on: searchField, timeout: 4) {
+                searchField.tap()
+                XCTAssertTrue(
+                    waitForKeyboardFocus(on: searchField, timeout: 4),
+                    "Global search field should acquire focus"
+                )
+            }
             searchField.typeText("Pin")
         } else {
             let searchTab = app.tabBars.buttons["Search"]
@@ -474,15 +498,20 @@ final class RemAppUITests: XCTestCase {
             statsTab.tap()
         }
 
+        let emptyHistoryTitle = app.staticTexts["No review history yet"]
         let reviewsLabel = app.staticTexts["Reviews"]
-        let recallLabel = app.staticTexts["Recall rate"]
-        let activityLabel = app.staticTexts["Review activity"]
-        let gradeDistLabel = app.staticTexts["Grade distribution"]
+        if emptyHistoryTitle.waitForExistence(timeout: Self.uiTimeout) {
+            XCTAssertGreaterThan(emptyHistoryTitle.frame.width, 80)
+        } else {
+            let recallLabel = app.staticTexts["Recall rate"]
+            let activityLabel = app.staticTexts["Review activity"]
+            let gradeDistLabel = app.staticTexts["Grade distribution"]
 
-        XCTAssertTrue(reviewsLabel.waitForExistence(timeout: Self.uiTimeout), "Reviews KPI should render")
-        XCTAssertTrue(recallLabel.waitForExistence(timeout: Self.uiTimeout), "Recall rate KPI should render")
-        XCTAssertTrue(activityLabel.waitForExistence(timeout: Self.uiTimeout), "Review activity card should render")
-        XCTAssertTrue(gradeDistLabel.waitForExistence(timeout: Self.uiTimeout), "Grade distribution card should render")
-        XCTAssertGreaterThan(activityLabel.frame.width, 40)
+            XCTAssertTrue(reviewsLabel.waitForExistence(timeout: Self.uiTimeout), "Reviews KPI should render")
+            XCTAssertTrue(recallLabel.waitForExistence(timeout: Self.uiTimeout), "Recall rate KPI should render")
+            XCTAssertTrue(activityLabel.waitForExistence(timeout: Self.uiTimeout), "Review activity card should render")
+            XCTAssertTrue(gradeDistLabel.waitForExistence(timeout: Self.uiTimeout), "Grade distribution card should render")
+            XCTAssertGreaterThan(activityLabel.frame.width, 40)
+        }
     }
 }

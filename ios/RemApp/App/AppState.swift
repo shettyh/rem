@@ -92,7 +92,13 @@ final class AppState {
     var activeDeckId: String?
     var compactDecksNavPath: [String] = []
 
+    private var isSyncingNavigationSelection: Bool = false
+
     private func syncSidebarSelectionFromTab(_ tab: RemTab) {
+        guard !isSyncingNavigationSelection else { return }
+        isSyncingNavigationSelection = true
+        defer { isSyncingNavigationSelection = false }
+
         switch tab {
         case .today:
             if sidebarSelection != .today {
@@ -102,8 +108,8 @@ final class AppState {
             if case .deck = sidebarSelection {
                 break
             }
-            if sidebarSelection != .allDecks {
-                sidebarSelection = .allDecks
+            if sidebarSelection != .today {
+                sidebarSelection = .today
             }
         case .stats:
             if sidebarSelection != .stats {
@@ -119,7 +125,10 @@ final class AppState {
     }
 
     private func syncTabFromSidebarSelection(_ selection: RemSidebarItem?) {
-        guard let selection else { return }
+        guard !isSyncingNavigationSelection, let selection else { return }
+        isSyncingNavigationSelection = true
+        defer { isSyncingNavigationSelection = false }
+
         switch selection {
         case .today:
             activeDeckId = nil
@@ -170,17 +179,23 @@ final class AppState {
             } else if case .deck(let id) = sidebarSelection, deckExists(id) {
                 activeDeckId = id
             } else {
-                sidebarSelection = .allDecks
+                isSyncingNavigationSelection = true
+                sidebarSelection = .today
+                isSyncingNavigationSelection = false
             }
         case .stats:
             sidebarSelection = .stats
         case .settings:
             sidebarSelection = .settings
         case .search:
-            if sidebarSelection == nil {
+            if sidebarSelection == nil || sidebarSelection == .allDecks {
+                isSyncingNavigationSelection = true
                 sidebarSelection = .today
+                isSyncingNavigationSelection = false
             } else if case .deck(let id) = sidebarSelection, !deckExists(id) {
+                isSyncingNavigationSelection = true
                 sidebarSelection = .today
+                isSyncingNavigationSelection = false
             }
             isGlobalSearchPresented = true
         }
@@ -381,8 +396,16 @@ final class AppState {
             sidebarSelection = .today
             selectedTab = .today
         case .decks:
-            sidebarSelection = .allDecks
+            isSyncingNavigationSelection = true
             selectedTab = .decks
+            if let activeDeckId, deckExists(activeDeckId) {
+                sidebarSelection = .deck(activeDeckId)
+            } else if let firstDeckId = todaySummary?.decks.first?.id ?? decks.first?.id {
+                sidebarSelection = .deck(firstDeckId)
+            } else {
+                sidebarSelection = .today
+            }
+            isSyncingNavigationSelection = false
         case .stats:
             sidebarSelection = .stats
             selectedTab = .stats
@@ -535,7 +558,7 @@ final class AppState {
             let validDeckIds = Set(fetchedDecks.map(\.id))
             if case .deck(let selectedId) = self.sidebarSelection,
                !validDeckIds.contains(selectedId) {
-                self.sidebarSelection = .allDecks
+                self.sidebarSelection = .today
             }
             if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
                 self.activeDeckId = nil
@@ -594,7 +617,7 @@ final class AppState {
             let validDeckIds = Set(fetchedDecks.map(\.id))
             if case .deck(let selectedId) = self.sidebarSelection,
                !validDeckIds.contains(selectedId) {
-                self.sidebarSelection = .allDecks
+                self.sidebarSelection = .today
             }
             await store.publishSharedSnapshots(
                 summary: summary,
@@ -1928,7 +1951,7 @@ final class AppState {
             }
             compactDecksNavPath.removeAll { $0 == id }
             if sidebarSelection == .deck(id) {
-                sidebarSelection = .allDecks
+                sidebarSelection = .today
             }
             await refreshAll()
             showToast("Deck deleted")
@@ -1949,7 +1972,7 @@ final class AppState {
             }
             compactDecksNavPath.removeAll { deletedSet.contains($0) }
             if case .deck(let selectedId) = sidebarSelection, deletedSet.contains(selectedId) {
-                sidebarSelection = .allDecks
+                sidebarSelection = .today
             }
             await refreshAll()
             showToast(deletedIds.count == 1 ? "Deck deleted" : "Deleted \(deletedIds.count) decks")

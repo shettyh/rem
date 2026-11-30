@@ -207,14 +207,20 @@ struct RemReadableMeasureModifier: ViewModifier {
 }
 
 struct RemReadableListMarginsModifier: ViewModifier {
+    private struct GeometryMetrics: Equatable {
+        let width: Int
+        let leadingSafeInset: Int
+        let trailingSafeInset: Int
+    }
+
     let maxWidth: CGFloat
     @State private var containerWidth: CGFloat = 0
     @State private var leadingSafeInset: CGFloat = 0
+    @State private var trailingSafeInset: CGFloat = 0
 
-    private var centeredHorizontalMargin: CGFloat? {
+    private var extraCenteredMargin: CGFloat? {
         // Never override scroll content margins when an overlay sidebar is active on the
-        // leading edge, so UIKit's leading safe-area inset is never clobbered. Trailing
-        // system rails (e.g. unfolded iPhone Duo) are already reflected in `proxy.size.width`.
+        // leading edge, so UIKit's leading safe-area inset is never clobbered.
         guard leadingSafeInset <= 44 else { return nil }
         let extraMargin = RemLayout.adaptiveHorizontalMargin(
             for: containerWidth,
@@ -227,27 +233,73 @@ struct RemReadableListMarginsModifier: ViewModifier {
         return extraMargin
     }
 
-    func body(content: Content) -> some View {
-        content
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { updateMetrics(from: proxy) }
-                        .onChange(of: proxy.size.width) { _, _ in updateMetrics(from: proxy) }
-                        .onChange(of: proxy.safeAreaInsets) { _, _ in updateMetrics(from: proxy) }
-                }
-            )
-            .contentMargins(.horizontal, centeredHorizontalMargin, for: .scrollContent)
+    /// SwiftUI `.contentMargins(_, _, for: .scrollContent)` sets total margin from the scroll
+    /// view's raw bounds edge rather than adding onto `safeAreaInsets`. Add each edge's safe-area
+    /// inset so asymmetric hardware rails (e.g. unfolded iPhone Duo landscape) are never violated.
+    private var leadingContentMargin: CGFloat? {
+        guard let extra = extraCenteredMargin else { return nil }
+        return leadingSafeInset + extra
     }
 
-    private func updateMetrics(from proxy: GeometryProxy) {
-        let width = proxy.size.width
-        let leading = proxy.safeAreaInsets.leading
-        if abs(containerWidth - width) > 0.5 {
-            containerWidth = width
-        }
-        if abs(leadingSafeInset - leading) > 0.5 {
-            leadingSafeInset = leading
+    private var trailingContentMargin: CGFloat? {
+        guard let extra = extraCenteredMargin else { return nil }
+        return trailingSafeInset + extra
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: GeometryMetrics.self) { proxy in
+                GeometryMetrics(
+                    width: Int(proxy.size.width.rounded()),
+                    leadingSafeInset: Int(proxy.safeAreaInsets.leading.rounded()),
+                    trailingSafeInset: Int(proxy.safeAreaInsets.trailing.rounded())
+                )
+            } action: { metrics in
+                let width = CGFloat(metrics.width)
+                let leading = CGFloat(metrics.leadingSafeInset)
+                let trailing = CGFloat(metrics.trailingSafeInset)
+                if containerWidth != width {
+                    containerWidth = width
+                }
+                if leadingSafeInset != leading {
+                    leadingSafeInset = leading
+                }
+                if trailingSafeInset != trailing {
+                    trailingSafeInset = trailing
+                }
+            }
+            .contentMargins(.leading, leadingContentMargin, for: .scrollContent)
+            .contentMargins(.trailing, trailingContentMargin, for: .scrollContent)
+    }
+}
+
+private struct RemDetailSearchActionKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Non-nil when the regular-width split view sidebar is collapsed (`.detailOnly`),
+    /// allowing detail screens to surface a subtle Search toolbar action.
+    var remDetailSearchAction: (() -> Void)? {
+        get { self[RemDetailSearchActionKey.self] }
+        set { self[RemDetailSearchActionKey.self] = newValue }
+    }
+}
+
+private struct RemDetailSearchToolbarModifier: ViewModifier {
+    @Environment(\.remDetailSearchAction) private var detailSearchAction
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if let detailSearchAction {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: detailSearchAction) {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("Search")
+                    .accessibilityIdentifier("detail.searchButton")
+                }
+            }
         }
     }
 }
@@ -259,6 +311,10 @@ extension View {
 
     func remReadableListMargins(maxWidth: CGFloat = RemLayout.wideContentMeasure) -> some View {
         modifier(RemReadableListMarginsModifier(maxWidth: maxWidth))
+    }
+
+    func remDetailSearchToolbarItem() -> some View {
+        modifier(RemDetailSearchToolbarModifier())
     }
 }
 

@@ -231,6 +231,7 @@ struct StatsView: View {
             .background(RemColor.groupedBg)
             .navigationTitle("Stats")
             .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
+            .remDetailSearchToolbarItem()
             .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")-\(appState.dataVersion)") { await loadStats() }
         }
     }
