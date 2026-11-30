@@ -207,61 +207,36 @@ struct RemReadableMeasureModifier: ViewModifier {
 }
 
 struct RemReadableListMarginsModifier: ViewModifier {
-    private struct GeometryMetrics: Equatable {
-        let width: Int
-        let leadingSafeInset: Int
-        let trailingSafeInset: Int
-    }
-
     let maxWidth: CGFloat
     @State private var containerWidth: CGFloat = 0
-    @State private var leadingSafeInset: CGFloat = 0
-    @State private var trailingSafeInset: CGFloat = 0
 
-    private var centeredHorizontalMargin: CGFloat? {
-        // Never override scroll content margins when an overlay sidebar is active on the
-        // leading edge, so UIKit's leading safe-area inset is never clobbered.
-        guard leadingSafeInset <= 44 else { return nil }
-        // SwiftUI's single `.contentMargins(.horizontal, length, for: .scrollContent)` measures
-        // from the scroll view's raw bounds edges (not relative to safeAreaInsets). Compute the
-        // centered margin against the raw width and require it to clear any trailing hardware rail
-        // (e.g. unfolded iPhone Duo landscape) so cells stay centered and strictly inside safeArea.
-        let rawWidth = containerWidth + leadingSafeInset + trailingSafeInset
-        let margin = RemLayout.adaptiveHorizontalMargin(
-            for: rawWidth,
+    /// Extra horizontal safe-area inset added symmetrically on top of UIKit's existing
+    /// safe-area insets (such as iPadOS 27's floating Liquid Glass sidebar or unfolded iPhone
+    /// Duo's trailing hardware rail) and UIKit's default ~20pt `.insetGrouped` margin so
+    /// list/form cards center cleanly to `maxWidth` without clobbering any system safe area.
+    private var extraHorizontalSafePadding: CGFloat {
+        let desiredMargin = RemLayout.adaptiveHorizontalMargin(
+            for: containerWidth,
             maxContentWidth: maxWidth,
             minimumPadding: 0
         )
-        guard margin >= trailingSafeInset else { return nil }
-        // Only apply when the centered margin exceeds UIKit's default ~20pt inset-grouped margin,
-        // avoiding the 1–19pt margin cliff when widths are just above `maxWidth` (e.g. 761–800pt).
-        guard margin > RemLayout.defaultInsetGroupedMargin else { return nil }
-        return margin
+        let extra = desiredMargin - RemLayout.defaultInsetGroupedMargin
+        return extra > 0 ? extra : 0
     }
 
     func body(content: Content) -> some View {
+        // Measure outside `.safeAreaPadding` so `proxy.size.width` reflects the unpadded
+        // safe-area width (preventing feedback loops).
         content
-            .onGeometryChange(for: GeometryMetrics.self) { proxy in
-                GeometryMetrics(
-                    width: Int(proxy.size.width.rounded()),
-                    leadingSafeInset: Int(proxy.safeAreaInsets.leading.rounded()),
-                    trailingSafeInset: Int(proxy.safeAreaInsets.trailing.rounded())
-                )
-            } action: { metrics in
-                let width = CGFloat(metrics.width)
-                let leading = CGFloat(metrics.leadingSafeInset)
-                let trailing = CGFloat(metrics.trailingSafeInset)
-                if containerWidth != width {
-                    containerWidth = width
-                }
-                if leadingSafeInset != leading {
-                    leadingSafeInset = leading
-                }
-                if trailingSafeInset != trailing {
-                    trailingSafeInset = trailing
+            .safeAreaPadding(.horizontal, extraHorizontalSafePadding)
+            .onGeometryChange(for: Int.self) { proxy in
+                Int(proxy.size.width.rounded())
+            } action: { width in
+                let next = CGFloat(width)
+                if containerWidth != next {
+                    containerWidth = next
                 }
             }
-            .contentMargins(.horizontal, centeredHorizontalMargin, for: .scrollContent)
     }
 }
 
