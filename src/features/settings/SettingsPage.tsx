@@ -492,7 +492,7 @@ export function SettingsPage() {
   const entState: EntitlementState =
     entitlement?.state ?? (syncStatus?.subscriptionRequired ? 'none' : 'self_hosted')
   const isSyncPaused = entitlement ? !entitlement.syncEnabled : Boolean(syncStatus?.subscriptionRequired)
-  const needsReauth = Boolean(syncStatus?.needsReauth)
+  const needsReauth = isCloudConnected && Boolean(syncStatus?.needsReauth)
   const trialDays = entitlement?.trialDays ?? 30
   const priceDisplay = entitlement?.priceDisplay ?? '$5/year'
   const daysLeft = daysRemaining(entitlement?.expiresAt ?? null)
@@ -524,7 +524,7 @@ export function SettingsPage() {
   const syncStatusDescription = (() => {
     if (!syncStatus) return ''
     if (needsReauth) {
-      return `Sync paused · Sign in again to reconnect.${
+      return `Sync paused · Sign in again to reconnect${
         syncStatus.pendingOutbox > 0 ? ` · ${syncStatus.pendingOutbox} pending` : ''
       }`
     }
@@ -973,7 +973,7 @@ export function SettingsPage() {
                         {syncStatus.activity === 'syncing' ? 'Syncing…' : 'Sync now'}
                       </button>
                     )}
-                    {entState === 'active' && entitlement?.canManageBilling && (
+                    {entState === 'active' && entitlement?.canManageBilling && !needsReauth && (
                       <button
                         className="btn btn-ghost btn-sm"
                         type="button"
@@ -1014,9 +1014,12 @@ export function SettingsPage() {
               </>
             )}
 
-            {(syncError || (!isSyncPaused && !needsReauth && syncStatus?.lastError) || syncMessage) && (
+            {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
+              (!isSyncPaused && !needsReauth && syncStatus?.lastError) ||
+              syncMessage) && (
               <div className="settings-feedback">
-                {(syncError || (!isSyncPaused && !needsReauth && syncStatus?.lastError)) && (
+                {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
+                  (!isSyncPaused && !needsReauth && syncStatus?.lastError)) && (
                   <p className="settings-error" role="alert">
                     {syncError ?? syncStatus?.lastError}
                   </p>

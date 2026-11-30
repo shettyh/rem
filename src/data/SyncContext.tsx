@@ -97,6 +97,12 @@ export function SyncProvider({
   const triggerSync = useCallback(
     async (silent: boolean) => {
       if (!client.supported || syncingRef.current) return statusRef.current
+      if (silent) {
+        const current = statusRef.current
+        if (!current || current.mode !== 'cloud' || !current.signedIn || current.needsReauth || isSyncPaused(current)) {
+          return current
+        }
+      }
       syncingRef.current = true
       if (!silent) setBusy(true)
       try {
@@ -121,7 +127,13 @@ export function SyncProvider({
     void client.getStatus().then(async (initial) => {
       if (!active) return
       updateStatus(initial)
-      if (!autoSync || !client.supported || initial.mode !== 'cloud' || !initial.signedIn) {
+      if (
+        !autoSync ||
+        !client.supported ||
+        initial.mode !== 'cloud' ||
+        !initial.signedIn ||
+        initial.needsReauth
+      ) {
         return
       }
       if (didStartupSyncRef.current) return
@@ -132,7 +144,10 @@ export function SyncProvider({
         current = await client.refreshAccount()
         if (active) updateStatus(current)
       } catch {
-        // Fall back to existing snapshot on transient startup failure.
+        // Refresh may have emitted a `needsReauth` status event or failed transiently;
+        // consult the latest snapshot rather than the stale pre-refresh `initial` object.
+        const latest = statusRef.current ?? (await refreshStatus()) ?? initial
+        current = latest
       }
       if (active && !isSyncPaused(current) && !current.needsReauth) {
         void triggerSync(true)
@@ -154,7 +169,7 @@ export function SyncProvider({
       unsubStatus()
       unsubRemote()
     }
-  }, [autoSync, client, storage, triggerSync, updateStatus])
+  }, [autoSync, client, refreshStatus, storage, triggerSync, updateStatus])
 
   // Debounced sync after local mutations + periodic & focus sync when Cloud sync is active.
   useEffect(() => {

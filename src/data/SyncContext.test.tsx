@@ -213,4 +213,41 @@ describe('SyncContext periodic polling backoff', () => {
     })
     expect(syncNowSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('does not trigger a duplicate startup sync when refreshAccount fails with session expired', async () => {
+    const storage = freshStorage()
+    const { client, syncNowSpy, emitStatus } = makeFakeSyncClient({
+      pokeConnected: false,
+      needsReauth: false,
+      activity: 'idle',
+      lastError: null,
+    })
+
+    client.refreshAccount = vi.fn(async () => {
+      emitStatus({
+        needsReauth: true,
+        activity: 'error',
+        lastError: 'Your cloud session expired. Sign in again to reconnect.',
+      })
+      throw new Error('Your cloud session expired. Sign in again to reconnect.')
+    })
+
+    render(
+      <StorageProvider storage={storage}>
+        <SyncProvider client={client}>
+          <div />
+        </SyncProvider>
+      </StorageProvider>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(client.refreshAccount).toHaveBeenCalledTimes(1)
+    expect(syncNowSpy).toHaveBeenCalledTimes(0)
+  })
 })

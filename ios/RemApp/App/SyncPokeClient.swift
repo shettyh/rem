@@ -49,6 +49,7 @@ final class SyncPokeClient {
     private(set) var isConnected: Bool = false
     private(set) var isRunning: Bool = false
 
+    private var generation: UInt64 = 0
     private var runTask: Task<Void, Never>?
     private var activeSocket: URLSessionWebSocketTask?
     private var activeSession: URLSession?
@@ -113,6 +114,8 @@ final class SyncPokeClient {
         onAuthExpired: (@MainActor () -> Void)? = nil
     ) {
         stop()
+        generation &+= 1
+        let runGeneration = generation
         isRunning = true
 
         runTask = Task { [weak self] in
@@ -120,12 +123,15 @@ final class SyncPokeClient {
             var forceRefresh = false
             var refreshedAfterUnauthorized = false
 
-            while let self, self.isRunning, !Task.isCancelled {
+            while let self, self.generation == runGeneration, self.isRunning, !Task.isCancelled {
                 let auth: SyncPokeAuth
                 do {
                     auth = try await authProvider(forceRefresh)
                     forceRefresh = false
                 } catch {
+                    guard self.generation == runGeneration, self.isRunning, !Task.isCancelled else {
+                        return
+                    }
                     if let ffi = error as? RemFfiError {
                         switch ffi {
                         case .NotConfigured:
@@ -152,7 +158,7 @@ final class SyncPokeClient {
                     continue
                 }
 
-                guard self.isRunning, !Task.isCancelled else { break }
+                guard self.generation == runGeneration, self.isRunning, !Task.isCancelled else { break }
                 guard let request = Self.makeRequest(auth: auth) else {
                     self.isRunning = false
                     break
@@ -161,15 +167,18 @@ final class SyncPokeClient {
                 let outcome = await self.connectAndListen(
                     request: request,
                     onOpen: { [weak self] in
+                        guard let self, self.generation == runGeneration, self.isRunning else { return }
                         attempt = 0
                         refreshedAfterUnauthorized = false
-                        self?.setConnected(true, onConnectionChange: onConnectionChange)
+                        self.setConnected(true, onConnectionChange: onConnectionChange)
                     },
-                    onPoke: onPoke
+                    onPoke: { latestSeq in
+                        onPoke(latestSeq)
+                    }
                 )
 
+                guard self.generation == runGeneration, self.isRunning, !Task.isCancelled else { break }
                 self.setConnected(false, onConnectionChange: onConnectionChange)
-                guard self.isRunning, !Task.isCancelled else { break }
 
                 switch outcome {
                 case .subscriptionRequired:
@@ -202,6 +211,7 @@ final class SyncPokeClient {
 
     /// Cleanly close any active WebSocket and cancel reconnection loops.
     func stop() {
+        generation &+= 1
         isRunning = false
         runTask?.cancel()
         runTask = nil

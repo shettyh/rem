@@ -551,6 +551,7 @@ final class AppState {
             } else if !status.signedIn {
                 self.entitlement = nil
                 self.syncAccessRestricted = false
+                self.needsReauth = false
             }
             if !fetchedDecks.isEmpty || status.signedIn {
                 self.hasDismissedOnboarding = true
@@ -857,14 +858,20 @@ final class AppState {
     }
 
     func verifyAppleTransactionJWS(_ jws: String, silent: Bool = false) async throws {
-        let profile = try await store.verifyAppleTransaction(signedTransactionInfo: jws)
-        applyAccountProfile(profile)
-        lastSyncError = nil
-        if !isSyncPaused {
-            await syncNow(silent: true)
-        }
-        if !silent {
-            showToast("rem Premium active · syncing")
+        do {
+            let profile = try await store.verifyAppleTransaction(signedTransactionInfo: jws)
+            needsReauth = false
+            applyAccountProfile(profile)
+            lastSyncError = nil
+            if !isSyncPaused {
+                await syncNow(silent: true)
+            }
+            if !silent {
+                showToast("rem Premium active · syncing")
+            }
+        } catch let RemFfiError.NotAuthenticated(message) {
+            markSessionExpired(message)
+            throw RemFfiError.NotAuthenticated(message: message)
         }
     }
 
@@ -1282,6 +1289,9 @@ final class AppState {
             Self.clearCachedEntitlement()
             await refreshAll()
             showToast("Cloud account deleted · local cards kept")
+        } catch let RemFfiError.NotAuthenticated(message) {
+            markSessionExpired(message)
+            showToast("Session expired · sign in again to continue")
         } catch {
             reconcilePokeConnection()
             showToast(error.remDisplayMessage)

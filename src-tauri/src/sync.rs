@@ -148,7 +148,7 @@ impl SyncManager {
             pending_outbox,
             last_synced_at: rt.last_synced_at,
             last_error: rt.last_error.clone(),
-            needs_reauth: rt.needs_reauth,
+            needs_reauth: rt.needs_reauth && stored.is_some(),
             subscription_required: rt.subscription_required,
             upgrade_url: rt.upgrade_url.clone(),
             entitlement: rt.entitlement.clone(),
@@ -253,7 +253,7 @@ impl SyncManager {
                     }
                     return;
                 }
-                if rt.poke_listener.is_some() && !force_restart {
+                if rt.poke_listener.as_ref().is_some_and(|h| !h.is_finished()) && !force_restart {
                     return;
                 }
                 rt.poke_generation = rt.poke_generation.wrapping_add(1);
@@ -304,11 +304,12 @@ impl SyncManager {
                     }
                 }
                 PokeEvent::SessionExpired => {
-                    manager.stop_poke_listener_for_gen(next_gen);
-                    manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
-                    let collection = app_for_events.state::<Collection>();
-                    if let Ok(snap) = manager.snapshot(&collection) {
-                        emit_status(&app_for_events, &snap);
+                    if manager.stop_poke_listener_for_gen(next_gen) {
+                        manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
+                        let collection = app_for_events.state::<Collection>();
+                        if let Ok(snap) = manager.snapshot(&collection) {
+                            emit_status(&app_for_events, &snap);
+                        }
                     }
                 }
                 PokeEvent::Poke { latest_seq } => {
@@ -336,17 +337,23 @@ impl SyncManager {
                     tauri::async_runtime::spawn_blocking(move || {
                         let collection = app_sub.state::<Collection>();
                         let manager = app_sub.state::<SyncManager>();
-                        manager.stop_poke_listener_for_gen(next_gen);
+                        if !manager.stop_poke_listener_for_gen(next_gen) {
+                            return;
+                        }
                         let store = KeyringCredentialStore;
-                        if let Ok(profile) =
-                            fetch_account_authenticated(&collection, &store, now_millis())
-                        {
-                            manager.record_account_profile(&profile);
-                        } else {
-                            manager.record_subscription_required(
-                                "Active rem Cloud subscription required for sync.".to_owned(),
-                                None,
-                            );
+                        match fetch_account_authenticated(&collection, &store, now_millis()) {
+                            Ok(profile) => {
+                                manager.record_account_profile(&profile);
+                            }
+                            Err(SyncError::Unauthorized) => {
+                                manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
+                            }
+                            Err(_) => {
+                                manager.record_subscription_required(
+                                    "Active rem Cloud subscription required for sync.".to_owned(),
+                                    None,
+                                );
+                            }
                         }
                         if let Ok(snap) = manager.snapshot(&collection) {
                             emit_status(&app_sub, &snap);
@@ -426,10 +433,8 @@ impl SyncManager {
     fn clear_needs_reauth(&self) {
         if let Ok(mut rt) = self.runtime.lock() {
             rt.needs_reauth = false;
-            if rt.last_error.as_deref() == Some(SESSION_EXPIRED_MESSAGE) {
-                rt.last_error = None;
-                rt.activity = Some(SyncActivity::Idle);
-            }
+            rt.last_error = None;
+            rt.activity = Some(SyncActivity::Idle);
         }
     }
 

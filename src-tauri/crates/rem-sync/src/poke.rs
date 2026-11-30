@@ -64,6 +64,10 @@ impl PokeListenerHandle {
         self.connected.load(Ordering::Acquire)
     }
 
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|handle| handle.is_finished())
+    }
+
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::Release);
     }

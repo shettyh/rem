@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -574,10 +575,14 @@ fn acquire_cross_process_refresh_lock(
     server_url: &str,
     account_id: &str,
 ) -> Option<File> {
-    let parent = collection.path().parent()?;
-    if parent.as_os_str().is_empty() {
+    let db_path = collection.path();
+    if db_path.as_os_str().is_empty() || db_path == Path::new(":memory:") {
         return None;
     }
+    let parent = match db_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
     if fs::create_dir_all(parent).is_err() {
         return None;
     }
@@ -669,6 +674,22 @@ fn refresh_and_persist(
             "refreshed token belonged to a different account".into(),
         ));
     }
+
+    // Re-check store before saving: if the user signed out or completed a fresh OAuth sign-in
+    // while the refresh HTTP request was in flight, avoid resurrecting deleted credentials or
+    // clobbering the newer login.
+    match store.load(server_url, account_id) {
+        Ok(None) => {
+            return Err(SyncError::NotAuthenticated(
+                "credentials were removed during token refresh".into(),
+            ));
+        }
+        Ok(Some(current)) if current.refresh_token() != Some(refresh_token) => {
+            return Ok(current);
+        }
+        Ok(Some(_)) | Err(_) => {}
+    }
+
     save_credentials_with_retry(store, server_url, account_id, &updated)?;
     Ok(updated)
 }

@@ -894,3 +894,103 @@ fn refresh_retries_transient_credential_store_save_failure() {
     let saved = store.load(server_url, "usr_flaky").unwrap().unwrap();
     assert_eq!(saved.refresh_token(), Some("rt-strict-1"));
 }
+
+#[test]
+fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
+    struct SignOutDuringRefreshAuth<'a> {
+        store: &'a MemoryCredentialStore,
+        server_url: &'a str,
+        account_id: &'a str,
+    }
+
+    impl AuthClient for SignOutDuringRefreshAuth<'_> {
+        fn fetch_providers(&self) -> Result<AuthProviders, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_code(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_apple_native(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn refresh_token(
+            &self,
+            _refresh_token: &str,
+            _device_id: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            // Simulate user signing out while /v1/auth/refresh HTTP call was in flight.
+            self.store.delete(self.server_url, self.account_id).unwrap();
+            Ok(AuthTokenResponse {
+                access_token: "jwt-stale-after-signout".into(),
+                expires_in: 900,
+                refresh_token: "rt-stale-after-signout".into(),
+                account: AuthAccount {
+                    id: self.account_id.into(),
+                    email: Some("alice@example.com".into()),
+                    provider: "apple".into(),
+                },
+            })
+        }
+        fn logout(&self, _: &str) -> Result<(), SyncError> {
+            Ok(())
+        }
+        fn get_account(&self, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn start_trial(&self, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_checkout(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_portal(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn delete_account(&self, _: &str) -> Result<(), SyncError> {
+            unimplemented!()
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("rem.sqlite");
+    let collection = Collection::open(&db_path).unwrap();
+    let store = MemoryCredentialStore::default();
+    let server_url = "https://sync-signout-race.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_signout_race".into(),
+        email: Some("alice@example.com".into()),
+        provider: "apple".into(),
+        access_token: "jwt-old".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-initial".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+
+    let auth = SignOutDuringRefreshAuth {
+        store: &store,
+        server_url,
+        account_id: "usr_signout_race",
+    };
+    let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
+    assert!(matches!(err, SyncError::NotAuthenticated(_)));
+    assert!(
+        store.load(server_url, "usr_signout_race").unwrap().is_none(),
+        "in-flight refresh must not resurrect deleted credentials after sign-out"
+    );
+}

@@ -379,7 +379,7 @@ export function Sidebar({
               const entState = st.entitlement?.state ?? null
               const isPaused = st.entitlement ? !st.entitlement.syncEnabled : st.subscriptionRequired
               const isPastDue = entState === 'past_due'
-              const needsReauth = Boolean(st.needsReauth)
+              const needsReauth = st.signedIn && Boolean(st.needsReauth)
               const needsSettings =
                 !st.signedIn || needsReauth || Boolean(st.lastError) || isPaused || isPastDue
               const dotState =
