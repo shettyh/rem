@@ -308,6 +308,29 @@ export class UserSyncDO extends DurableObject<Env> {
     return { snapshotSeq, snapshotR2Key }
   }
 
+  /**
+   * Self-heal a missing R2 snapshot object when full op history is still present in DO SQLite
+   * (`min_retained_seq === 0`). Returns refreshed bootstrap metadata if rebuilt, else `null`.
+   */
+  async rebuildMissingSnapshot(userId?: string): Promise<BootstrapInfo | null> {
+    this.ensureSchema()
+    this.persistUserId(userId)
+    const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+    if (minRetainedSeq > 0) {
+      return null
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM sync_meta WHERE key IN ('snapshot_seq', 'snapshot_r2_key')",
+      )
+    })
+    const result = await this.runCompaction(Date.now())
+    if (!result.compacted || result.snapshotSeq <= 0) {
+      return null
+    }
+    return this.getBootstrapInfo()
+  }
+
   async sync(req: SyncRequest, userId?: string): Promise<SyncRpcResult> {
     if (!req || typeof req !== 'object' || Array.isArray(req)) {
       return validationFailure('invalid sync request body')
@@ -416,6 +439,8 @@ export class UserSyncDO extends DurableObject<Env> {
       }
 
       const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+      const minAssetSafeSeq = this.getMetaInt('min_asset_safe_seq', 0)
+      const effectiveMinSeq = Math.max(minRetainedSeq, minAssetSafeSeq)
       const snapshotSeq = this.getMetaInt('snapshot_seq', 0)
       const snapshotR2Key = this.getMeta('snapshot_r2_key')
 
@@ -430,7 +455,7 @@ export class UserSyncDO extends DurableObject<Env> {
         shouldScheduleCompaction = true
       }
 
-      if (snapshotR2Key && snapshotSeq > 0 && req.sinceSeq < minRetainedSeq) {
+      if (snapshotR2Key && snapshotSeq > 0 && req.sinceSeq < effectiveMinSeq) {
         return {
           insertedCount,
           shouldScheduleCompaction,
@@ -736,6 +761,15 @@ export class UserSyncDO extends DurableObject<Env> {
             }
           })
         }
+        if (deletedAssets.length > 0 && !isStale()) {
+          // Historical ops at seq <= targetSeq may still reference the GC'd orphan assets.
+          // Advance min_asset_safe_seq so any client catching up from before targetSeq receives
+          // bootstrapRequired: true and loads the clean snapshot instead of hitting 404 on R2.
+          const prevSafe = this.getMetaInt('min_asset_safe_seq', 0)
+          if (targetSeq > prevSafe) {
+            this.setMeta('min_asset_safe_seq', String(targetSeq))
+          }
+        }
       }
 
       return {
@@ -836,6 +870,30 @@ export class UserSyncDO extends DurableObject<Env> {
         sizeBytes,
       )
       return { status: 'allowed' }
+    })
+  }
+
+  /**
+   * Remove a stale asset row from DO SQLite when its corresponding R2 object is missing so
+   * devices that still hold the asset will re-upload it on their next sync.
+   */
+  async forgetAsset(hash: string): Promise<boolean> {
+    this.ensureSchema()
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .toArray()
+      if (existing.length === 0) {
+        return false
+      }
+      this.ctx.storage.sql.exec('DELETE FROM assets WHERE hash = ?', hash)
+      const currentTotal = this.readTotalAssetBytes()
+      const nextTotal = Math.max(0, currentTotal - existing[0].size_bytes)
+      this.ctx.storage.sql.exec(
+        'UPDATE asset_usage SET total_bytes = ? WHERE id = 1',
+        nextTotal,
+      )
+      return true
     })
   }
 

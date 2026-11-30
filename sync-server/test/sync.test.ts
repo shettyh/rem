@@ -510,4 +510,87 @@ describe('rem-sync-server', () => {
       expect(actual.total).toBe(1800)
     })
   })
+
+  it('self-heals DO-vs-R2 asset drift on GET and PUT so missing R2 objects do not cause permanent 404s', async () => {
+    const user = 'asset-drift-user'
+    const bytesA = new Uint8Array(128).fill(0xaa)
+    const hashA = await sha256Hex(bytesA)
+    const bytesB = new Uint8Array(128).fill(0xbb)
+    const hashB = await sha256Hex(bytesB)
+
+    // Upload both assets normally.
+    for (const [hash, bytes] of [
+      [hashA, bytesA],
+      [hashB, bytesB],
+    ] as const) {
+      const put = await SELF.fetch(`https://sync.example.com/v1/assets/${hash}`, {
+        method: 'PUT',
+        headers: { ...authHeader(user), 'Content-Type': 'image/png' },
+        body: bytes,
+      })
+      expect(put.status).toBe(200)
+    }
+
+    // Simulate R2 drift: delete both objects from R2 while DO still has both rows.
+    await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hashA}`)
+    await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hashB}`)
+
+    // 1. GET /v1/assets/:hashA returns 404 AND forgets stale DO row so /v1/assets/missing reports it missing!
+    const getA = await SELF.fetch(`https://sync.example.com/v1/assets/${hashA}`, {
+      headers: authHeader(user),
+    })
+    expect(getA.status).toBe(404)
+
+    const missingAfterGet = await SELF.fetch('https://sync.example.com/v1/assets/missing', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hashes: [hashA, hashB] }),
+    })
+    expect(missingAfterGet.status).toBe(200)
+    expect(await missingAfterGet.json()).toEqual({ missing: [hashA] })
+
+    // 2. PUT /v1/assets/:hashB heals R2 even when DO precheck returns already_present!
+    const healPutB = await SELF.fetch(`https://sync.example.com/v1/assets/${hashB}`, {
+      method: 'PUT',
+      headers: { ...authHeader(user), 'Content-Type': 'image/png' },
+      body: bytesB,
+    })
+    expect(healPutB.status).toBe(200)
+
+    const getB = await SELF.fetch(`https://sync.example.com/v1/assets/${hashB}`, {
+      headers: authHeader(user),
+    })
+    expect(getB.status).toBe(200)
+    expect(new Uint8Array(await getB.arrayBuffer())).toEqual(bytesB)
+  })
+
+  it('normalizes trailing/duplicate slashes on API routes and redirects browser GET / and /sync to /premium', async () => {
+    const rootResp = await SELF.fetch('https://sync.example.com/', { redirect: 'manual' })
+    expect(rootResp.status).toBe(302)
+    expect(rootResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+
+    const syncPageResp = await SELF.fetch('https://sync.example.com/sync', { redirect: 'manual' })
+    expect(syncPageResp.status).toBe(302)
+    expect(syncPageResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+
+    const syncSlashResp = await SELF.fetch('https://sync.example.com/sync/', { redirect: 'manual' })
+    expect(syncSlashResp.status).toBe(302)
+    expect(syncSlashResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+
+    const healthSlash = await SELF.fetch('https://sync.example.com/health/')
+    expect(healthSlash.status).toBe(200)
+    expect(await healthSlash.json()).toEqual({ ok: true })
+
+    const accountSlash = await SELF.fetch('https://sync.example.com/v1/account/', {
+      headers: authHeader('slash-user'),
+    })
+    expect(accountSlash.status).toBe(200)
+
+    const syncDoubleSlash = await SELF.fetch('https://sync.example.com//v1/sync/', {
+      method: 'POST',
+      headers: { ...authHeader('slash-user'), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'dev-slash', sinceSeq: 0, ops: [] }),
+    })
+    expect(syncDoubleSlash.status).toBe(200)
+  })
 })

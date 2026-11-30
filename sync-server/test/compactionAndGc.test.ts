@@ -505,6 +505,80 @@ describe('Slice 5: Grace-period R2 orphan asset GC', () => {
     })
     expect(missingResp.status).toBe(200)
     expect(await missingResp.json()).toEqual({ missing: [orphanHash] })
+
+    // A client catching up from before the GC snapshot (sinceSeq=1 < snapshotSeq=3) MUST receive
+    // bootstrapRequired: true instead of replaying seq=2 (which referenced the GC'd orphanHash and
+    // would cause GET /v1/assets/:orphanHash -> 404 on iOS 1.0.0 clients).
+    const behindClient = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: 1, ops: [] }),
+    })
+    expect(behindClient.status).toBe(200)
+    expect(await behindClient.json()).toEqual({
+      latestSeq: 4,
+      hasMore: false,
+      ackedOpIds: [],
+      ops: [],
+      bootstrapRequired: true,
+      snapshotSeq: 3,
+    })
+
+    // A client already at sinceSeq=3 continues normal incremental sync (receives tail op seq=4).
+    const caughtUpClient = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: 3, ops: [] }),
+    })
+    expect(caughtUpClient.status).toBe(200)
+    const caughtUpBody = (await caughtUpClient.json()) as {
+      bootstrapRequired?: boolean
+      ops: Array<{ seq: number }>
+    }
+    expect(caughtUpBody.bootstrapRequired).toBeUndefined()
+    expect(caughtUpBody.ops.map((o) => o.seq)).toEqual([4])
+  })
+
+  it('self-heals GET /v1/bootstrap when the R2 snapshot object is missing but full op history is retained', async () => {
+    const user = 'bootstrap-self-heal-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const t0 = 1_700_000_000_000
+
+    const pushResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [
+          makeDeckUpsertOp('d1', 'Self-heal Deck', t0),
+          makeCardCreateOp('c1', 'd1', 'Front', 'Back', t0 + 1),
+        ],
+      }),
+    })
+    expect(pushResp.status).toBe(200)
+
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, ENABLE_OP_PRUNING: 'false' }
+      const res = await instance.runCompaction(t0 + 1000)
+      expect(res.compacted).toBe(true)
+      expect(res.snapshotSeq).toBe(2)
+    })
+
+    // Simulate R2 missing the snapshot object while DO metadata still points to it.
+    await TEST_ENV.ASSETS.delete(`users/${user}/snapshots/2.json.gz`)
+    expect(await TEST_ENV.ASSETS.get(`users/${user}/snapshots/2.json.gz`)).toBeNull()
+
+    // GET /v1/bootstrap should rebuild from DO ops and serve 200 instead of 404.
+    const healed = await SELF.fetch('https://sync.example.com/v1/bootstrap', {
+      headers: authHeader(user),
+    })
+    expect(healed.status).toBe(200)
+    expect(healed.headers.get('X-Rem-Snapshot-Seq')).toBe('2')
+    const snap = await gunzipJson<CompactedSnapshot>(new Uint8Array(await healed.arrayBuffer()))
+    expect(snap.snapshotSeq).toBe(2)
+    expect(snap.cards).toHaveLength(1)
   })
 
   it('aborts compaction cleanly and removes in-flight R2 snapshot if deleteAllData runs mid-compaction', async () => {
