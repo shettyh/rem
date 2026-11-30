@@ -417,7 +417,11 @@ struct QuickCaptureSheet: View {
                     Button {
                         selectedDeckId = deck.id
                     } label: {
-                        Label(deck.name, systemImage: deck.id == selectedDeckId ? "checkmark" : "")
+                        if deck.id == selectedDeckId {
+                            Label(deck.name, systemImage: "checkmark")
+                        } else {
+                            Text(deck.name)
+                        }
                     }
                 }
             } label: {

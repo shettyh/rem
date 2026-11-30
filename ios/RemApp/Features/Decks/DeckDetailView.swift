@@ -119,7 +119,7 @@ struct DeckDetailView: View {
 
     private var shouldShowListHeaderSection: Bool {
         if isRegularWidth {
-            return !ancestors.isEmpty || allTags.count > 1
+            return allTags.count > 1
         }
         return true
     }
@@ -140,7 +140,7 @@ struct DeckDetailView: View {
         }
         .navigationTitle(leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-        .modifier(CompactDeckSearchableModifier(isEnabled: !isRegularWidth, searchText: $searchText))
+        .remDetailSearchToolbarItem()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -287,63 +287,29 @@ struct DeckDetailView: View {
             if shouldShowListHeaderSection {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !ancestors.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
-                                        if idx > 0 {
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 9, weight: .semibold))
-                                                .foregroundStyle(RemColor.faint)
-                                        }
-                                        if let parentId = crumb.deckId, let onNavigateToDeck {
-                                            Button {
-                                                onNavigateToDeck(parentId)
-                                            } label: {
-                                                Text(crumb.label)
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(RemColor.muted)
-                                                    .lineLimit(1)
-                                                    .padding(.horizontal, 4)
-                                                    .padding(.vertical, 2)
-                                            }
-                                            .buttonStyle(.borderless)
-                                            .hoverEffect(.highlight)
-                                        } else {
-                                            Text(crumb.label)
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(RemColor.muted)
-                                                .lineLimit(1)
-                                                .padding(.vertical, 2)
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            }
+                        if !isRegularWidth && !ancestors.isEmpty {
+                            breadcrumbBar
                         }
 
                         if !isRegularWidth {
-                            HStack(alignment: .center, spacing: 10) {
-                                deckIndicatorIcon
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .center, spacing: 10) {
+                                    compactMetadataRow
+                                        .fixedSize(horizontal: true, vertical: false)
 
-                                if deckSummary != nil {
-                                    Text(summaryMetadataText)
-                                        .font(.footnote)
-                                        .foregroundStyle(RemColor.muted)
+                                    Spacer(minLength: 8)
+
+                                    compactStudyButton(fullWidth: false)
                                 }
 
-                                Spacer(minLength: 8)
-
-                                if rolledUpDueCount > 0 {
-                                    Button("Study (\(rolledUpDueCount))") {
-                                        appState.startStudy(deckId: deckId)
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(RemColor.accent)
-                                    .hoverEffect(.lift)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    compactMetadataRow
+                                    compactStudyButton(fullWidth: true)
                                 }
+                            }
+
+                            if !cards.isEmpty || !trimmedSearchText.isEmpty {
+                                inlineFilterField(fullWidth: true)
                             }
                         }
 
@@ -385,18 +351,40 @@ struct DeckDetailView: View {
                     ForEach(directSubdecks) { entry in
                         let child = entry.node
                         let sub = entry.deck
-                        NavigationLink(value: sub.id) {
-                            DeckSummaryRow(
-                                deck: sub,
-                                showChevron: false,
-                                displayName: entry.displayLabel,
-                                hasSubdecks: !child.children.isEmpty,
-                                subdeckCount: child.subdeckCount,
-                                dueOverride: child.dueCount,
-                                newDueOverride: child.newDueCount,
-                                totalOverride: child.totalCards,
-                                iconSlotWidth: subdecksHaveNested ? 16 : nil
-                            )
+                        Group {
+                            if let onNavigateToDeck {
+                                Button {
+                                    navigateToSubdeck(sub, using: onNavigateToDeck)
+                                } label: {
+                                    DeckSummaryRow(
+                                        deck: sub,
+                                        showChevron: true,
+                                        insetPadding: false,
+                                        displayName: entry.displayLabel,
+                                        hasSubdecks: !child.children.isEmpty,
+                                        subdeckCount: child.subdeckCount,
+                                        dueOverride: child.dueCount,
+                                        newDueOverride: child.newDueCount,
+                                        totalOverride: child.totalCards,
+                                        iconSlotWidth: subdecksHaveNested ? 16 : nil
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                NavigationLink(value: sub.id) {
+                                    DeckSummaryRow(
+                                        deck: sub,
+                                        showChevron: false,
+                                        displayName: entry.displayLabel,
+                                        hasSubdecks: !child.children.isEmpty,
+                                        subdeckCount: child.subdeckCount,
+                                        dueOverride: child.dueCount,
+                                        newDueOverride: child.newDueCount,
+                                        totalOverride: child.totalCards,
+                                        iconSlotWidth: subdecksHaveNested ? 16 : nil
+                                    )
+                                }
+                            }
                         }
                         .hoverEffect(.highlight)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -536,12 +524,85 @@ struct DeckDetailView: View {
         }
     }
 
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
+                    if idx > 0 {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(RemColor.faint)
+                    }
+                    if let parentId = crumb.deckId, let onNavigateToDeck {
+                        Button {
+                            onNavigateToDeck(parentId)
+                        } label: {
+                            Text(crumb.label)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(RemColor.muted)
+                                .lineLimit(1)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.borderless)
+                        .hoverEffect(.highlight)
+                    } else {
+                        Text(crumb.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(RemColor.muted)
+                            .lineLimit(1)
+                            .padding(.vertical, 2)
+                    }
+                }
+            }
+            .padding(.vertical, 1)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var compactMetadataRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            deckIndicatorIcon
+
+            if deckSummary != nil {
+                Text(summaryMetadataText)
+                    .font(.footnote)
+                    .foregroundStyle(RemColor.muted)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactStudyButton(fullWidth: Bool) -> some View {
+        if rolledUpDueCount > 0 {
+            Button {
+                appState.startStudy(deckId: deckId)
+            } label: {
+                Text("Study (\(rolledUpDueCount))")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: fullWidth ? .infinity : nil)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(RemColor.accent)
+            .hoverEffect(.lift)
+            .fixedSize(horizontal: !fullWidth, vertical: false)
+        }
+    }
+
+    private func navigateToSubdeck(_ sub: DeckSummaryDto, using navigate: (String) -> Void) {
+        let ancestorPaths = DeckTreeBuilder.ancestorPaths(sub.name)
+        for path in ancestorPaths where appState.collapsedDeckPaths.contains(path) {
+            appState.toggleDeckCollapse(path)
+        }
+        navigate(sub.id)
+    }
+
     @ViewBuilder
     private var deckIndicatorIcon: some View {
         if hasSubdecks {
             Image(systemName: "folder")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(RemColor.muted)
+                .foregroundStyle(deckSummary.map { Color(hexString: $0.color) } ?? RemColor.muted)
         } else if let colorHex = deckSummary?.color {
             Circle()
                 .fill(Color(hexString: colorHex))
@@ -551,47 +612,55 @@ struct DeckDetailView: View {
 
     private var regularStickyHeaderBar: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                HStack(alignment: .center, spacing: 8) {
-                    deckIndicatorIcon
-
-                    Text(summaryMetadataText)
-                        .font(.subheadline)
-                        .foregroundStyle(RemColor.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+            VStack(alignment: .leading, spacing: 6) {
+                if !ancestors.isEmpty {
+                    breadcrumbBar
                 }
 
-                Spacer(minLength: 12)
+                HStack(alignment: .center, spacing: 12) {
+                    HStack(alignment: .center, spacing: 8) {
+                        deckIndicatorIcon
 
-                if !cards.isEmpty || !trimmedSearchText.isEmpty {
-                    regularInlineFilterField
-                }
-
-                if rolledUpDueCount > 0 {
-                    Button {
-                        appState.startStudy(deckId: deckId)
-                    } label: {
-                        Label("Study (\(rolledUpDueCount))", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
+                        Text(summaryMetadataText)
+                            .font(.subheadline)
+                            .foregroundStyle(RemColor.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .tint(RemColor.accent)
-                    .hoverEffect(.lift)
-                } else if rolledUpTotalCards > 0 {
-                    RemPillBadge(text: "✓ All caught up", tone: .good)
+
+                    Spacer(minLength: 12)
+
+                    if !cards.isEmpty || !trimmedSearchText.isEmpty {
+                        inlineFilterField(fullWidth: false)
+                    }
+
+                    if rolledUpDueCount > 0 {
+                        Button {
+                            appState.startStudy(deckId: deckId)
+                        } label: {
+                            Label("Study (\(rolledUpDueCount))", systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .tint(RemColor.accent)
+                        .hoverEffect(.lift)
+                    } else if rolledUpTotalCards > 0 {
+                        RemPillBadge(text: "✓ All caught up", tone: .good)
+                    }
                 }
             }
+            .frame(maxWidth: RemLayout.wideContentMeasure)
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
 
             Divider().overlay(RemColor.border)
         }
         .background(RemColor.chrome)
     }
 
-    private var regularInlineFilterField: some View {
+    private func inlineFilterField(fullWidth: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.footnote.weight(.medium))
@@ -620,8 +689,8 @@ struct DeckDetailView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(minWidth: 160, maxWidth: 230)
+        .padding(.vertical, fullWidth ? 8 : 6)
+        .frame(minWidth: fullWidth ? nil : 160, maxWidth: fullWidth ? .infinity : 230)
         .background(RemColor.surface)
         .clipShape(Capsule())
         .overlay(
@@ -784,18 +853,5 @@ struct CardBrowserRow: View {
         }
         let days = max(1, Int(round(Double(card.due - nowMs) / 86_400_000.0)))
         return RemPillBadge(text: "\(days)d", tone: .neutral)
-    }
-}
-
-private struct CompactDeckSearchableModifier: ViewModifier {
-    let isEnabled: Bool
-    @Binding var searchText: String
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.searchable(text: $searchText, prompt: "Filter cards in deck")
-        } else {
-            content
-        }
     }
 }

@@ -543,6 +543,8 @@ struct ReviewScreen: View {
                             shortcut: "4"
                         )
                     }
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 600 : .infinity)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .padding(.horizontal, 14)

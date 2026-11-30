@@ -14,6 +14,7 @@ struct DecksView: View {
     }
 
     @Bindable var appState: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var pendingDelete: PendingDeckDelete?
 
     private var allDeckSummaries: [DeckSummaryDto] {
@@ -235,13 +236,14 @@ struct DecksView: View {
                 }
             }
             .navigationTitle("Decks")
+            .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
             .onChange(of: appState.compactDecksNavPath) { oldPath, newPath in
                 if let topId = newPath.last {
                     appState.activeDeckId = topId
                 } else if !oldPath.isEmpty {
                     appState.activeDeckId = nil
                     if case .deck = appState.sidebarSelection {
-                        appState.sidebarSelection = .allDecks
+                        appState.sidebarSelection = .today
                     }
                 }
             }

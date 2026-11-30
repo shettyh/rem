@@ -87,7 +87,7 @@ export function getAuthProviders(env: Env): AuthProvidersResponse {
 }
 
 export function isAllowedClientRedirectUri(raw: string, requestOrigin?: string): boolean {
-  if (raw === 'rem://auth/callback') return true
+  if (raw === 'rem://auth/callback' || raw === 'rem://auth/callback/') return true
   let url: URL
   try {
     url = new URL(raw)
@@ -100,7 +100,10 @@ export function isAllowedClientRedirectUri(raw: string, requestOrigin?: string):
   if (
     requestOrigin &&
     url.origin === requestOrigin &&
-    (url.pathname === '/premium' || url.pathname === '/cloud')
+    (url.pathname === '/premium' ||
+      url.pathname === '/premium/' ||
+      url.pathname === '/cloud' ||
+      url.pathname === '/cloud/')
   ) {
     return true
   }

@@ -4437,7 +4437,8 @@ final class RemAppTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(googleFrame.width, 200, "\(viewport.name): Google button collapsed")
                 }
 
-                // Matching button heights (~48pt) and stacked cleanly without overlap.
+                // Matching button heights (~48pt) and arranged without overlap
+                // (side-by-side on regular width, stacked vertically on compact width).
                 XCTAssertEqual(
                     appleFrame.height,
                     googleFrame.height,
@@ -4445,11 +4446,25 @@ final class RemAppTests: XCTestCase {
                     "\(viewport.name): auth button heights mismatched (apple=\(appleFrame.height), google=\(googleFrame.height))"
                 )
                 XCTAssertGreaterThanOrEqual(appleFrame.height, 44, "\(viewport.name): Apple button too short")
-                XCTAssertLessThanOrEqual(
-                    appleFrame.maxY,
-                    googleFrame.minY + 1.0,
-                    "\(viewport.name): Apple and Google buttons overlap vertically"
-                )
+                if viewport.horizontalSizeClass == .regular {
+                    XCTAssertLessThanOrEqual(
+                        appleFrame.maxX,
+                        googleFrame.minX + 1.0,
+                        "\(viewport.name): Apple and Google buttons overlap horizontally"
+                    )
+                    XCTAssertEqual(
+                        appleFrame.midY,
+                        googleFrame.midY,
+                        accuracy: 4.0,
+                        "\(viewport.name): side-by-side Apple and Google buttons should align vertically"
+                    )
+                } else {
+                    XCTAssertLessThanOrEqual(
+                        appleFrame.maxY,
+                        googleFrame.minY + 1.0,
+                        "\(viewport.name): Apple and Google buttons overlap vertically"
+                    )
+                }
             }
 
             let darkImg = await renderWithHostingController(
@@ -4815,6 +4830,13 @@ final class RemAppTests: XCTestCase {
                     )
                     XCTAssertGreaterThanOrEqual(cellInRoot.minX, -0.5, "\(viewport.name): detail cell clipped left of viewport")
                     XCTAssertLessThanOrEqual(cellInRoot.maxX, viewport.size.width + 0.5, "\(viewport.name): detail cell clipped right of viewport")
+                    if viewport.name == RenderViewport.ipadLandscape.name {
+                        XCTAssertLessThanOrEqual(
+                            cellInDetail.width,
+                            RemLayout.wideContentMeasure + 20.0,
+                            "\(viewport.name): detail cell stretched to \(cellInDetail.width)pt (expected readable measure ~\(RemLayout.wideContentMeasure)pt)"
+                        )
+                    }
                 }
             }
 
@@ -5873,6 +5895,325 @@ final class RemAppTests: XCTestCase {
         )
         _ = try inspectRenderedImage(occIPadLight, expectedSize: iPadPageSize, label: "InlineOcclusion(iPad,light)")
         exportScreenshotIfConfigured(occIPadLight, filename: "swiftui-occlusion-ipad-light.png")
+    }
+
+    @MainActor
+    func testDuoSearchExpandAndRandomTransitions() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Systems::Rust", color: "#5a47e8", nowMs: now - 200)
+        let deckB = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 150)
+        _ = try await store.createCard(
+            deckId: deckA.id,
+            front: "What does Pin<P> guarantee?",
+            back: "Pointee cannot move unless Unpin.",
+            tags: ["rust"],
+            nowMs: now - 100
+        )
+        _ = try await store.createCard(
+            deckId: deckB.id,
+            front: "Primary pacemaker?",
+            back: "SA node.",
+            tags: ["cardiology"],
+            nowMs: now - 50
+        )
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        await appState.refreshAll()
+
+        let compactSize = CGSize(width: 466, height: 678)
+        let regularSize = CGSize(width: 669, height: 951)
+
+        let driver = SizeClassTransitionDriver(horizontal: .compact, vertical: .regular)
+        let hostView = SizeClassTransitionHost(appState: appState, driver: driver)
+        let controller = UIHostingController(rootView: hostView)
+        controller.traitOverrides.horizontalSizeClass = .compact
+        controller.traitOverrides.verticalSizeClass = .regular
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let window = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: compactSize))
+        window.frame = CGRect(origin: .zero, size: compactSize)
+        window.traitOverrides.horizontalSizeClass = .compact
+        window.traitOverrides.verticalSizeClass = .regular
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.view.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func settle(_ ms: UInt64 = 250) async {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(ms))
+            window.layoutIfNeeded()
+        }
+
+        func setSizeClass(_ horizontal: UIUserInterfaceSizeClass, size: CGSize) async {
+            driver.horizontal = horizontal == .regular ? .regular : .compact
+            window.frame = CGRect(origin: .zero, size: size)
+            window.traitOverrides.horizontalSizeClass = horizontal
+            controller.traitOverrides.horizontalSizeClass = horizontal
+            controller.view.traitOverrides.horizontalSizeClass = horizontal
+            await settle(300)
+        }
+
+        await settle(300)
+
+        // Scenario 1: Compact -> click Search -> activate search field -> expand to Regular (empty query)
+        appState.selectedTab = .search
+        await settle(400)
+        // Find any UISearchBar and activate it like tapping the Search tab on Duo.
+        func findViews<T: UIView>(ofType _: T.Type, in root: UIView) -> [T] {
+            var out: [T] = []
+            if let match = root as? T { out.append(match) }
+            for sub in root.subviews { out.append(contentsOf: findViews(ofType: T.self, in: sub)) }
+            return out
+        }
+        let compactSearchBars = findViews(ofType: UISearchBar.self, in: window)
+        XCTAssertFalse(compactSearchBars.isEmpty, "Compact SearchView should present a native UISearchBar")
+        for searchBar in compactSearchBars {
+            _ = searchBar.becomeFirstResponder()
+            _ = searchBar.searchTextField.becomeFirstResponder()
+        }
+        await settle(300)
+        await setSizeClass(.regular, size: regularSize)
+        await settle(350)
+        XCTAssertTrue(
+            appState.isGlobalSearchPresented,
+            "Expanding from compact Search tab to regular width should preserve active search presentation"
+        )
+
+        // Scenario 2: Back to Compact -> Search with text -> expand to Regular
+        await setSizeClass(.compact, size: compactSize)
+        XCTAssertEqual(appState.selectedTab, .search, "Folding from active global search should return to Search tab")
+        appState.globalSearchText = "Pin"
+        await settle(350)
+        await setSizeClass(.regular, size: regularSize)
+        await settle(350)
+        XCTAssertEqual(appState.globalSearchText, "Pin")
+        XCTAssertTrue(appState.isGlobalSearchPresented)
+
+        // Scenario 3: Dismiss search in Regular, navigate decks, click around rapidly
+        appState.isGlobalSearchPresented = false
+        appState.globalSearchText = ""
+        await settle(200)
+        for item: RemSidebarItem in [.today, .deck(deckA.id), .stats, .settings, .deck(deckB.id), .today] {
+            appState.sidebarSelection = item
+            await settle(80)
+        }
+
+        // Scenario 4: Rapid compact <-> regular transitions while switching tabs/search
+        for step in 0..<6 {
+            let toRegular = (step % 2 == 0)
+            if toRegular {
+                appState.selectedTab = .search
+                appState.globalSearchText = step == 0 ? "" : "Cardio"
+                await settle(100)
+                await setSizeClass(.regular, size: regularSize)
+            } else {
+                appState.isGlobalSearchPresented = false
+                appState.sidebarSelection = .deck(deckA.id)
+                await settle(100)
+                await setSizeClass(.compact, size: compactSize)
+            }
+        }
+    }
+
+    @MainActor
+    func testAsyncRemStoreOpenAndGlobalSearchSheetRender() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rem-async-open-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbPath = dir.appendingPathComponent("collection.sqlite3").path
+        let store = try await RemStore.open(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+        let now = RemStore.nowMs()
+        let deck = try await store.createDeck(name: "Algorithms", color: "#5a47e8", nowMs: now)
+        _ = try await store.createCard(
+            deckId: deck.id,
+            front: "What is Dijkstra's time complexity with a binary heap?",
+            back: "O((V + E) log V).",
+            tags: ["graphs"],
+            nowMs: now + 1
+        )
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.globalSearchText = "Dijkstra"
+
+        // Verify GlobalSearchSheet renders cleanly in both light and dark modes on regular width.
+        let sheetSize = CGSize(width: 680, height: 640)
+        let lightSheet = await renderWithHostingController(
+            GlobalSearchSheet(appState: appState, onSelectDeck: { _ in }, onDismiss: {}),
+            size: sheetSize,
+            interfaceStyle: .light,
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
+            settleMs: 250
+        )
+        let darkSheet = await renderWithHostingController(
+            GlobalSearchSheet(appState: appState, onSelectDeck: { _ in }, onDismiss: {}),
+            size: sheetSize,
+            interfaceStyle: .dark,
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
+            settleMs: 250
+        )
+        let lightLum = try inspectRenderedImage(lightSheet, expectedSize: sheetSize, label: "GlobalSearchSheet(light)")
+        let darkLum = try inspectRenderedImage(darkSheet, expectedSize: sheetSize, label: "GlobalSearchSheet(dark)")
+        XCTAssertGreaterThan(lightLum, darkLum + 40)
+
+        // Verify compact <-> regular search state handoff with empty and non-empty queries.
+        appState.globalSearchText = ""
+        appState.isGlobalSearchPresented = false
+        appState.sidebarSelection = .today
+        appState.selectedTab = .search
+        appState.syncForRegularWidth()
+        XCTAssertTrue(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.sidebarSelection, .today)
+
+        appState.selectedTab = .today
+        appState.syncForCompactWidth()
+        XCTAssertFalse(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.selectedTab, .search)
+    }
+
+    @MainActor
+    func testRegularSplitViewSidebarCyclingAndGlobalSearchSheetNoCrash() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let deckA = try await store.createDeck(name: "Systems::Rust", color: "#5a47e8", nowMs: now - 200)
+        let deckB = try await store.createDeck(name: "Medicine::Cardiology", color: "#d64545", nowMs: now - 150)
+        _ = try await store.createCard(
+            deckId: deckA.id,
+            front: "What does Pin<P> guarantee?",
+            back: "Pointee cannot move unless Unpin.",
+            tags: ["rust"],
+            nowMs: now - 100
+        )
+        _ = try await store.createCard(
+            deckId: deckB.id,
+            front: "Primary pacemaker?",
+            back: "SA node.",
+            tags: ["cardiology"],
+            nowMs: now - 50
+        )
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        await appState.refreshAll()
+
+        // Verify compact .decks tab does not bounce back to .today via didSet re-entrancy,
+        // and Cmd+2 picks a valid deck on regular width while staying on .decks for compact.
+        appState.selectedTab = .decks
+        XCTAssertEqual(appState.selectedTab, .decks)
+        appState.triggerKeyboardSelectTab(.decks)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        if case .deck = appState.sidebarSelection {
+            // Expected on regular width when decks exist.
+        } else {
+            XCTFail("Expected Cmd+2 to select a deck in sidebar when decks exist, got \(String(describing: appState.sidebarSelection))")
+        }
+
+        // Regression test for Crash #4 (AnyNavigationPath.Error.comparisonTypeMismatch):
+        // Rapidly cycling RegularSplitRootView detail branches across Today, Deck, Stats, Settings,
+        // and legacy `.allDecks` fallback, plus presenting/dismissing GlobalSearchSheet, must never crash.
+        let regularSize = RenderViewport.duoLandscape.size
+        let driver = SizeClassTransitionDriver(horizontal: .regular, vertical: .regular)
+        let controller = UIHostingController(rootView: SizeClassTransitionHost(appState: appState, driver: driver))
+        controller.traitOverrides.horizontalSizeClass = .regular
+        controller.traitOverrides.verticalSizeClass = .regular
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let window = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: regularSize))
+        window.frame = CGRect(origin: .zero, size: regularSize)
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.view.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func settle(_ ms: UInt64 = 150) async {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(ms))
+            window.layoutIfNeeded()
+        }
+
+        await settle(250)
+
+        let cycle: [RemSidebarItem] = [
+            .today,
+            .deck(deckA.id),
+            .stats,
+            .settings,
+            .deck(deckB.id),
+            .today,
+            .allDecks,
+            .stats,
+            .deck(deckA.id),
+            .settings,
+            .today,
+        ]
+        for item in cycle {
+            appState.sidebarSelection = item
+            await settle(120)
+        }
+
+        // Open GlobalSearchSheet via keyboard shortcut, query, select a deck, and dismiss.
+        appState.triggerKeyboardSearch()
+        await settle(250)
+        XCTAssertTrue(appState.isGlobalSearchPresented)
+        appState.globalSearchText = "Pin"
+        await settle(200)
+        appState.selectSidebarDeck(deckA.id)
+        appState.isGlobalSearchPresented = false
+        appState.globalSearchText = ""
+        await settle(250)
+        XCTAssertEqual(appState.sidebarSelection, .deck(deckA.id))
+        XCTAssertFalse(appState.isGlobalSearchPresented)
+
+        // Delete active deck -> regular sidebar must fall back cleanly to `.today` (not `.allDecks`).
+        await appState.deleteDeck(id: deckA.id)
+        await settle(150)
+        XCTAssertEqual(appState.sidebarSelection, .today)
+    }
+}
+
+@MainActor
+@Observable
+private final class SizeClassTransitionDriver {
+    var horizontal: UserInterfaceSizeClass
+    var vertical: UserInterfaceSizeClass
+    init(horizontal: UserInterfaceSizeClass, vertical: UserInterfaceSizeClass) {
+        self.horizontal = horizontal
+        self.vertical = vertical
+    }
+}
+
+private struct SizeClassTransitionHost: View {
+    @Bindable var appState: AppState
+    @Bindable var driver: SizeClassTransitionDriver
+    var body: some View {
+        RootContainerView(appState: appState)
+            .environment(\.horizontalSizeClass, driver.horizontal)
+            .environment(\.verticalSizeClass, driver.vertical)
     }
 }
 

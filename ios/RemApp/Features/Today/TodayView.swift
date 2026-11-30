@@ -14,113 +14,128 @@ struct TodayView: View {
     }
 
     @Bindable var appState: AppState
+    var onSelectDeck: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(formattedDate)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(RemColor.muted)
-                            Spacer()
-                            SyncStatusChip(appState: appState)
+        // When embedded inside regular-width `NavigationSplitView` (`onSelectDeck != nil`),
+        // use an unbound `NavigationStack` matching `StatsView`, `SettingsView`, and `DeckDetailView`
+        // so SwiftUI's `NavigationColumnState` never hits `AnyNavigationPath.Error.comparisonTypeMismatch`.
+        if onSelectDeck != nil {
+            NavigationStack {
+                todayScrollContent
+            }
+        } else {
+            NavigationStack(path: $navPath) {
+                todayScrollContent
+                    .onChange(of: navPath) { oldPath, newPath in
+                        if let topId = newPath.last {
+                            appState.activeDeckId = topId
+                        } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
+                            appState.activeDeckId = nil
                         }
-                        Text(greetingText)
-                            .font(.largeTitle.bold())
-                            .tracking(-0.6)
-                            .foregroundStyle(RemColor.text)
-                        Text(subtitleText)
-                            .font(.subheadline)
-                            .foregroundStyle(RemColor.muted)
                     }
-
-                    heroSection
-
-                    decksSection
-                }
-                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
-                .remReadableMeasure(RemLayout.readingMeasure)
-            }
-            .background(RemColor.groupedBg)
-            .refreshable {
-                if appState.needsReauth {
-                    appState.showToast("Session expired · open Settings to sign in again")
-                } else if appState.isSyncPaused {
-                    await appState.refreshAccount(triggerSyncIfUnlocked: true)
-                } else {
-                    await appState.syncNow(silent: true)
-                }
-                await appState.refreshAll()
-            }
-            .navigationTitle("Today")
-            .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: navPath) { oldPath, newPath in
-                if let topId = newPath.last {
-                    appState.activeDeckId = topId
-                } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
-                    appState.activeDeckId = nil
-                }
-            }
-            .onChange(of: appState.dataVersion) { _, _ in
-                guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
-                let validIds = Set(decks.map(\.id))
-                let pruned = navPath.filter { validIds.contains($0) }
-                if pruned.count != navPath.count {
-                    navPath = pruned
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        appState.openQuickCapture()
-                    } label: {
-                        Image(systemName: "plus")
+                    .onChange(of: appState.dataVersion) { _, _ in
+                        guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+                        let validIds = Set(decks.map(\.id))
+                        let pruned = navPath.filter { validIds.contains($0) }
+                        if pruned.count != navPath.count {
+                            navPath = pruned
+                        }
                     }
-                    .accessibilityLabel("New card")
-                }
-            }
-            .navigationDestination(for: String.self) { deckId in
-                DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                    if let existingIndex = navPath.firstIndex(of: targetId) {
-                        navPath.removeSubrange((existingIndex + 1)..<navPath.count)
-                    } else {
-                        navPath.append(targetId)
-                    }
-                }
-            }
-            .alert(
-                pendingDelete?.copy.title ?? "Delete deck?",
-                isPresented: Binding(
-                    get: { pendingDelete != nil },
-                    set: { if !$0 { pendingDelete = nil } }
-                )
-            ) {
-                if let target = pendingDelete {
-                    Button(target.copy.confirmLabel, role: .destructive) {
-                        pendingDelete = nil
-                        Task {
-                            switch target {
-                            case .deck(let id, _):
-                                await appState.deleteDeck(id: id)
-                            case .tree(let path, _):
-                                await appState.deleteDeckTree(path: path)
+                    .navigationDestination(for: String.self) { deckId in
+                        DeckDetailView(appState: appState, deckId: deckId) { targetId in
+                            if let existingIndex = navPath.firstIndex(of: targetId) {
+                                navPath.removeSubrange((existingIndex + 1)..<navPath.count)
+                            } else {
+                                navPath.append(targetId)
                             }
                         }
                     }
-                }
-                Button("Cancel", role: .cancel) {
-                    pendingDelete = nil
-                }
-            } message: {
-                Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
             }
+        }
+    }
+
+    private var todayScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text(formattedDate)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(RemColor.muted)
+                        Spacer()
+                        SyncStatusChip(appState: appState)
+                    }
+                    Text(greetingText)
+                        .font(.largeTitle.bold())
+                        .tracking(-0.6)
+                        .foregroundStyle(RemColor.text)
+                    Text(subtitleText)
+                        .font(.subheadline)
+                        .foregroundStyle(RemColor.muted)
+                }
+
+                heroSection
+
+                decksSection
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .remReadableMeasure(RemLayout.contentMeasure)
+            .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
+        }
+        .background(RemColor.groupedBg)
+        .refreshable {
+            if appState.needsReauth {
+                appState.showToast("Session expired · open Settings to sign in again")
+            } else if appState.isSyncPaused {
+                await appState.refreshAccount(triggerSyncIfUnlocked: true)
+            } else {
+                await appState.syncNow(silent: true)
+            }
+            await appState.refreshAll()
+        }
+        .navigationTitle("Today")
+        .navigationBarTitleDisplayMode(.inline)
+        .remDetailSearchToolbarItem()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    appState.openQuickCapture()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("New card")
+            }
+        }
+        .alert(
+            pendingDelete?.copy.title ?? "Delete deck?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            )
+        ) {
+            if let target = pendingDelete {
+                Button(target.copy.confirmLabel, role: .destructive) {
+                    pendingDelete = nil
+                    Task {
+                        switch target {
+                        case .deck(let id, _):
+                            await appState.deleteDeck(id: id)
+                        case .tree(let path, _):
+                            await appState.deleteDeckTree(path: path)
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text(pendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
         }
     }
 
@@ -214,7 +229,7 @@ struct TodayView: View {
                         Text(
                             isRegular
                                 ? "Use the toolbar or press ⌘N anytime to capture a new card."
-                                : "Use the + button in the toolbar to capture a new card."
+                                : "Use the compose button in the toolbar to capture a new card."
                         )
                         .font(.system(size: 13))
                         .foregroundStyle(RemColor.muted)
@@ -355,25 +370,37 @@ struct TodayView: View {
                                     }
                                 }
 
-                                NavigationLink(value: deck.id) {
-                                    DeckSummaryRow(
-                                        deck: deck,
-                                        displayName: node.label,
-                                        depth: 0,
-                                        hasSubdecks: !node.children.isEmpty,
-                                        subdeckCount: node.subdeckCount,
-                                        dueOverride: node.dueCount,
-                                        newDueOverride: node.newDueCount,
-                                        totalOverride: node.totalCards,
-                                        leadingInset: showTreeGutter ? 0 : 14,
-                                        iconSlotWidth: showTreeGutter ? 16 : nil,
-                                        onStudy: node.dueCount > 0 ? {
-                                            appState.startStudy(deckId: deck.id)
-                                        } : nil
-                                    )
+                                let deckRow = DeckSummaryRow(
+                                    deck: deck,
+                                    displayName: node.label,
+                                    depth: 0,
+                                    hasSubdecks: !node.children.isEmpty,
+                                    subdeckCount: node.subdeckCount,
+                                    dueOverride: node.dueCount,
+                                    newDueOverride: node.newDueCount,
+                                    totalOverride: node.totalCards,
+                                    leadingInset: showTreeGutter ? 0 : 14,
+                                    iconSlotWidth: showTreeGutter ? 16 : nil,
+                                    onStudy: node.dueCount > 0 ? {
+                                        appState.startStudy(deckId: deck.id)
+                                    } : nil
+                                )
+
+                                if let onSelectDeck {
+                                    Button {
+                                        onSelectDeck(deck.id)
+                                    } label: {
+                                        deckRow
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
+                                } else {
+                                    NavigationLink(value: deck.id) {
+                                        deckRow
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
                                 }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
                             }
                             .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
                             .contextMenu {
@@ -465,6 +492,7 @@ struct TodayView: View {
 struct DeckSummaryRow: View {
     let deck: DeckSummaryDto
     var showChevron: Bool = true
+    var insetPadding: Bool? = nil
     var displayName: String? = nil
     var highlightedName: AttributedString? = nil
     var depth: Int = 0
@@ -482,6 +510,7 @@ struct DeckSummaryRow: View {
     private var effectiveDue: UInt32 { dueOverride ?? deck.dueCount }
     private var effectiveNewDue: UInt32 { newDueOverride ?? deck.newDueCount }
     private var effectiveTotal: UInt32 { totalOverride ?? deck.totalCards }
+    private var useInsetPadding: Bool { insetPadding ?? showChevron }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -493,7 +522,7 @@ struct DeckSummaryRow: View {
             if hasSubdecks {
                 Image(systemName: "folder")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(RemColor.muted)
+                    .foregroundStyle(Color(hexString: deck.color))
                     .frame(width: iconSlotWidth ?? 16, alignment: .center)
                     .accessibilityHidden(true)
             } else {
@@ -543,9 +572,9 @@ struct DeckSummaryRow: View {
                 }
             }
         }
-        .padding(.leading, leadingInset ?? (showChevron ? 14 : 0))
-        .padding(.trailing, showChevron ? 14 : 0)
-        .padding(.vertical, showChevron ? 13 : 4)
+        .padding(.leading, leadingInset ?? (useInsetPadding ? 14 : 0))
+        .padding(.trailing, useInsetPadding ? 14 : 0)
+        .padding(.vertical, useInsetPadding ? 13 : 4)
         .contentShape(Rectangle())
     }
 
@@ -611,10 +640,18 @@ struct VirtualDeckFolderRow: View {
 
                 Spacer(minLength: 8)
 
-                if node.dueCount > 0 {
-                    RemPillBadge(text: "\(node.dueCount) due", tone: .accent)
-                } else if node.totalCards > 0 {
-                    RemPillBadge(text: "✓ Done", tone: .good)
+                HStack(spacing: 8) {
+                    if node.dueCount > 0 {
+                        RemPillBadge(text: "\(node.dueCount) due", tone: .accent)
+                    } else if node.totalCards > 0 {
+                        RemPillBadge(text: "✓ Done", tone: .good)
+                    }
+                    if insetPadding {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .padding(.leading, CGFloat(min(node.depth, 4)) * 16 + (insetPadding ? 10 : 0))

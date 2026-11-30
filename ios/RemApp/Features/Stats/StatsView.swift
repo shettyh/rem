@@ -90,6 +90,7 @@ struct StatsView: View {
     }
 
     @Bindable var appState: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var rangeDays: UInt32 = 30
     @State private var selectedDeckId: String? = nil
     @State private var stats: StatsDto?
@@ -100,8 +101,16 @@ struct StatsView: View {
     private static let wideLayoutThreshold: CGFloat = 720
     private static let wideDashboardMeasure: CGFloat = 960
 
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
     private var isWideLayout: Bool {
         containerWidth >= Self.wideLayoutThreshold
+    }
+
+    private var activeContentMeasure: CGFloat {
+        isWideLayout ? Self.wideDashboardMeasure : RemLayout.wideContentMeasure
     }
 
     private var selectedDeckName: String {
@@ -149,93 +158,54 @@ struct StatsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        if !appState.decks.isEmpty {
-                            Menu {
-                                Button {
-                                    selectedDeckId = nil
-                                } label: {
-                                    Label("All decks", systemImage: selectedDeckId == nil ? "checkmark" : "")
-                                }
-                                Divider()
-                                ForEach(appState.decks, id: \.id) { deck in
-                                    Button {
-                                        selectedDeckId = deck.id
-                                    } label: {
-                                        Label(deck.name, systemImage: selectedDeckId == deck.id ? "checkmark" : "")
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(selectedDeckName)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(RemColor.text)
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(RemColor.muted)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(RemColor.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .strokeBorder(RemColor.border, lineWidth: 1)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .hoverEffect(.highlight)
-                            }
-                        }
-
-                        Spacer()
-
-                        Picker("Range", selection: $rangeDays) {
-                            Text("7D").tag(UInt32(7))
-                            Text("30D").tag(UInt32(30))
-                            Text("90D").tag(UInt32(90))
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 162)
-                        .hoverEffect(.highlight)
+                    if !isRegularWidth {
+                        controlsRow(isCompactNarrow: containerWidth > 0 && containerWidth < 360)
                     }
 
                     if let stats {
-                        let kpiColumns = isWideLayout
-                            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
-                            : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
-                        LazyVGrid(columns: kpiColumns, spacing: 10) {
-                            kpiCard(value: "\(stats.reviews)", label: "Reviews")
-                            kpiCard(value: stats.recallRatePercent.map { "\($0)%" } ?? "—", label: "Recall rate")
-                            kpiCard(value: "\(stats.currentStreakDays) \(stats.currentStreakDays == 1 ? "day" : "days")", label: "Current streak")
-                            kpiCard(value: "\(stats.activeDays)", label: "Active days")
-                        }
-
-                        if isWideLayout && !forecastPoints.isEmpty {
-                            Grid(alignment: .top, horizontalSpacing: 14, verticalSpacing: 14) {
-                                GridRow {
-                                    reviewActivityCard(stats: stats, matchRowHeight: true)
-                                    upcomingForecastCard(points: forecastPoints, matchRowHeight: true)
-                                }
-                            }
-                        } else {
-                            reviewActivityCard(stats: stats, matchRowHeight: false)
-                            if !forecastPoints.isEmpty {
+                        let upcomingTotal = forecastPoints.reduce(0) { $0 + $1.count }
+                        if stats.reviews == 0 {
+                            emptyHistoryCard(hasUpcoming: upcomingTotal > 0)
+                            if upcomingTotal > 0 {
                                 upcomingForecastCard(points: forecastPoints, matchRowHeight: false)
                             }
-                        }
-
-                        if isWideLayout && selectedDeckId == nil && !stats.byDeck.isEmpty {
-                            HStack(alignment: .top, spacing: 14) {
-                                gradeDistributionCard(stats: stats)
-                                    .frame(maxWidth: .infinity)
-                                byDeckCard(items: stats.byDeck)
-                                    .frame(maxWidth: .infinity)
-                            }
                         } else {
-                            gradeDistributionCard(stats: stats)
-                            if selectedDeckId == nil && !stats.byDeck.isEmpty {
-                                byDeckCard(items: stats.byDeck)
+                            let kpiColumns = isWideLayout
+                                ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+                                : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+                            LazyVGrid(columns: kpiColumns, spacing: 10) {
+                                kpiCard(value: "\(stats.reviews)", label: "Reviews")
+                                kpiCard(value: stats.recallRatePercent.map { "\($0)%" } ?? "—", label: "Recall rate")
+                                kpiCard(value: "\(stats.currentStreakDays) \(stats.currentStreakDays == 1 ? "day" : "days")", label: "Current streak")
+                                kpiCard(value: "\(stats.activeDays)", label: "Active days")
+                            }
+
+                            if isWideLayout && !forecastPoints.isEmpty {
+                                Grid(alignment: .top, horizontalSpacing: 14, verticalSpacing: 14) {
+                                    GridRow {
+                                        reviewActivityCard(stats: stats, matchRowHeight: true)
+                                        upcomingForecastCard(points: forecastPoints, matchRowHeight: true)
+                                    }
+                                }
+                            } else {
+                                reviewActivityCard(stats: stats, matchRowHeight: false)
+                                if !forecastPoints.isEmpty {
+                                    upcomingForecastCard(points: forecastPoints, matchRowHeight: false)
+                                }
+                            }
+
+                            if isWideLayout && selectedDeckId == nil && !stats.byDeck.isEmpty {
+                                Grid(alignment: .top, horizontalSpacing: 14, verticalSpacing: 14) {
+                                    GridRow {
+                                        gradeDistributionCard(stats: stats, matchRowHeight: true)
+                                        byDeckCard(items: stats.byDeck, matchRowHeight: true)
+                                    }
+                                }
+                            } else {
+                                gradeDistributionCard(stats: stats, matchRowHeight: false)
+                                if selectedDeckId == nil && !stats.byDeck.isEmpty {
+                                    byDeckCard(items: stats.byDeck, matchRowHeight: false)
+                                }
                             }
                         }
                     } else {
@@ -243,10 +213,15 @@ struct StatsView: View {
                             .frame(maxWidth: .infinity, minHeight: 160)
                     }
                 }
-                .padding(.horizontal, isWideLayout ? 24 : 18)
-                .padding(.top, 8)
+                .padding(.top, isRegularWidth ? 14 : 8)
                 .padding(.bottom, 24)
-                .remReadableMeasure(isWideLayout ? Self.wideDashboardMeasure : RemLayout.wideContentMeasure)
+                .remReadableMeasure(activeContentMeasure)
+                .padding(.horizontal, isWideLayout ? 24 : 18)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isRegularWidth {
+                    regularStickyControlsBar
+                }
             }
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
@@ -255,8 +230,116 @@ struct StatsView: View {
             }
             .background(RemColor.groupedBg)
             .navigationTitle("Stats")
+            .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
+            .remDetailSearchToolbarItem()
             .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")-\(appState.dataVersion)") { await loadStats() }
         }
+    }
+
+    private var regularStickyControlsBar: some View {
+        VStack(spacing: 0) {
+            controlsRow(isCompactNarrow: false)
+                .frame(maxWidth: activeContentMeasure)
+                .padding(.horizontal, isWideLayout ? 24 : 18)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+
+            Divider().overlay(RemColor.border)
+        }
+        .background(RemColor.chrome)
+    }
+
+    private func controlsRow(isCompactNarrow: Bool) -> some View {
+        HStack(spacing: 10) {
+            if !appState.decks.isEmpty {
+                Menu {
+                    Button {
+                        selectedDeckId = nil
+                    } label: {
+                        if selectedDeckId == nil {
+                            Label("All decks", systemImage: "checkmark")
+                        } else {
+                            Text("All decks")
+                        }
+                    }
+                    Divider()
+                    ForEach(appState.decks, id: \.id) { deck in
+                        Button {
+                            selectedDeckId = deck.id
+                        } label: {
+                            if selectedDeckId == deck.id {
+                                Label(deck.name, systemImage: "checkmark")
+                            } else {
+                                Text(deck.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(selectedDeckName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(RemColor.text)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(RemColor.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(RemColor.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(RemColor.border, lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .hoverEffect(.highlight)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Picker("Range", selection: $rangeDays) {
+                Text("7D").tag(UInt32(7))
+                Text("30D").tag(UInt32(30))
+                Text("90D").tag(UInt32(90))
+            }
+            .pickerStyle(.segmented)
+            .frame(width: isCompactNarrow ? 140 : 162)
+            .fixedSize()
+            .hoverEffect(.highlight)
+        }
+    }
+
+    private func emptyHistoryCard(hasUpcoming: Bool) -> some View {
+        let isFiltered = selectedDeckId != nil || hasUpcoming
+        let title = isFiltered ? "No activity in this range" : "No review history yet"
+        let message = isFiltered
+            ? "Try a longer range or another deck."
+            : "Complete reviews to start tracking your recall rate and daily momentum."
+        return RemCardSurface(padding: 28) {
+            VStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(RemColor.bgInset)
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "chart.bar")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(RemColor.muted)
+                }
+                Text(title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(RemColor.text)
+                Text(message)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(RemColor.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("stats.emptyHistoryCard")
     }
 
     private func reviewActivityCard(stats: StatsDto, matchRowHeight: Bool) -> some View {
@@ -341,7 +424,7 @@ struct StatsView: View {
         .accessibilityIdentifier("stats.reviewActivityCard")
     }
 
-    private func gradeDistributionCard(stats: StatsDto) -> some View {
+    private func gradeDistributionCard(stats: StatsDto, matchRowHeight: Bool) -> some View {
         RemCardSurface(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Grade distribution")
@@ -354,12 +437,12 @@ struct StatsView: View {
                 gradeRow("Good", count: stats.goodCount, total: total, color: RemColor.good)
                 gradeRow("Easy", count: stats.easyCount, total: total, color: RemColor.easy)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .topLeading)
         }
         .accessibilityIdentifier("stats.gradeDistributionCard")
     }
 
-    private func byDeckCard(items: [DeckStatsDto]) -> some View {
+    private func byDeckCard(items: [DeckStatsDto], matchRowHeight: Bool) -> some View {
         RemCardSurface(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("By deck")
@@ -400,7 +483,7 @@ struct StatsView: View {
                     .hoverEffect(.highlight)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .topLeading)
         }
     }
 

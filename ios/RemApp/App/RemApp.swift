@@ -53,16 +53,16 @@ struct RemApp: App {
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
             CommandGroup(after: .textEditing) {
-                Button("Find") {
-                    appState?.triggerKeyboardSearch()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(appState?.canTriggerGlobalShortcuts != true)
-
                 Button("Quick Search") {
                     appState?.triggerKeyboardSearch()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Find in Collection") {
+                    appState?.triggerKeyboardSearch()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
             CommandGroup(after: .sidebar) {
@@ -129,11 +129,14 @@ struct RemApp: App {
 
         do {
             if isUITesting {
-                let tempDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("rem-uitest-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-                let dbPath = tempDir.appendingPathComponent("collection.sqlite3").path
-                let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+                let (dbPath, store) = try await Task.detached(priority: .userInitiated) { () throws -> (String, RemStore) in
+                    let tempDir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("rem-uitest-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                    let dbPath = tempDir.appendingPathComponent("collection.sqlite3").path
+                    let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
+                    return (dbPath, store)
+                }.value
                 if shouldSeedFixture {
                     try await Self.seedUITestFixture(store: store, dbPath: dbPath)
                 }
@@ -155,8 +158,7 @@ struct RemApp: App {
                 AppState.sweepStaleImportTempFiles()
             }
 
-            let dbPath = try RemStore.defaultDatabasePath()
-            let store = try RemStore(dbPath: dbPath)
+            let store = try await RemStore.openDefault()
             let state = AppState(store: store)
             if let launchURL = pendingLaunchURL {
                 pendingLaunchURL = nil
@@ -244,10 +246,13 @@ struct RemApp: App {
 
         // Pre-seed today's `daily_stats` rows with random UUID primary keys (not `deck_id:day`)
         // to exercise live review grading and undo against legacy/synced UUID-keyed rows.
-        try insertLegacyUUIDDailyStats(dbPath: dbPath, deckIds: [rustDeck.id, cardiologyDeck.id])
+        let deckIds = [rustDeck.id, cardiologyDeck.id]
+        try await Task.detached(priority: .userInitiated) {
+            try Self.insertLegacyUUIDDailyStats(dbPath: dbPath, deckIds: deckIds)
+        }.value
     }
 
-    private static func insertLegacyUUIDDailyStats(dbPath: String, deckIds: [String]) throws {
+    private nonisolated static func insertLegacyUUIDDailyStats(dbPath: String, deckIds: [String]) throws {
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
             let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2 failed"
@@ -306,7 +311,7 @@ struct RootContainerView: View {
         .remToastOverlay(
             appState: appState,
             enabled: appState.studyLaunch == nil && appState.captureRequest == nil,
-            bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 64 : 16
+            bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 80 : 16
         )
         .onAppear {
             appState.isRootContainerMounted = true
@@ -316,11 +321,13 @@ struct RootContainerView: View {
             appState.isRootContainerMounted = false
             appState.setSceneActive(false)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { oldPhase, phase in
             appState.setSceneActive(phase == .active)
             let isUITesting = ProcessInfo.processInfo.arguments.contains("--uitesting")
             if phase == .active {
                 guard !isUITesting else { return }
+                // Avoid duplicating the initial launch refresh that `bootstrap()` already kicked off.
+                guard !(oldPhase == .inactive && appState.isLoading) else { return }
                 Task {
                     await appState.ingestPendingShareCaptures(refreshIfChanged: false)
                     await appState.refreshAll()

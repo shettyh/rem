@@ -842,6 +842,66 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
         }
     }
 
+    nonisolated private static let audioSessionQueue = DispatchQueue(
+        label: "fyi.shettyh.rem.audioSession",
+        qos: .userInitiated
+    )
+
+    nonisolated private static func prepareAndPlay(
+        data: Data,
+        fileTypeHint hint: String?,
+        delegate: AVAudioPlayerDelegate
+    ) async throws -> (player: AVAudioPlayer, started: Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            audioSessionQueue.async {
+                do {
+                    try? AVAudioSession.sharedInstance().setCategory(
+                        .playback,
+                        mode: .default,
+                        options: [.mixWithOthers]
+                    )
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    let created: AVAudioPlayer
+                    if let hint {
+                        created = try AVAudioPlayer(data: data, fileTypeHint: hint)
+                    } else {
+                        created = try AVAudioPlayer(data: data)
+                    }
+                    created.delegate = delegate
+                    created.prepareToPlay()
+                    let started = created.play()
+                    continuation.resume(returning: (created, started))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func restartPlayer(_ player: AVAudioPlayer) async -> Bool {
+        await withCheckedContinuation { continuation in
+            audioSessionQueue.async {
+                try? AVAudioSession.sharedInstance().setCategory(
+                    .playback,
+                    mode: .default,
+                    options: [.mixWithOthers]
+                )
+                try? AVAudioSession.sharedInstance().setActive(true)
+                player.currentTime = 0
+                continuation.resume(returning: player.play())
+            }
+        }
+    }
+
+    nonisolated private static func deactivateAudioSession() {
+        audioSessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(
+                false,
+                options: .notifyOthersOnDeactivation
+            )
+        }
+    }
+
     func togglePlay(hash: String, store: RemStore) async {
         errorMessage = nil
 
@@ -850,8 +910,11 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
                 player.pause()
                 isPlaying = false
             } else {
-                player.currentTime = 0
-                if player.play() {
+                loadGeneration += 1
+                let expectedGen = loadGeneration
+                let started = await Self.restartPlayer(player)
+                guard expectedGen == loadGeneration, self.player === player else { return }
+                if started {
                     isPlaying = true
                 } else {
                     isPlaying = false
@@ -874,17 +937,16 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
                 return
             }
             guard expectedGen == loadGeneration else { return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try? AVAudioSession.sharedInstance().setActive(true)
             let hint = Self.fileTypeHint(for: asset.mime)
-            let created: AVAudioPlayer
-            if let hint {
-                created = try AVAudioPlayer(data: asset.bytes, fileTypeHint: hint)
-            } else {
-                created = try AVAudioPlayer(data: asset.bytes)
+            let (created, started) = try await Self.prepareAndPlay(
+                data: asset.bytes,
+                fileTypeHint: hint,
+                delegate: self
+            )
+            guard expectedGen == loadGeneration else {
+                created.stop()
+                return
             }
-            created.delegate = self
-            created.prepareToPlay()
             self.player?.stop()
             self.player = created
             self.loadedHash = hash
@@ -892,7 +954,7 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
                 let secs = max(1, Int(created.duration.rounded()))
                 self.durationText = String(format: "%d:%02d", secs / 60, secs % 60)
             }
-            if created.play() {
+            if started {
                 isPlaying = true
             } else {
                 isPlaying = false
@@ -908,7 +970,7 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
         loadGeneration += 1
         player?.stop()
         isPlaying = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.deactivateAudioSession()
     }
 
     func reset() {
@@ -919,14 +981,14 @@ final class InlineAudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDel
         isPlaying = false
         durationText = nil
         errorMessage = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.deactivateAudioSession()
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
             guard self.player === player else { return }
             self.isPlaying = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            Self.deactivateAudioSession()
         }
     }
 

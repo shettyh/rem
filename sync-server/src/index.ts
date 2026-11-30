@@ -292,76 +292,87 @@ function storageErrorResponse(context: string, err: unknown): Response {
   return jsonResponse({ error: 'internal_error', message: 'sync storage error' }, 500)
 }
 
+function normalizePathname(raw: string): string {
+  if (raw.length <= 1) return raw
+  const collapsed = raw.replace(/\/{2,}/g, '/')
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') || '/' : collapsed
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
+    const pathname = normalizePathname(url.pathname)
 
-    if (request.method === 'GET' && url.pathname === '/health') {
+    if (request.method === 'GET' && pathname === '/health') {
       return jsonResponse({ ok: true })
     }
 
-    if (
-      request.method === 'GET' &&
-      (url.pathname === '/premium' ||
-        url.pathname === '/premium/' ||
-        url.pathname === '/cloud' ||
-        url.pathname === '/cloud/')
-    ) {
+    if (request.method === 'GET' && (pathname === '/' || pathname === '/sync')) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${url.origin}/premium`,
+          'Cache-Control': 'public, max-age=300',
+        },
+      })
+    }
+
+    if (request.method === 'GET' && (pathname === '/premium' || pathname === '/cloud')) {
       return renderCloudPage(env)
     }
 
-    if (request.method === 'GET' && (url.pathname === '/privacy' || url.pathname === '/privacy/')) {
+    if (request.method === 'GET' && pathname === '/privacy') {
       return renderPrivacyPage()
     }
 
-    if (request.method === 'GET' && (url.pathname === '/terms' || url.pathname === '/terms/')) {
+    if (request.method === 'GET' && pathname === '/terms') {
       return renderTermsPage()
     }
 
-    if (request.method === 'GET' && (url.pathname === '/support' || url.pathname === '/support/')) {
+    if (request.method === 'GET' && pathname === '/support') {
       return renderSupportPage()
     }
 
     // Public auth routes
-    if (request.method === 'GET' && url.pathname === '/v1/auth/providers') {
+    if (request.method === 'GET' && pathname === '/v1/auth/providers') {
       return jsonResponse(getAuthProviders(env))
     }
 
-    const oauthStartMatch = /^\/v1\/auth\/([a-z]+)\/start$/.exec(url.pathname)
+    const oauthStartMatch = /^\/v1\/auth\/([a-z]+)\/start$/.exec(pathname)
     if (oauthStartMatch && request.method === 'GET') {
       return handleOAuthStart(request, env, oauthStartMatch[1])
     }
 
-    const oauthCallbackMatch = /^\/v1\/auth\/([a-z]+)\/callback$/.exec(url.pathname)
+    const oauthCallbackMatch = /^\/v1\/auth\/([a-z]+)\/callback$/.exec(pathname)
     if (oauthCallbackMatch && (request.method === 'GET' || request.method === 'POST')) {
       return handleOAuthCallback(request, env, oauthCallbackMatch[1])
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/auth/exchange') {
+    if (request.method === 'POST' && pathname === '/v1/auth/exchange') {
       return handleTokenExchange(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/auth/apple/native') {
+    if (request.method === 'POST' && pathname === '/v1/auth/apple/native') {
       return handleAppleNativeAuth(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/auth/refresh') {
+    if (request.method === 'POST' && pathname === '/v1/auth/refresh') {
       return handleTokenRefresh(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/auth/logout') {
+    if (request.method === 'POST' && pathname === '/v1/auth/logout') {
       return handleLogout(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/webhooks/polar') {
+    if (request.method === 'POST' && pathname === '/v1/webhooks/polar') {
       return handlePolarWebhook(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/webhooks/apple') {
+    if (request.method === 'POST' && pathname === '/v1/webhooks/apple') {
       return handleAppleWebhook(request, env)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/waitlist') {
+    if (request.method === 'POST' && pathname === '/v1/waitlist') {
       return jsonResponse(
         {
           error: 'waitlist_retired',
@@ -386,7 +397,7 @@ export default {
       }
     }
 
-    if (url.pathname === '/v1/account') {
+    if (pathname === '/v1/account') {
       if (request.method === 'GET') {
         const info = await getAccountInfo(env, auth.userId, auth.authMethod)
         return jsonResponse(info)
@@ -401,19 +412,19 @@ export default {
       }
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/trial/start') {
+    if (request.method === 'POST' && pathname === '/v1/trial/start') {
       return handleStartTrial(env, auth.userId, auth.authMethod)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/billing/polar/checkout') {
+    if (request.method === 'POST' && pathname === '/v1/billing/polar/checkout') {
       return handleCreatePolarCheckout(request, env, auth.userId, auth.authMethod)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/billing/polar/portal') {
+    if (request.method === 'POST' && pathname === '/v1/billing/polar/portal') {
       return handleCreatePolarPortal(env, auth.userId, auth.authMethod)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/billing/apple/verify') {
+    if (request.method === 'POST' && pathname === '/v1/billing/apple/verify') {
       return handleVerifyAppleTransaction(request, env, auth.userId, auth.authMethod)
     }
 
@@ -432,7 +443,7 @@ export default {
 
     const getUserSyncStub = () => env.USER_SYNC.get(env.USER_SYNC.idFromName(auth.userId))
 
-    if (request.method === 'GET' && url.pathname === '/v1/sync/ws') {
+    if (request.method === 'GET' && pathname === '/v1/sync/ws') {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
         return jsonResponse(
           { error: 'upgrade_required', message: 'WebSocket upgrade required' },
@@ -461,10 +472,11 @@ export default {
       }
     }
 
-    if (request.method === 'GET' && url.pathname === '/v1/bootstrap') {
+    if (request.method === 'GET' && pathname === '/v1/bootstrap') {
+      const stub = getUserSyncStub()
       let bootstrap
       try {
-        bootstrap = await getUserSyncStub().getBootstrapInfo()
+        bootstrap = await stub.getBootstrapInfo()
       } catch (err) {
         return storageErrorResponse('GET /v1/bootstrap', err)
       }
@@ -476,6 +488,20 @@ export default {
         object = await env.ASSETS.get(bootstrap.snapshotR2Key)
       } catch (err) {
         return storageErrorResponse('GET /v1/bootstrap R2 get', err)
+      }
+      if (!object) {
+        // Self-heal when DO metadata points to a missing R2 snapshot while full op history is retained.
+        try {
+          if (typeof stub.rebuildMissingSnapshot === 'function') {
+            const rebuilt = await stub.rebuildMissingSnapshot(auth.userId)
+            if (rebuilt) {
+              bootstrap = rebuilt
+              object = await env.ASSETS.get(rebuilt.snapshotR2Key)
+            }
+          }
+        } catch (err) {
+          console.error('[sync-server] GET /v1/bootstrap self-heal failed:', err)
+        }
       }
       if (!object) {
         return jsonResponse({ error: 'no_snapshot' }, 404)
@@ -495,7 +521,7 @@ export default {
       } as ResponseInit)
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/sync') {
+    if (request.method === 'POST' && pathname === '/v1/sync') {
       const readResult = await readSyncRequestText(request)
       if (readResult.status === 'unsupported_encoding') {
         return jsonResponse(
@@ -529,7 +555,7 @@ export default {
       }
     }
 
-    if (request.method === 'POST' && url.pathname === '/v1/assets/missing') {
+    if (request.method === 'POST' && pathname === '/v1/assets/missing') {
       let body: MissingAssetsRequest
       try {
         body = (await request.json()) as MissingAssetsRequest
@@ -552,7 +578,7 @@ export default {
       }
     }
 
-    const assetMatch = /^\/v1\/assets\/([0-9a-f]{64})$/.exec(url.pathname)
+    const assetMatch = /^\/v1\/assets\/([0-9a-f]{64})$/.exec(pathname)
     if (assetMatch) {
       const hash = assetMatch[1]
 
@@ -599,11 +625,24 @@ export default {
         if (precheck.status === 'quota_exceeded') {
           return jsonResponse({ error: 'quota_exceeded' }, 413)
         }
+        const r2Key = assetR2Key(auth.userId, hash)
         if (precheck.status === 'already_present') {
+          // Heal DO-vs-R2 drift: if DO thinks the asset exists but R2 is missing it, restore the R2 object.
+          if (typeof env.ASSETS.head === 'function') {
+            try {
+              const existingObj = await env.ASSETS.head(r2Key)
+              if (!existingObj) {
+                await env.ASSETS.put(r2Key, bytes, {
+                  httpMetadata: { contentType: mime },
+                })
+              }
+            } catch (err) {
+              return storageErrorResponse('PUT /v1/assets R2 heal', err)
+            }
+          }
           return jsonResponse({ hash, sizeBytes: bytes.byteLength, mime })
         }
 
-        const r2Key = assetR2Key(auth.userId, hash)
         try {
           await env.ASSETS.put(r2Key, bytes, {
             httpMetadata: { contentType: mime },
@@ -640,6 +679,15 @@ export default {
           return storageErrorResponse('GET /v1/assets R2 get', err)
         }
         if (!object) {
+          // Purge any stale DO asset row so another device holding the bytes will re-upload on next sync.
+          try {
+            const stub = getUserSyncStub()
+            if (typeof stub.forgetAsset === 'function') {
+              await stub.forgetAsset(hash)
+            }
+          } catch (forgetErr) {
+            console.error('[sync-server] GET /v1/assets forgetAsset failed:', forgetErr)
+          }
           return jsonResponse({ error: 'not_found' }, 404)
         }
         const headers = new Headers()

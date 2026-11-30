@@ -13,7 +13,7 @@ enum RemColor {
     static let borderStrong = dynamic(light: 0xD9D6D2, dark: 0x3C3835)
     static let text = dynamic(light: 0x1C1917, dark: 0xFAFAF9)
     static let muted = dynamic(light: 0x6F6965, dark: 0xB0AAA5)
-    static let faint = dynamic(light: 0x8C8682, dark: 0x8F8984)
+    static let faint = dynamic(light: 0x6F6965, dark: 0xA8A29E)
 
     static let accent = dynamic(light: 0x5A47E8, dark: 0x8174FF)
     static let accentHover = dynamic(light: 0x4A39D6, dark: 0x9288FF)
@@ -209,49 +209,64 @@ struct RemReadableMeasureModifier: ViewModifier {
 struct RemReadableListMarginsModifier: ViewModifier {
     let maxWidth: CGFloat
     @State private var containerWidth: CGFloat = 0
-    @State private var leadingSafeInset: CGFloat = 0
-    @State private var trailingSafeInset: CGFloat = 0
 
-    private var centeredHorizontalMargin: CGFloat? {
-        // Never override scroll content margins when an overlay sidebar or wide horizontal
-        // safe area is active, so UIKit's leading safe-area inset is never clobbered.
-        guard leadingSafeInset <= 44, trailingSafeInset <= 44 else { return nil }
-        let extraMargin = RemLayout.adaptiveHorizontalMargin(
+    /// Extra horizontal safe-area inset added symmetrically on top of UIKit's existing
+    /// safe-area insets (such as iPadOS 27's floating Liquid Glass sidebar or unfolded iPhone
+    /// Duo's trailing hardware rail) and UIKit's default ~20pt `.insetGrouped` margin so
+    /// list/form cards center cleanly to `maxWidth` without clobbering any system safe area.
+    private var extraHorizontalSafePadding: CGFloat {
+        let desiredMargin = RemLayout.adaptiveHorizontalMargin(
             for: containerWidth,
             maxContentWidth: maxWidth,
             minimumPadding: 0
         )
-        // Only apply when the centered margin exceeds UIKit's default ~20pt inset-grouped margin,
-        // avoiding the 1–19pt margin cliff when widths are just above `maxWidth` (e.g. 761–800pt).
-        guard extraMargin > RemLayout.defaultInsetGroupedMargin else { return nil }
-        return extraMargin
+        let extra = desiredMargin - RemLayout.defaultInsetGroupedMargin
+        return extra > 0 ? extra : 0
     }
 
     func body(content: Content) -> some View {
+        // Measure outside `.safeAreaPadding` so `proxy.size.width` reflects the unpadded
+        // safe-area width (preventing feedback loops).
         content
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { updateMetrics(from: proxy) }
-                        .onChange(of: proxy.size.width) { _, _ in updateMetrics(from: proxy) }
-                        .onChange(of: proxy.safeAreaInsets) { _, _ in updateMetrics(from: proxy) }
+            .safeAreaPadding(.horizontal, extraHorizontalSafePadding)
+            .onGeometryChange(for: Int.self) { proxy in
+                Int(proxy.size.width.rounded())
+            } action: { width in
+                let next = CGFloat(width)
+                if containerWidth != next {
+                    containerWidth = next
                 }
-            )
-            .contentMargins(.horizontal, centeredHorizontalMargin, for: .scrollContent)
+            }
     }
+}
 
-    private func updateMetrics(from proxy: GeometryProxy) {
-        let width = proxy.size.width
-        let leading = proxy.safeAreaInsets.leading
-        let trailing = proxy.safeAreaInsets.trailing
-        if abs(containerWidth - width) > 0.5 {
-            containerWidth = width
-        }
-        if abs(leadingSafeInset - leading) > 0.5 {
-            leadingSafeInset = leading
-        }
-        if abs(trailingSafeInset - trailing) > 0.5 {
-            trailingSafeInset = trailing
+private struct RemDetailSearchActionKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Non-nil when the regular-width split view sidebar is collapsed (`.detailOnly`),
+    /// allowing detail screens to surface a subtle Search toolbar action.
+    var remDetailSearchAction: (() -> Void)? {
+        get { self[RemDetailSearchActionKey.self] }
+        set { self[RemDetailSearchActionKey.self] = newValue }
+    }
+}
+
+private struct RemDetailSearchToolbarModifier: ViewModifier {
+    @Environment(\.remDetailSearchAction) private var detailSearchAction
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if let detailSearchAction {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: detailSearchAction) {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("Search")
+                    .accessibilityIdentifier("detail.searchButton")
+                }
+            }
         }
     }
 }
@@ -263,6 +278,10 @@ extension View {
 
     func remReadableListMargins(maxWidth: CGFloat = RemLayout.wideContentMeasure) -> some View {
         modifier(RemReadableListMarginsModifier(maxWidth: maxWidth))
+    }
+
+    func remDetailSearchToolbarItem() -> some View {
+        modifier(RemDetailSearchToolbarModifier())
     }
 }
 
@@ -343,15 +362,26 @@ struct RemLogoBadge: View {
     var size: CGFloat = 28
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                .fill(RemColor.accent)
-            Text("r")
-                .font(.system(size: size * 0.68, weight: .regular, design: .serif))
-                .foregroundStyle(Color.white)
-                .offset(y: -size * 0.03)
+        Group {
+            if let brandImage = UIImage(named: "BrandMark") {
+                Image(uiImage: brandImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                        .fill(RemColor.accent)
+                    Text("r")
+                        .font(.system(size: size * 0.68, weight: .regular, design: .serif))
+                        .foregroundStyle(Color.white)
+                        .offset(y: -size * 0.03)
+                }
+            }
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

@@ -65,6 +65,7 @@ actor RemStore {
     private var lastPublishedWidgetSnapshots: [URL: (fingerprint: WidgetSnapshotFingerprint, generatedAt: Date)] = [:]
     private var lastPublishedDeckListFingerprints: [URL: DeckListSnapshotFingerprint] = [:]
     private var ingestedShareCaptureIds: [String]?
+    private var cachedLiveSharedContainer: RemSharedContainer?? = nil
 
     private static let maxTrackedIngestedCaptureIds = 500
     private static let snapshotTimestampRefreshInterval: TimeInterval = 3 * 3600
@@ -72,6 +73,36 @@ actor RemStore {
     init(dbPath: String, credentialStore: FfiCredentialStore = KeychainCredentialStore()) throws {
         self.dbPath = dbPath
         self.client = try RemClient.open(dbPath: dbPath, credentialStore: credentialStore)
+    }
+
+    /// Opens a `RemStore` at `dbPath` off `@MainActor` so SQLite open, WAL initialization,
+    /// schema migrations, and Keychain setup never trigger main-thread I/O diagnostics.
+    static func open(
+        dbPath: String,
+        credentialStore: FfiCredentialStore = KeychainCredentialStore()
+    ) async throws -> RemStore {
+        try await Task.detached(priority: .userInitiated) {
+            try RemStore(dbPath: dbPath, credentialStore: credentialStore)
+        }.value
+    }
+
+    /// Resolves/migrates the default SQLite collection path and opens `RemStore` off `@MainActor`.
+    static func openDefault(
+        credentialStore: FfiCredentialStore = KeychainCredentialStore()
+    ) async throws -> RemStore {
+        try await Task.detached(priority: .userInitiated) {
+            let dbPath = try RemStore.defaultDatabasePath()
+            return try RemStore(dbPath: dbPath, credentialStore: credentialStore)
+        }.value
+    }
+
+    private func resolveLiveSharedContainer() -> RemSharedContainer? {
+        if let cached = cachedLiveSharedContainer {
+            return cached
+        }
+        let resolved = RemSharedContainer.live()
+        cachedLiveSharedContainer = resolved
+        return resolved
     }
 
     static func legacyDatabaseURL(fileManager: FileManager = .default) throws -> URL {
@@ -438,7 +469,27 @@ actor RemStore {
         summary: TodaySummaryDto,
         decks: [DeckDto],
         defaultDeckId: String?,
-        container: RemSharedContainer? = RemSharedContainer.live(),
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent,
+        reloadWidgets: Bool = true
+    ) -> Bool {
+        publishSharedSnapshots(
+            summary: summary,
+            decks: decks,
+            defaultDeckId: defaultDeckId,
+            container: resolveLiveSharedContainer(),
+            now: now,
+            calendar: calendar,
+            reloadWidgets: reloadWidgets
+        )
+    }
+
+    @discardableResult
+    func publishSharedSnapshots(
+        summary: TodaySummaryDto,
+        decks: [DeckDto],
+        defaultDeckId: String?,
+        container: RemSharedContainer?,
         now: Date = Date(),
         calendar: Calendar = .autoupdatingCurrent,
         reloadWidgets: Bool = true
@@ -547,7 +598,13 @@ actor RemStore {
     /// - Capture IDs are recorded persistently next to the DB to prevent duplicate cards on retry.
     /// - Stale orphan media left in `pending-captures/media/` is swept after draining.
     func ingestPendingShareCaptures(
-        from container: RemSharedContainer? = RemSharedContainer.live(),
+        nowMs: Int64 = RemStore.nowMs()
+    ) throws -> ShareCaptureIngestionResult {
+        try ingestPendingShareCaptures(from: resolveLiveSharedContainer(), nowMs: nowMs)
+    }
+
+    func ingestPendingShareCaptures(
+        from container: RemSharedContainer?,
         nowMs: Int64 = RemStore.nowMs()
     ) throws -> ShareCaptureIngestionResult {
         guard let container else { return .empty }

@@ -253,10 +253,13 @@ final class AuthSessionManager: NSObject, ASWebAuthenticationPresentationContext
             throw OAuthFlowError.missingCallbackURL
         }
         let items = components.queryItems ?? []
-        let query = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, String)? in
-            guard let value = item.value else { return nil }
-            return (item.name, value)
-        })
+        let query = Dictionary(
+            items.compactMap { item -> (String, String)? in
+                guard let value = item.value else { return nil }
+                return (item.name, value)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         if let errorCode = query["error"], !errorCode.isEmpty {
             throw OAuthFlowError.providerError(errorCode)

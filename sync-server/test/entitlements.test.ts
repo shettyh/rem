@@ -327,7 +327,13 @@ describe('Unified entitlements and optional 30-day trial', () => {
       isAllowedClientRedirectUri('https://rem-sync.shettyh.fyi/premium', 'https://rem-sync.shettyh.fyi'),
     ).toBe(true)
     expect(
+      isAllowedClientRedirectUri('https://rem-sync.shettyh.fyi/premium/', 'https://rem-sync.shettyh.fyi'),
+    ).toBe(true)
+    expect(
       isAllowedClientRedirectUri('https://rem-sync.shettyh.fyi/cloud', 'https://rem-sync.shettyh.fyi'),
+    ).toBe(true)
+    expect(
+      isAllowedClientRedirectUri('https://rem-sync.shettyh.fyi/cloud/', 'https://rem-sync.shettyh.fyi'),
     ).toBe(true)
     expect(
       isAllowedClientRedirectUri('https://evil.example.com/premium', 'https://rem-sync.shettyh.fyi'),
@@ -339,6 +345,7 @@ describe('Unified entitlements and optional 30-day trial', () => {
       isAllowedClientRedirectUri('https://rem-sync.shettyh.fyi/premium?x=1', 'https://rem-sync.shettyh.fyi'),
     ).toBe(false)
     expect(isAllowedClientRedirectUri('rem://auth/callback', 'https://rem-sync.shettyh.fyi')).toBe(true)
+    expect(isAllowedClientRedirectUri('rem://auth/callback/', 'https://rem-sync.shettyh.fyi')).toBe(true)
     expect(
       isAllowedClientRedirectUri('http://127.0.0.1:41234/auth/callback', 'https://rem-sync.shettyh.fyi'),
     ).toBe(true)
