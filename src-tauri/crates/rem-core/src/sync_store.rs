@@ -200,22 +200,8 @@ impl Collection {
             bump_sync_revision(&transaction)?;
         }
 
-        let mut missing_asset_hashes = Vec::new();
-        for hash in referenced_assets {
-            let present: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM assets WHERE hash = ?1)",
-                [&hash],
-                |row| row.get(0),
-            )?;
-            if !present {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO pending_asset_downloads(hash) VALUES (?1)",
-                    [&hash],
-                )?;
-                missing_asset_hashes.push(hash);
-            }
-        }
-        missing_asset_hashes.sort();
+        let missing_asset_hashes =
+            reconcile_pending_asset_downloads(&transaction, &referenced_assets, mutated)?;
 
         transaction.commit()?;
         Ok(ApplyRemoteResult {
@@ -586,22 +572,8 @@ impl Collection {
             bump_sync_revision(&transaction)?;
         }
 
-        let mut missing_asset_hashes = Vec::new();
-        for hash in referenced_assets {
-            let present: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM assets WHERE hash = ?1)",
-                [&hash],
-                |row| row.get(0),
-            )?;
-            if !present {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO pending_asset_downloads(hash) VALUES (?1)",
-                    [&hash],
-                )?;
-                missing_asset_hashes.push(hash);
-            }
-        }
-        missing_asset_hashes.sort();
+        let missing_asset_hashes =
+            reconcile_pending_asset_downloads(&transaction, &referenced_assets, mutated)?;
 
         transaction.commit()?;
         Ok(ApplyBootstrapResult {
@@ -672,6 +644,21 @@ impl Collection {
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(hashes)
+    }
+
+    /// Remove a hash from `pending_asset_downloads` (e.g. when the sync server reports HTTP 404).
+    pub fn remove_pending_asset_download(&self, hash: &str) -> Result<bool, CollectionError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let transaction = write_transaction(&mut connection)?;
+        let deleted = transaction.execute(
+            "DELETE FROM pending_asset_downloads WHERE hash = ?1",
+            [hash],
+        )?;
+        transaction.commit()?;
+        Ok(deleted > 0)
     }
 
     pub fn put_remote_asset(
@@ -1846,6 +1833,73 @@ pub(crate) fn tombstone_from_row(row: &Row<'_>) -> rusqlite::Result<Tombstone> {
         kind,
         deleted_at: row.get(2)?,
     })
+}
+
+fn reconcile_pending_asset_downloads(
+    transaction: &Transaction<'_>,
+    referenced_assets: &HashSet<String>,
+    mutated: bool,
+) -> Result<Vec<String>, CollectionError> {
+    let mut missing_asset_hashes = Vec::new();
+    if referenced_assets.is_empty() && !mutated {
+        return Ok(missing_asset_hashes);
+    }
+
+    // Only queue/retain downloads for assets still referenced by live cards after
+    // applying the entire batch, so historical ops for later-edited or deleted cards
+    // never trigger 404 asset fetches.
+    let mut live_card_assets = HashSet::new();
+    {
+        let mut stmt = transaction.prepare("SELECT front, back FROM cards")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (front, back) in rows {
+            live_card_assets.extend(asset_refs(&front));
+            live_card_assets.extend(asset_refs(&back));
+        }
+    }
+
+    if mutated {
+        let queued: Vec<String> = {
+            let mut stmt = transaction.prepare("SELECT hash FROM pending_asset_downloads")?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for hash in queued {
+            if !live_card_assets.contains(&hash) {
+                transaction.execute(
+                    "DELETE FROM pending_asset_downloads WHERE hash = ?1",
+                    [&hash],
+                )?;
+            }
+        }
+    }
+
+    for hash in referenced_assets {
+        if !live_card_assets.contains(hash) {
+            continue;
+        }
+        let present: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM assets WHERE hash = ?1)",
+            [hash],
+            |row| row.get(0),
+        )?;
+        if !present {
+            transaction.execute(
+                "INSERT OR IGNORE INTO pending_asset_downloads(hash) VALUES (?1)",
+                [hash],
+            )?;
+            missing_asset_hashes.push(hash.clone());
+        }
+    }
+
+    missing_asset_hashes.sort();
+    Ok(missing_asset_hashes)
 }
 
 /// Extract all `asset:<sha256>` hashes referenced in a markdown string.

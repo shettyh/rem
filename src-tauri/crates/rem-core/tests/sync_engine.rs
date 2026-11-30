@@ -1085,3 +1085,109 @@ fn undo_before_sync_retracts_unsent_review_op_so_peer_never_sees_phantom_review(
         1
     );
 }
+
+#[test]
+fn sweep_orphan_assets_preserves_assets_referenced_in_sync_outbox() {
+    let (_tmp, col) = open_collection();
+    col.enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+
+    let deck = col.create_deck("Media", 1_010).unwrap();
+    let asset = col
+        .put_asset(b"pending-outbox-img", "image/png", 1_020)
+        .unwrap();
+    let card = col
+        .create_card(
+            &deck.id,
+            &format!("![img](asset:{})", asset.hash),
+            "Back",
+            vec![],
+            1_030,
+        )
+        .unwrap();
+
+    // Delete the card before syncing: `cards` no longer references `asset`, but `sync_outbox`
+    // still contains the CardCreate op referencing `asset`.
+    col.delete_card(&card.id, 1_040).unwrap();
+    assert_eq!(col.sweep_orphan_assets().unwrap(), 0);
+    assert!(col.get_asset(&asset.hash).unwrap().is_some());
+
+    // Once the outbox ops are acknowledged and removed, sweeping frees the orphan asset cleanly.
+    let op_ids: Vec<String> = col
+        .pending_outbox_ops(50)
+        .unwrap()
+        .into_iter()
+        .map(|op| op.op_id)
+        .collect();
+    col.apply_remote_ops(&[], &op_ids, 10).unwrap();
+    assert_eq!(col.pending_outbox_count().unwrap(), 0);
+
+    assert_eq!(col.sweep_orphan_assets().unwrap(), 1);
+    assert!(col.get_asset(&asset.hash).unwrap().is_none());
+}
+
+#[test]
+fn apply_remote_ops_only_queues_live_card_assets_and_prunes_stale_pending_downloads() {
+    let (_ta, dev_a) = open_collection();
+    let (_tb, dev_b) = open_collection();
+    let mut server = FakeSyncServer::default();
+
+    dev_a
+        .enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+    dev_b
+        .enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+
+    let h_replaced = "1".repeat(64);
+    let h_live = "2".repeat(64);
+    let h_deleted = "3".repeat(64);
+
+    let deck = dev_a.create_deck("Media History", 1_010).unwrap();
+    let c1 = dev_a
+        .create_card(
+            &deck.id,
+            &format!("![old](asset:{h_replaced})"),
+            "Back 1",
+            vec![],
+            1_020,
+        )
+        .unwrap();
+    dev_a
+        .update_card(
+            &c1.id,
+            CardPatch {
+                front: Some(format!("![live](asset:{h_live})")),
+                ..CardPatch::default()
+            },
+            1_030,
+        )
+        .unwrap();
+    let c2 = dev_a
+        .create_card(
+            &deck.id,
+            &format!("![gone](asset:{h_deleted})"),
+            "Back 2",
+            vec![],
+            1_040,
+        )
+        .unwrap();
+    dev_a.delete_card(&c2.id, 1_050).unwrap();
+
+    // Push all ops from A and pull them in a single batch on fresh Device B.
+    server.push_and_pull(&dev_a);
+    let pulled = server.push_and_pull(&dev_b);
+
+    // Only `h_live` (still referenced by live card `c1`) is queued; historical/deleted refs are skipped.
+    assert_eq!(pulled.missing_asset_hashes, vec![h_live.clone()]);
+    assert_eq!(
+        dev_b.list_pending_asset_downloads().unwrap(),
+        vec![h_live.clone()]
+    );
+
+    // If A later deletes `c1`, pulling the delete prunes `h_live` from pending_asset_downloads.
+    dev_a.delete_card(&c1.id, 1_060).unwrap();
+    server.push_and_pull(&dev_a);
+    server.push_and_pull(&dev_b);
+    assert!(dev_b.list_pending_asset_downloads().unwrap().is_empty());
+}

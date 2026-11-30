@@ -379,7 +379,17 @@ fn download_one_asset(
     if collection.get_asset(hash)?.is_some() {
         return Ok(0);
     }
-    let downloaded = transport.get_asset(hash)?;
+    let downloaded = match transport.get_asset(hash) {
+        Ok(asset) => asset,
+        Err(SyncError::Http { status: 404, .. }) => {
+            // Asset does not exist on the sync server (e.g. swept before upload or GC'd).
+            // Drop from pending_asset_downloads so one missing media file never bricks
+            // syncing for the rest of the collection.
+            collection.remove_pending_asset_download(hash)?;
+            return Ok(0);
+        }
+        Err(err) => return Err(err),
+    };
     collection.put_remote_asset(hash, &downloaded.mime, &downloaded.bytes, now)?;
     Ok(1)
 }

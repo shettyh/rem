@@ -81,6 +81,17 @@ impl Collection {
                 referenced.extend(asset_refs(&back));
             }
         }
+        {
+            // Preserve assets still referenced by pending sync_outbox ops so they can be
+            // uploaded before those ops are pushed to the sync server.
+            let mut statement = transaction.prepare("SELECT payload_json FROM sync_outbox")?;
+            let payloads = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for payload in payloads {
+                referenced.extend(asset_refs(&payload));
+            }
+        }
         let hashes = {
             let mut statement = transaction.prepare("SELECT hash FROM assets")?;
             let hashes = statement

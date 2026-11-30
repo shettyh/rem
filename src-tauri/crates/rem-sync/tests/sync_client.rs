@@ -1072,3 +1072,61 @@ fn sign_out_offline_edits_and_reviews_sync_on_reconnect() {
     assert_eq!(card_b.scheduling.reps, 1);
     assert_eq!(dev_b.list_review_logs(&deck.id).unwrap().len(), 1);
 }
+
+#[test]
+fn missing_remote_asset_404_is_cleared_without_blocking_sync_or_other_assets() {
+    let (_ta, dev_a) = open_collection();
+    let (_tb, dev_b) = open_collection();
+    let transport = MockTransport::default();
+
+    dev_a
+        .enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+    dev_b
+        .enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+
+    let deck = dev_a.create_deck("Mixed Media", 1_010).unwrap();
+    let valid_asset = dev_a
+        .put_asset(b"valid-image-bytes", "image/png", 1_020)
+        .unwrap();
+    let missing_hash = "d".repeat(64);
+
+    // Card 1 references a dead/missing asset hash not stored on dev_a (so server returns 404).
+    // Card 2 references a valid uploaded asset.
+    dev_a
+        .create_card(
+            &deck.id,
+            &format!("![missing](asset:{missing_hash})"),
+            "Back missing",
+            vec![],
+            1_030,
+        )
+        .unwrap();
+    dev_a
+        .create_card(
+            &deck.id,
+            &format!("![valid](asset:{})", valid_asset.hash),
+            "Back valid",
+            vec![],
+            1_040,
+        )
+        .unwrap();
+
+    sync_collection(&dev_a, &transport, 2_000).unwrap();
+
+    // Fresh Device B logs in and syncs: the 404 on `missing_hash` must NOT fail sync or prevent
+    // `valid_asset` from downloading, and `missing_hash` must be cleared from pending downloads.
+    let report = sync_collection(&dev_b, &transport, 2_100).unwrap();
+    assert_eq!(report.downloaded_assets, 1);
+    assert_eq!(
+        dev_b.get_asset(&valid_asset.hash).unwrap().unwrap().bytes,
+        b"valid-image-bytes"
+    );
+    assert!(dev_b.get_asset(&missing_hash).unwrap().is_none());
+    assert!(dev_b.list_pending_asset_downloads().unwrap().is_empty());
+
+    // Subsequent syncs succeed cleanly with zero retries on the missing hash.
+    let second = sync_collection(&dev_b, &transport, 2_200).unwrap();
+    assert_eq!(second.downloaded_assets, 0);
+}
