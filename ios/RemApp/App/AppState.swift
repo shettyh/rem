@@ -177,15 +177,25 @@ final class AppState {
         case .settings:
             sidebarSelection = .settings
         case .search:
-            if !globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                isGlobalSearchPresented = true
+            if sidebarSelection == nil {
+                sidebarSelection = .today
+            } else if case .deck(let id) = sidebarSelection, !deckExists(id) {
+                sidebarSelection = .today
             }
+            isGlobalSearchPresented = true
         }
     }
 
     /// Synchronizes compact-width `TabView` / `DecksView` navigation path when transitioning
     /// from regular width (e.g. folding iPhone Duo or entering iPad Slide Over).
     func syncForCompactWidth() {
+        if isGlobalSearchPresented {
+            isGlobalSearchPresented = false
+            if selectedTab != .search {
+                selectedTab = .search
+            }
+            return
+        }
         if case .deck(let deckId) = sidebarSelection, deckExists(deckId) {
             activeDeckId = deckId
             if selectedTab != .decks {
@@ -676,11 +686,29 @@ final class AppState {
 
     @discardableResult
     func ingestPendingShareCaptures(
-        from container: RemSharedContainer? = RemSharedContainer.live(),
         refreshIfChanged: Bool = true
     ) async -> ShareCaptureIngestionResult {
+        await performShareCaptureIngestion(refreshIfChanged: refreshIfChanged) {
+            try await store.ingestPendingShareCaptures()
+        }
+    }
+
+    @discardableResult
+    func ingestPendingShareCaptures(
+        from container: RemSharedContainer?,
+        refreshIfChanged: Bool = true
+    ) async -> ShareCaptureIngestionResult {
+        await performShareCaptureIngestion(refreshIfChanged: refreshIfChanged) {
+            try await store.ingestPendingShareCaptures(from: container)
+        }
+    }
+
+    private func performShareCaptureIngestion(
+        refreshIfChanged: Bool,
+        ingest: () async throws -> ShareCaptureIngestionResult
+    ) async -> ShareCaptureIngestionResult {
         do {
-            let result = try await store.ingestPendingShareCaptures(from: container)
+            let result = try await ingest()
             if result.createdCards > 0 {
                 hasDismissedOnboarding = true
                 if refreshIfChanged {
