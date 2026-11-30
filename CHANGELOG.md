@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (2026-11-30)
+
+## What's Changed
+* feat: .apkg OS handoff, CJK search, iPad/iPhone Duo, WidgetKit, and Share Sheet by @shettyh in https://github.com/shettyh/rem/pull/313
+* test(ios,core,ci): add iPad/Duo UI guardrails, RemAppUITests, and adversarial DB schema tests by @shettyh in https://github.com/shettyh/rem/pull/316
+* feat(ios): unify iPhone, Duo, and iPad editor and image occlusion toolbar by @shettyh in https://github.com/shettyh/rem/pull/315
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.0.1...v1.1.0
+
 ## 1.0.1 (2026-11-29)
 
 ## What's Changed

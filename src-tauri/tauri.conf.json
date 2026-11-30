@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "rem",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "identifier": "com.shettyh.rem",
   "build": {
     "frontendDist": "../dist",
@@ -52,7 +52,9 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["apkg"],
+        "ext": [
+          "apkg"
+        ],
         "name": "Anki Deck Package",
         "description": "Anki Deck Package (.apkg)",
         "role": "Viewer",
@@ -60,7 +62,9 @@
         "mimeType": "application/vnd.anki.apkg"
       },
       {
-        "ext": ["colpkg"],
+        "ext": [
+          "colpkg"
+        ],
         "name": "Anki Collection Package",
         "description": "Anki Collection Package (.colpkg)",
         "role": "Viewer",
