@@ -11,6 +11,7 @@ import {
   cleanupExpiredRecords,
   REVOKED_REFRESH_TOKEN_RETENTION_MS,
 } from '../src/maintenance'
+import { REFRESH_ROTATION_GRACE_MS } from '../src/oauth'
 import type { Env } from '../src/types'
 
 const TEST_ENV = env as unknown as Env
@@ -1034,5 +1035,235 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
         .all<{ token_hash: string }>()
     ).results.map((r) => r.token_hash)
     expect(remainingTokens).toEqual(['rt_active', 'rt_revoked_recent'])
+  })
+
+  it('allows same-device grace-window retry after rotation while revoking on cross-device, expired-grace, or post-logout replay', async () => {
+    // 1. Same-device retry within grace window succeeds and keeps the sibling token valid.
+    const session = await completeGoogleLogin({
+      sub: 'google-sub-grace',
+      email: 'grace@example.com',
+    })
+    const initialRt = session.refreshToken
+
+    const firstRefresh = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: initialRt, deviceId: 'dev-mac-1' }),
+    })
+    expect(firstRefresh.status).toBe(200)
+    const firstRotated = (await firstRefresh.json()) as typeof session
+    expect(firstRotated.refreshToken).not.toBe(initialRt)
+
+    // Simulated dropped response / concurrent same-device retry with the just-rotated token.
+    const graceRetry = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: initialRt, deviceId: 'dev-mac-1' }),
+    })
+    expect(graceRetry.status).toBe(200)
+    const graceRotated = (await graceRetry.json()) as typeof session
+    expect(graceRotated.refreshToken).not.toBe(initialRt)
+    expect(graceRotated.refreshToken).not.toBe(firstRotated.refreshToken)
+
+    // Both the first rotated token AND the grace sibling remain usable so whichever won the write works.
+    const followUp = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: firstRotated.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(followUp.status).toBe(200)
+    const afterFollowUp = (await followUp.json()) as typeof session
+
+    // 2. Different deviceId replaying a rotated token within grace still revokes the entire family.
+    const crossDeviceReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: firstRotated.refreshToken, deviceId: 'dev-attacker-99' }),
+    })
+    expect(crossDeviceReplay.status).toBe(401)
+    expect(await crossDeviceReplay.json()).toEqual({ error: 'refresh_token_reused' })
+
+    const revokedAfterCrossDevice = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: afterFollowUp.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(revokedAfterCrossDevice.status).toBe(401)
+
+    // 3. Same-device replay AFTER grace window expires still revokes the entire family.
+    const session2 = await completeGoogleLogin({
+      sub: 'google-sub-grace-expired',
+      email: 'grace2@example.com',
+    })
+    const refresh2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(refresh2.status).toBe(200)
+    const rotated2 = (await refresh2.json()) as typeof session
+
+    const oldHash = await sha256Hex(new TextEncoder().encode(session2.refreshToken))
+    await TEST_ENV.DB!.prepare('UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2')
+      .bind(Date.now() - REFRESH_ROTATION_GRACE_MS - 5_000, oldHash)
+      .run()
+
+    const lateReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(lateReplay.status).toBe(401)
+    expect(await lateReplay.json()).toEqual({ error: 'refresh_token_reused' })
+
+    const familyDead = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: rotated2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(familyDead.status).toBe(401)
+
+    // 4. Same-device replay immediately after explicit logout is rejected (no active successor).
+    const session3 = await completeGoogleLogin({
+      sub: 'google-sub-grace-logout',
+      email: 'grace3@example.com',
+    })
+    const logoutResp = await callWorker('https://sync.example.com/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session3.refreshToken }),
+    })
+    expect(logoutResp.status).toBe(200)
+
+    const replayAfterLogout = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session3.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(replayAfterLogout.status).toBe(401)
+    expect(await replayAfterLogout.json()).toEqual({ error: 'refresh_token_reused' })
+  })
+
+  it('prunes stale orphaned grace siblings, throttles same-device grace bursts with 429 without revoking family, and catches cross-device active takeover', async () => {
+    // 1. Same-device grace burst hitting MAX_ACTIVE_FAMILY_TOKENS returns 429 WITHOUT revoking the family.
+    const session = await completeGoogleLogin({
+      sub: 'google-sub-grace-burst',
+      email: 'burst@example.com',
+    })
+    const first = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(first.status).toBe(200)
+    const rotated1 = (await first.json()) as typeof session
+
+    const grace1 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(grace1.status).toBe(200)
+    const sibling1 = (await grace1.json()) as typeof session
+
+    const grace2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(grace2.status).toBe(200)
+    const sibling2 = (await grace2.json()) as typeof session
+
+    // 4th same-device request within grace hits active cap -> 429 (NOT 401 family revocation).
+    const grace3 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(grace3.status).toBe(429)
+    expect(await grace3.json()).toEqual({ error: 'too_many_refresh_attempts' })
+
+    // 2. Age orphaned siblings (rotated1, sibling1) past the grace window, then rotate sibling2:
+    //    orphaned siblings must be pruned so active count returns to 1 and future grace works!
+    const rotated1Hash = await sha256Hex(new TextEncoder().encode(rotated1.refreshToken))
+    const sibling1Hash = await sha256Hex(new TextEncoder().encode(sibling1.refreshToken))
+    const oldCreatedAt = Date.now() - REFRESH_ROTATION_GRACE_MS - 10_000
+    await TEST_ENV.DB!.prepare(
+      'UPDATE refresh_tokens SET created_at = ?1 WHERE token_hash IN (?2, ?3)',
+    )
+      .bind(oldCreatedAt, rotated1Hash, sibling1Hash)
+      .run()
+
+    const normalNext = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sibling2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(normalNext.status).toBe(200)
+    const afterPrune = (await normalNext.json()) as typeof session
+
+    // A new grace retry on sibling2 succeeds (proving orphaned siblings didn't permanently exhaust cap).
+    const freshGrace = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sibling2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(freshGrace.status).toBe(200)
+
+    // Replaying a pruned orphan immediately revokes the family (cannot abuse grace on pruned orphans).
+    const orphanReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: rotated1.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(orphanReplay.status).toBe(401)
+    expect(await orphanReplay.json()).toEqual({ error: 'refresh_token_reused' })
+
+    const deadAfterOrphanReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: afterPrune.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(deadAfterOrphanReplay.status).toBe(401)
+
+    // 3. Cross-device active rotation followed by victim's grace retry detects compromise and revokes family.
+    const session2 = await completeGoogleLogin({
+      sub: 'google-sub-cross-takeover',
+      email: 'takeover@example.com',
+    })
+    const attackerRotate = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-attacker-99' }),
+    })
+    expect(attackerRotate.status).toBe(200)
+    const attackerTokens = (await attackerRotate.json()) as typeof session
+
+    const victimRetry = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(victimRetry.status).toBe(401)
+    expect(await victimRetry.json()).toEqual({ error: 'refresh_token_reused' })
+
+    const attackerRevoked = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: attackerTokens.refreshToken, deviceId: 'dev-attacker-99' }),
+    })
+    expect(attackerRevoked.status).toBe(401)
+
+    // 4. Non-string deviceId never triggers a 500 crash.
+    const session3 = await completeGoogleLogin({
+      sub: 'google-sub-nonstring-dev',
+      email: 'nonstring@example.com',
+    })
+    const weirdDevice = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session3.refreshToken, deviceId: 12345 }),
+    })
+    expect(weirdDevice.status).toBe(200)
   })
 })

@@ -179,7 +179,7 @@ struct RemApp: App {
                     }
                     if state.syncStatus?.signedIn == true {
                         await state.refreshAccount(triggerSyncIfUnlocked: false)
-                        if !state.isSyncPaused {
+                        if !state.isSyncPaused && !state.needsReauth {
                             await state.syncNow(silent: true)
                         }
                     }
@@ -324,7 +324,9 @@ struct RootContainerView: View {
                 Task {
                     await appState.ingestPendingShareCaptures(refreshIfChanged: false)
                     await appState.refreshAll()
-                    if appState.isSyncPaused {
+                    if appState.needsReauth {
+                        // Wait for user to reconnect instead of repeating failed token refreshes.
+                    } else if appState.isSyncPaused {
                         await appState.refreshAccount(triggerSyncIfUnlocked: true)
                     } else {
                         await appState.syncNow(silent: true)

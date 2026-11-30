@@ -1,7 +1,12 @@
 use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 use rem_core::{Collection, CollectionError, SyncMode};
+use sha2::{Digest, Sha256};
 
 use crate::auth_client::{AuthClient, HttpAuthClient};
 use crate::client::{sync_collection, SyncReport};
@@ -72,6 +77,7 @@ pub fn prepare_poke_auth_with_client(
 
     if force_refresh || creds.needs_refresh(now_ms, TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
+            collection,
             store,
             auth_client,
             &server_url,
@@ -221,6 +227,7 @@ where
 
     if creds.needs_refresh(now_ms, TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
+            collection,
             store,
             auth_client,
             &server_url,
@@ -236,6 +243,7 @@ where
         Ok(report) => Ok(report),
         Err(SyncError::Unauthorized) if creds.refresh_token().is_some() => {
             let refreshed = refresh_and_persist(
+                collection,
                 store,
                 auth_client,
                 &server_url,
@@ -322,6 +330,7 @@ pub fn delete_cloud_account_with_client(
 
     if creds.needs_refresh(now_ms, TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
+            collection,
             store,
             auth_client,
             &server_url,
@@ -336,6 +345,7 @@ pub fn delete_cloud_account_with_client(
         Ok(()) => {}
         Err(SyncError::Unauthorized) if creds.refresh_token().is_some() => {
             let refreshed = refresh_and_persist(
+                collection,
                 store,
                 auth_client,
                 &server_url,
@@ -511,6 +521,7 @@ where
 
     if creds.needs_refresh(now_ms, TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
+            collection,
             store,
             auth_client,
             &server_url,
@@ -525,6 +536,7 @@ where
         Ok(value) => Ok(value),
         Err(SyncError::Unauthorized) if creds.refresh_token().is_some() => {
             let refreshed = refresh_and_persist(
+                collection,
                 store,
                 auth_client,
                 &server_url,
@@ -539,19 +551,84 @@ where
     }
 }
 
-fn refresh_lock_for(server_url: &str, account_id: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    let key = format!(
+fn refresh_lock_key(server_url: &str, account_id: &str) -> String {
+    format!(
         "{}|{}",
         normalize_server_url(server_url).to_lowercase(),
         account_id.trim()
-    );
+    )
+}
+
+fn refresh_lock_for(server_url: &str, account_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = refresh_lock_key(server_url, account_id);
     let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
+/// Acquire an exclusive advisory OS file lock next to the collection's SQLite database so
+/// separate processes sharing the same Keychain entry (e.g. Desktop app + `rem` CLI) never
+/// race on single-use refresh token rotation.
+fn acquire_cross_process_refresh_lock(
+    collection: &Collection,
+    server_url: &str,
+    account_id: &str,
+) -> Option<File> {
+    let db_path = collection.path();
+    if db_path.as_os_str().is_empty() || db_path == Path::new(":memory:") {
+        return None;
+    }
+    let parent = match db_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return None;
+    }
+    let digest = Sha256::digest(refresh_lock_key(server_url, account_id).as_bytes());
+    let mut hex_prefix = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex_prefix, "{byte:02x}");
+    }
+    let lock_path = parent.join(format!(".rem-sync-refresh-{hex_prefix}.lock"));
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+fn save_credentials_with_retry(
+    store: &dyn CredentialStore,
+    server_url: &str,
+    account_id: &str,
+    updated: &StoredCredentials,
+) -> Result<(), SyncError> {
+    const BACKOFFS_MS: [u64; 2] = [50, 150];
+    let mut last_err = None;
+    for attempt in 0..=BACKOFFS_MS.len() {
+        match store.save(server_url, account_id, updated) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if let Some(&delay_ms) = BACKOFFS_MS.get(attempt) {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| SyncError::CredentialStore("failed to save credentials".into())))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn refresh_and_persist(
+    collection: &Collection,
     store: &dyn CredentialStore,
     auth_client: &dyn AuthClient,
     server_url: &str,
@@ -565,11 +642,13 @@ fn refresh_and_persist(
     };
 
     let lock = refresh_lock_for(server_url, account_id);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _cross_process_guard =
+        acquire_cross_process_refresh_lock(collection, server_url, account_id);
 
-    // Re-check persisted credentials after acquiring the lock: another concurrent
-    // request may have already rotated the single-use refresh token. Reusing the
-    // stale token would trigger server-side reuse detection and revoke the session.
+    // Re-check persisted credentials after acquiring both locks: another thread or process
+    // (such as `rem` CLI alongside Desktop) may have already rotated the single-use refresh
+    // token. Reusing the stale token could trigger server-side reuse detection.
     let latest_creds = match store.load(server_url, account_id)? {
         Some(current) => {
             let rotated = current.refresh_token() != Some(stale_refresh)
@@ -596,6 +675,22 @@ fn refresh_and_persist(
             "refreshed token belonged to a different account".into(),
         ));
     }
-    store.save(server_url, account_id, &updated)?;
+
+    // Re-check store before saving: if the user signed out or completed a fresh OAuth sign-in
+    // while the refresh HTTP request was in flight, avoid resurrecting deleted credentials or
+    // clobbering the newer login.
+    match store.load(server_url, account_id) {
+        Ok(None) => {
+            return Err(SyncError::NotAuthenticated(
+                "credentials were removed during token refresh".into(),
+            ));
+        }
+        Ok(Some(current)) if current.refresh_token() != Some(refresh_token) => {
+            return Ok(current);
+        }
+        Ok(Some(_)) | Err(_) => {}
+    }
+
+    save_credentials_with_retry(store, server_url, account_id, &updated)?;
     Ok(updated)
 }

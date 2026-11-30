@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const EVENT_SYNC_STATE_CHANGED: &str = "sync:state-changed";
 pub const EVENT_STORAGE_REMOTE_APPLIED: &str = "storage:remote-applied";
+const SESSION_EXPIRED_MESSAGE: &str = "Your cloud session expired. Sign in again to reconnect.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +42,7 @@ pub struct SyncStatusSnapshot {
     pub pending_outbox: u64,
     pub last_synced_at: Option<i64>,
     pub last_error: Option<String>,
+    pub needs_reauth: bool,
     pub subscription_required: bool,
     pub upgrade_url: Option<String>,
     pub entitlement: Option<EntitlementInfo>,
@@ -72,6 +74,7 @@ struct SyncRuntimeState {
     activity: Option<SyncActivity>,
     last_synced_at: Option<i64>,
     last_error: Option<String>,
+    needs_reauth: bool,
     subscription_required: bool,
     upgrade_url: Option<String>,
     entitlement: Option<EntitlementInfo>,
@@ -145,6 +148,7 @@ impl SyncManager {
             pending_outbox,
             last_synced_at: rt.last_synced_at,
             last_error: rt.last_error.clone(),
+            needs_reauth: rt.needs_reauth && stored.is_some(),
             subscription_required: rt.subscription_required,
             upgrade_url: rt.upgrade_url.clone(),
             entitlement: rt.entitlement.clone(),
@@ -235,7 +239,7 @@ impl SyncManager {
 
         let (old_handle, next_gen) = match self.runtime.lock() {
             Ok(mut rt) => {
-                if !should_run || rt.is_sync_paused() {
+                if !should_run || rt.is_sync_paused() || rt.needs_reauth {
                     rt.poke_generation = rt.poke_generation.wrapping_add(1);
                     let old = rt.poke_listener.take();
                     let was_connected = rt.poke_connected;
@@ -249,7 +253,7 @@ impl SyncManager {
                     }
                     return;
                 }
-                if rt.poke_listener.is_some() && !force_restart {
+                if rt.poke_listener.as_ref().is_some_and(|h| !h.is_finished()) && !force_restart {
                     return;
                 }
                 rt.poke_generation = rt.poke_generation.wrapping_add(1);
@@ -299,6 +303,15 @@ impl SyncManager {
                         }
                     }
                 }
+                PokeEvent::SessionExpired => {
+                    if manager.stop_poke_listener_for_gen(next_gen) {
+                        manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
+                        let collection = app_for_events.state::<Collection>();
+                        if let Ok(snap) = manager.snapshot(&collection) {
+                            emit_status(&app_for_events, &snap);
+                        }
+                    }
+                }
                 PokeEvent::Poke { latest_seq } => {
                     let collection = app_for_events.state::<Collection>();
                     let local_seq = collection.sync_state().map(|s| s.last_seq).unwrap_or(0);
@@ -324,17 +337,23 @@ impl SyncManager {
                     tauri::async_runtime::spawn_blocking(move || {
                         let collection = app_sub.state::<Collection>();
                         let manager = app_sub.state::<SyncManager>();
-                        manager.stop_poke_listener_for_gen(next_gen);
+                        if !manager.stop_poke_listener_for_gen(next_gen) {
+                            return;
+                        }
                         let store = KeyringCredentialStore;
-                        if let Ok(profile) =
-                            fetch_account_authenticated(&collection, &store, now_millis())
-                        {
-                            manager.record_account_profile(&profile);
-                        } else {
-                            manager.record_subscription_required(
-                                "Active rem Cloud subscription required for sync.".to_owned(),
-                                None,
-                            );
+                        match fetch_account_authenticated(&collection, &store, now_millis()) {
+                            Ok(profile) => {
+                                manager.record_account_profile(&profile);
+                            }
+                            Err(SyncError::Unauthorized) => {
+                                manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
+                            }
+                            Err(_) => {
+                                manager.record_subscription_required(
+                                    "Active rem Cloud subscription required for sync.".to_owned(),
+                                    None,
+                                );
+                            }
                         }
                         if let Ok(snap) = manager.snapshot(&collection) {
                             emit_status(&app_sub, &snap);
@@ -380,6 +399,7 @@ impl SyncManager {
             rt.entitlement = profile.entitlement.clone();
             rt.subscription_required = !sync_enabled;
             rt.upgrade_url = profile.upgrade_url.clone();
+            rt.needs_reauth = false;
             if sync_enabled
                 || matches!(
                     profile.entitlement.as_ref().map(|e| e.state),
@@ -402,10 +422,27 @@ impl SyncManager {
         }
     }
 
+    fn record_session_expired(&self, message: String) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.activity = Some(SyncActivity::Error);
+            rt.last_error = Some(message);
+            rt.needs_reauth = true;
+        }
+    }
+
+    fn clear_needs_reauth(&self) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.needs_reauth = false;
+            rt.last_error = None;
+            rt.activity = Some(SyncActivity::Idle);
+        }
+    }
+
     fn record_subscription_required(&self, message: String, upgrade_url: Option<String>) {
         if let Ok(mut rt) = self.runtime.lock() {
             rt.activity = Some(SyncActivity::Idle);
             rt.last_error = Some(message);
+            rt.needs_reauth = false;
             rt.subscription_required = true;
             rt.upgrade_url = upgrade_url;
         }
@@ -416,6 +453,7 @@ impl SyncManager {
             rt.activity = Some(SyncActivity::Idle);
             rt.last_synced_at = Some(now);
             rt.last_error = None;
+            rt.needs_reauth = false;
             rt.subscription_required = false;
             rt.upgrade_url = None;
         }
@@ -425,6 +463,7 @@ impl SyncManager {
         if let Ok(mut rt) = self.runtime.lock() {
             rt.activity = Some(SyncActivity::Idle);
             rt.last_error = None;
+            rt.needs_reauth = false;
             rt.subscription_required = false;
             rt.upgrade_url = None;
             rt.entitlement = None;
@@ -461,11 +500,26 @@ fn should_trigger_poke_sync(poke_latest_seq: u64, local_last_seq: u64) -> bool {
 
 fn format_sync_error(err: &SyncError) -> String {
     match err {
-        SyncError::Unauthorized => {
-            "Your cloud session expired. Sign out and sign in again to reconnect.".to_owned()
-        }
+        SyncError::Unauthorized => SESSION_EXPIRED_MESSAGE.to_owned(),
         other => other.to_string(),
     }
+}
+
+fn handle_command_auth_error(
+    app: &AppHandle,
+    collection: &Collection,
+    manager: &SyncManager,
+    err: &SyncError,
+) -> String {
+    let msg = format_sync_error(err);
+    if matches!(err, SyncError::Unauthorized) {
+        manager.stop_poke_listener();
+        manager.record_session_expired(msg.clone());
+        if let Ok(snap) = manager.snapshot(collection) {
+            emit_status(app, &snap);
+        }
+    }
+    msg
 }
 
 fn emit_status(app: &AppHandle, snapshot: &SyncStatusSnapshot) {
@@ -521,6 +575,15 @@ fn run_sync_with_lock_held(
             }
             Err(message)
         }
+        Err(SyncError::Unauthorized) => {
+            manager.stop_poke_listener();
+            let msg = SESSION_EXPIRED_MESSAGE.to_owned();
+            manager.record_session_expired(msg.clone());
+            if let Ok(snap) = manager.snapshot(collection) {
+                emit_status(app, &snap);
+            }
+            Err(msg)
+        }
         Err(err) => {
             let msg = format_sync_error(&err);
             manager.set_activity(SyncActivity::Error, Some(msg.clone()));
@@ -555,6 +618,7 @@ fn finish_connect(
         reset_existing_binding,
     ) {
         Ok(_) => {
+            manager.clear_needs_reauth();
             // Inspect GET /v1/account first so newly signed-in `state == "none"` accounts land
             // cleanly on activation choices without triggering a spurious 402 sync error.
             if let Ok(profile) = fetch_account_authenticated(collection, &store, now_millis()) {
@@ -733,7 +797,7 @@ pub async fn sync_refresh_account(app: AppHandle) -> Result<SyncStatusSnapshot, 
             .map_err(|_| "sync lock poisoned".to_owned())?;
         let store = KeyringCredentialStore;
         let profile = fetch_account_authenticated(&collection, &store, now_millis())
-            .map_err(|err| format_sync_error(&err))?;
+            .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
         manager.record_account_profile(&profile);
         manager.reconcile_poke_listener(&app, &collection);
         let snap = manager.snapshot(&collection)?;
@@ -755,7 +819,7 @@ pub async fn sync_start_trial(app: AppHandle) -> Result<SyncStatusSnapshot, Stri
             .map_err(|_| "sync lock poisoned".to_owned())?;
         let store = KeyringCredentialStore;
         let profile = start_trial_authenticated(&collection, &store, now_millis())
-            .map_err(|err| format_sync_error(&err))?;
+            .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
         manager.record_account_profile(&profile);
         let can_sync = profile
             .entitlement
@@ -815,8 +879,9 @@ pub async fn sync_open_polar_checkout(app: AppHandle) -> Result<(), String> {
             .lock()
             .map_err(|_| "sync lock poisoned".to_owned())?;
         let store = KeyringCredentialStore;
-        let checkout_url = create_polar_checkout_authenticated(&collection, &store, now_millis())
-            .map_err(|err| format_sync_error(&err))?;
+        let checkout_url =
+            create_polar_checkout_authenticated(&collection, &store, now_millis())
+                .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
         open_system_browser(&checkout_url).map_err(|err| err.to_string())
     })
     .await
@@ -834,7 +899,7 @@ pub async fn sync_open_polar_portal(app: AppHandle) -> Result<(), String> {
             .map_err(|_| "sync lock poisoned".to_owned())?;
         let store = KeyringCredentialStore;
         let portal_url = create_polar_portal_authenticated(&collection, &store, now_millis())
-            .map_err(|err| format_sync_error(&err))?;
+            .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
         open_system_browser(&portal_url).map_err(|err| err.to_string())
     })
     .await
@@ -853,8 +918,9 @@ pub async fn sync_delete_account(app: AppHandle) -> Result<SyncStatusSnapshot, S
         manager.stop_poke_listener();
         let store = KeyringCredentialStore;
         if let Err(err) = delete_cloud_account(&collection, &store, now_millis()) {
+            let msg = handle_command_auth_error(&app, &collection, &manager, &err);
             manager.reconcile_poke_listener(&app, &collection);
-            return Err(format_sync_error(&err));
+            return Err(msg);
         }
         manager.clear_session_metadata();
         let snap = manager.snapshot(&collection)?;

@@ -102,9 +102,13 @@ function describeEntitlementBadge(
   entitlement: EntitlementInfo | null,
   entState: EntitlementState,
   activity: 'idle' | 'syncing' | 'error',
+  needsReauth = false,
 ): { label: string; className: string } {
   if (activity === 'syncing') {
     return { label: 'Syncing', className: 'settings-badge is-active' }
+  }
+  if (needsReauth) {
+    return { label: 'Sign in required', className: 'settings-badge is-error' }
   }
   const days = daysRemaining(entitlement?.expiresAt ?? null)
   switch (entState) {
@@ -488,6 +492,7 @@ export function SettingsPage() {
   const entState: EntitlementState =
     entitlement?.state ?? (syncStatus?.subscriptionRequired ? 'none' : 'self_hosted')
   const isSyncPaused = entitlement ? !entitlement.syncEnabled : Boolean(syncStatus?.subscriptionRequired)
+  const needsReauth = isCloudConnected && Boolean(syncStatus?.needsReauth)
   const trialDays = entitlement?.trialDays ?? 30
   const priceDisplay = entitlement?.priceDisplay ?? '$5/year'
   const daysLeft = daysRemaining(entitlement?.expiresAt ?? null)
@@ -503,7 +508,7 @@ export function SettingsPage() {
   }, [awaitingCheckoutReturn, entitlement?.state])
 
   const connectedBadge = syncStatus
-    ? describeEntitlementBadge(entitlement, entState, syncStatus.activity)
+    ? describeEntitlementBadge(entitlement, entState, syncStatus.activity, needsReauth)
     : null
   const badgeLabel = isCloudConnected
     ? connectedBadge!.label
@@ -518,6 +523,11 @@ export function SettingsPage() {
 
   const syncStatusDescription = (() => {
     if (!syncStatus) return ''
+    if (needsReauth) {
+      return `Sync paused · Sign in again to reconnect${
+        syncStatus.pendingOutbox > 0 ? ` · ${syncStatus.pendingOutbox} pending` : ''
+      }`
+    }
     if (isSyncPaused) {
       return 'Sync paused · Your local cards remain safe on this device.'
     }
@@ -771,7 +781,104 @@ export function SettingsPage() {
 
             {isCloudConnected && syncStatus && (
               <>
-                {(entState === 'none' ||
+                {needsReauth ? (
+                  <div className="settings-sync-note settings-sync-plan-note" role="alert">
+                    <div className="settings-sync-plan-header">
+                      <div>
+                        <strong>Session expired</strong>
+                        <p>
+                          Your cloud session expired. Local cards stay safe on this device. Sign in
+                          again to resume syncing.
+                        </p>
+                      </div>
+
+                      <div className="settings-inline-actions">
+                        {syncStatus.provider === 'apple' && (
+                          <button
+                            className="btn btn-primary btn-sm btn-oauth"
+                            type="button"
+                            disabled={sync.busy}
+                            onClick={() =>
+                              void handleOAuthSignIn(
+                                'apple',
+                                syncStatus.serverUrl ?? defaultServerUrl,
+                              )
+                            }
+                          >
+                            <AppleMark />
+                            <span>{sync.busy ? 'Waiting for browser…' : 'Reconnect with Apple'}</span>
+                          </button>
+                        )}
+                        {syncStatus.provider === 'google' && (
+                          <button
+                            className="btn btn-primary btn-sm btn-oauth"
+                            type="button"
+                            disabled={sync.busy}
+                            onClick={() =>
+                              void handleOAuthSignIn(
+                                'google',
+                                syncStatus.serverUrl ?? defaultServerUrl,
+                              )
+                            }
+                          >
+                            <GoogleMark />
+                            <span>
+                              {sync.busy ? 'Waiting for browser…' : 'Reconnect with Google'}
+                            </span>
+                          </button>
+                        )}
+                        {syncStatus.provider !== 'apple' &&
+                          syncStatus.provider !== 'google' &&
+                          syncStatus.provider !== 'dev_token' && (
+                            <>
+                              <button
+                                className="btn btn-primary btn-sm btn-oauth"
+                                type="button"
+                                disabled={sync.busy}
+                                onClick={() =>
+                                  void handleOAuthSignIn(
+                                    'apple',
+                                    syncStatus.serverUrl ?? defaultServerUrl,
+                                  )
+                                }
+                              >
+                                <AppleMark />
+                                <span>
+                                  {sync.busy ? 'Waiting for browser…' : 'Reconnect with Apple'}
+                                </span>
+                              </button>
+                              <button
+                                className="btn btn-sm btn-oauth"
+                                type="button"
+                                disabled={sync.busy}
+                                onClick={() =>
+                                  void handleOAuthSignIn(
+                                    'google',
+                                    syncStatus.serverUrl ?? defaultServerUrl,
+                                  )
+                                }
+                              >
+                                <GoogleMark />
+                                <span>
+                                  {sync.busy ? 'Waiting for browser…' : 'Reconnect with Google'}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        {syncStatus.provider === 'dev_token' && (
+                          <button
+                            className="btn btn-primary btn-sm"
+                            type="button"
+                            disabled={sync.busy}
+                            onClick={() => void handleSignOut()}
+                          >
+                            Sign out to update token
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (entState === 'none' ||
                   entState === 'trialing' ||
                   entState === 'past_due' ||
                   entState === 'expired') && (
@@ -856,7 +963,7 @@ export function SettingsPage() {
                     <span>{syncStatusDescription}</span>
                   </div>
                   <div className="settings-inline-actions">
-                    {!isSyncPaused && (
+                    {!isSyncPaused && !needsReauth && (
                       <button
                         className="btn btn-sm"
                         type="button"
@@ -866,7 +973,7 @@ export function SettingsPage() {
                         {syncStatus.activity === 'syncing' ? 'Syncing…' : 'Sync now'}
                       </button>
                     )}
-                    {entState === 'active' && entitlement?.canManageBilling && (
+                    {entState === 'active' && entitlement?.canManageBilling && !needsReauth && (
                       <button
                         className="btn btn-ghost btn-sm"
                         type="button"
@@ -907,9 +1014,12 @@ export function SettingsPage() {
               </>
             )}
 
-            {(syncError || (!isSyncPaused && syncStatus?.lastError) || syncMessage) && (
+            {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
+              (!isSyncPaused && !needsReauth && syncStatus?.lastError) ||
+              syncMessage) && (
               <div className="settings-feedback">
-                {(syncError || (!isSyncPaused && syncStatus?.lastError)) && (
+                {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
+                  (!isSyncPaused && !needsReauth && syncStatus?.lastError)) && (
                   <p className="settings-error" role="alert">
                     {syncError ?? syncStatus?.lastError}
                   </p>

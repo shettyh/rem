@@ -2511,6 +2511,57 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(SyncPokeClient.backoffDelayNanoseconds(attempt: 20), 30_000_000_000)
     }
 
+    @MainActor
+    func testSyncPokeClientStopsAndNotifiesOnAuthExpired() async {
+        let client = SyncPokeClient()
+        let exp = expectation(description: "onAuthExpired called")
+        var authCalls = 0
+
+        client.start(
+            authProvider: { _ in
+                await MainActor.run { authCalls += 1 }
+                throw RemFfiError.NotAuthenticated(message: "Session expired. Please sign in again.")
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                exp.fulfill()
+            }
+        )
+
+        await fulfillment(of: [exp], timeout: 2.0)
+        XCTAssertFalse(client.isRunning)
+        XCTAssertFalse(client.isConnected)
+        XCTAssertEqual(authCalls, 1)
+    }
+
+    @MainActor
+    func testSyncPokeClientIgnoresStaleAuthExpiredAfterStop() async {
+        let client = SyncPokeClient()
+        let started = expectation(description: "authProvider started")
+        let finished = expectation(description: "stale authProvider threw")
+        var expiredCallbacks = 0
+
+        client.start(
+            authProvider: { _ in
+                started.fulfill()
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                finished.fulfill()
+                throw RemFfiError.NotAuthenticated(message: "Session expired. Please sign in again.")
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                expiredCallbacks += 1
+            }
+        )
+
+        await fulfillment(of: [started], timeout: 2.0)
+        client.stop()
+        await fulfillment(of: [finished], timeout: 2.0)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(expiredCallbacks, 0)
+        XCTAssertFalse(client.isRunning)
+    }
+
     func testCardSearchResultMetaAndInDeckRationaleFilter() async throws {
         let (_, store) = try makeTempStore()
 

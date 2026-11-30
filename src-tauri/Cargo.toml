@@ -12,7 +12,7 @@ authors = ["Manjunatha Shetty H"]
 license = "Apache-2.0"
 repository = "https://github.com/shettyh/rem"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

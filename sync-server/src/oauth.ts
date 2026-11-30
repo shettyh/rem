@@ -23,7 +23,10 @@ import type {
 } from './types'
 
 const ACCESS_TOKEN_TTL_SEC = 15 * 60
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000
+/** Allow a same-device retry of a just-rotated refresh token within 60s (dropped response / wake / race). */
+export const REFRESH_ROTATION_GRACE_MS = 60 * 1000
+const MAX_ACTIVE_FAMILY_TOKENS = 3
 const OAUTH_STATE_TTL_SEC = 10 * 60
 const OAUTH_CODE_TTL_MS = 2 * 60 * 1000
 
@@ -557,32 +560,8 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
   }
 
   const now = Date.now()
-  if (row.revoked_at !== null) {
-    // Refresh token reuse detected: revoke the entire token family immediately.
-    await env.DB.prepare(
-      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
-    )
-      .bind(now, row.family_id)
-      .run()
-    return jsonResponse({ error: 'refresh_token_reused' }, 401)
-  }
-
   if (row.expires_at <= now) {
     return jsonResponse({ error: 'refresh_token_expired' }, 401)
-  }
-
-  const revoked = await env.DB.prepare(
-    'UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL',
-  )
-    .bind(now, tokenHash)
-    .run()
-  if ((revoked.meta.changes ?? 0) !== 1) {
-    await env.DB.prepare(
-      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
-    )
-      .bind(now, row.family_id)
-      .run()
-    return jsonResponse({ error: 'refresh_token_reused' }, 401)
   }
 
   const user = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?1')
@@ -597,27 +576,276 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     .bind(row.user_id)
     .first<{ provider: string }>()
 
-  const deviceId = body.deviceId ? normalizeDeviceId(body.deviceId) : row.device_id
-  const tokens = await issueSessionTokens(
+  const hasCallerDeviceId = typeof body.deviceId === 'string' && body.deviceId.trim().length > 0
+  const deviceId = hasCallerDeviceId ? normalizeDeviceId(body.deviceId) : row.device_id
+  const account = {
+    id: user.id,
+    email: user.email,
+    provider: identity?.provider ?? 'unknown',
+  }
+
+  const respondGraceOrReuse = async (
+    targetRow: {
+      token_hash: string
+      family_id: string
+      user_id: string
+      device_id: string
+      expires_at: number
+      revoked_at: number | null
+    },
+    graceNow: number,
+  ): Promise<Response> => {
+    const grace = await issueGraceTokensAtomically(
+      env.DB!,
+      env.JWT_SECRET!,
+      targetRow,
+      body.deviceId,
+      graceNow,
+    )
+    if (grace.status === 'issued') {
+      const response: AuthTokenResponse = {
+        accessToken: grace.accessToken,
+        expiresIn: ACCESS_TOKEN_TTL_SEC,
+        refreshToken: grace.refreshToken,
+        account,
+      }
+      return jsonResponse(response)
+    }
+    if (grace.status === 'rate_limited') {
+      return jsonResponse({ error: 'too_many_refresh_attempts' }, 429)
+    }
+
+    // Refresh token reuse detected outside grace window or from a different/logged-out session:
+    // revoke the entire token family immediately.
+    await env.DB!.prepare(
+      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
+    )
+      .bind(graceNow, targetRow.family_id)
+      .run()
+    return jsonResponse({ error: 'refresh_token_reused' }, 401)
+  }
+
+  if (row.revoked_at !== null) {
+    return respondGraceOrReuse(row, now)
+  }
+
+  const rotated = await rotateSessionTokensAtomically(
     env.DB,
     env.JWT_SECRET,
+    tokenHash,
     row.user_id,
     row.family_id,
     deviceId,
     now,
   )
+  if (!rotated) {
+    // Another request rotated this token concurrently; allow within the same-device grace window.
+    const retryNow = Date.now()
+    const refreshedRow = await env.DB.prepare(
+      `SELECT token_hash, family_id, user_id, device_id, expires_at, revoked_at
+       FROM refresh_tokens WHERE token_hash = ?1`,
+    )
+      .bind(tokenHash)
+      .first<{
+        token_hash: string
+        family_id: string
+        user_id: string
+        device_id: string
+        expires_at: number
+        revoked_at: number | null
+      }>()
+    if (!refreshedRow) {
+      await env.DB.prepare(
+        'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
+      )
+        .bind(retryNow, row.family_id)
+        .run()
+      return jsonResponse({ error: 'refresh_token_reused' }, 401)
+    }
+    return respondGraceOrReuse(refreshedRow, retryNow)
+  }
 
   const response: AuthTokenResponse = {
-    accessToken: tokens.accessToken,
+    accessToken: rotated.accessToken,
     expiresIn: ACCESS_TOKEN_TTL_SEC,
-    refreshToken: tokens.refreshToken,
-    account: {
-      id: user.id,
-      email: user.email,
-      provider: identity?.provider ?? 'unknown',
-    },
+    refreshToken: rotated.refreshToken,
+    account,
   }
   return jsonResponse(response)
+}
+
+type GraceIssuanceResult =
+  | { status: 'issued'; accessToken: string; refreshToken: string }
+  | { status: 'rate_limited' }
+  | { status: 'reused' }
+
+async function issueGraceTokensAtomically(
+  db: D1Database,
+  jwtSecret: string,
+  row: {
+    token_hash: string
+    family_id: string
+    user_id: string
+    device_id: string
+    expires_at: number
+    revoked_at: number | null
+  },
+  rawDeviceId: unknown,
+  nowMs: number,
+): Promise<GraceIssuanceResult> {
+  if (row.revoked_at === null || row.expires_at <= nowMs) return { status: 'reused' }
+  if (typeof rawDeviceId !== 'string' || rawDeviceId.trim().length === 0) {
+    return { status: 'reused' }
+  }
+  const callerDeviceId = normalizeDeviceId(rawDeviceId)
+  if (callerDeviceId === 'unknown' || row.device_id === 'unknown') return { status: 'reused' }
+  if (callerDeviceId !== row.device_id) return { status: 'reused' }
+  if (nowMs - row.revoked_at > REFRESH_ROTATION_GRACE_MS) return { status: 'reused' }
+
+  const nowSec = Math.floor(nowMs / 1000)
+  const accessToken = await signHs256Jwt(
+    {
+      sub: row.user_id,
+      typ: 'access',
+      iat: nowSec,
+      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
+    },
+    jwtSecret,
+  )
+
+  const refreshToken = `rem_rt_${randomToken(32)}`
+  const tokenHash = await sha256HexString(refreshToken)
+
+  // Atomically mint a grace sibling ONLY while:
+  // 1) the presented token is still revoked within the grace window for the same device,
+  // 2) the family still has 1..(MAX_ACTIVE_FAMILY_TOKENS - 1) active tokens (proves not logged out
+  //    or family-revoked and enforces the active sibling cap without TOCTOU), and
+  // 3) no active token in the family belongs to a different device.
+  const insertRes = await db
+    .prepare(
+      `INSERT INTO refresh_tokens(
+         token_hash, family_id, user_id, device_id, expires_at, revoked_at, created_at
+       )
+       SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+       WHERE EXISTS (
+         SELECT 1
+         FROM refresh_tokens
+         WHERE token_hash = ?7
+           AND family_id = ?2
+           AND device_id = ?4
+           AND revoked_at IS NOT NULL
+           AND expires_at > ?6
+           AND (?6 - revoked_at) <= ?8
+       )
+       AND (
+         SELECT COUNT(*)
+         FROM refresh_tokens
+         WHERE family_id = ?2
+           AND revoked_at IS NULL
+           AND expires_at > ?6
+       ) BETWEEN 1 AND ?9
+       AND NOT EXISTS (
+         SELECT 1
+         FROM refresh_tokens
+         WHERE family_id = ?2
+           AND revoked_at IS NULL
+           AND expires_at > ?6
+           AND device_id != ?4
+       )`,
+    )
+    .bind(
+      tokenHash,
+      row.family_id,
+      row.user_id,
+      callerDeviceId,
+      nowMs + REFRESH_TOKEN_TTL_MS,
+      nowMs,
+      row.token_hash,
+      REFRESH_ROTATION_GRACE_MS,
+      MAX_ACTIVE_FAMILY_TOKENS - 1,
+    )
+    .run()
+
+  if ((insertRes.meta.changes ?? 0) === 1) {
+    return { status: 'issued', accessToken, refreshToken }
+  }
+
+  // Distinguish same-device burst hitting MAX_ACTIVE_FAMILY_TOKENS (throttle with 429 without
+  // killing valid siblings) from logout/cross-device/revocation reuse (revoke family + 401).
+  const activeState = await db
+    .prepare(
+      `SELECT
+         COUNT(*) AS active_count,
+         SUM(CASE WHEN device_id != ?3 THEN 1 ELSE 0 END) AS other_device_count
+       FROM refresh_tokens
+       WHERE family_id = ?1 AND revoked_at IS NULL AND expires_at > ?2`,
+    )
+    .bind(row.family_id, nowMs, callerDeviceId)
+    .first<{ active_count: number; other_device_count: number | null }>()
+  const activeCount = Number(activeState?.active_count ?? 0)
+  const otherDeviceCount = Number(activeState?.other_device_count ?? 0)
+  if (activeCount >= MAX_ACTIVE_FAMILY_TOKENS && otherDeviceCount === 0) {
+    return { status: 'rate_limited' }
+  }
+  return { status: 'reused' }
+}
+
+async function rotateSessionTokensAtomically(
+  db: D1Database,
+  jwtSecret: string,
+  previousTokenHash: string,
+  userId: string,
+  familyId: string,
+  deviceId: string,
+  nowMs: number,
+): Promise<{ accessToken: string; refreshToken: string } | null> {
+  const nowSec = Math.floor(nowMs / 1000)
+  const accessToken = await signHs256Jwt(
+    {
+      sub: userId,
+      typ: 'access',
+      iat: nowSec,
+      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
+    },
+    jwtSecret,
+  )
+
+  const refreshToken = `rem_rt_${randomToken(32)}`
+  const tokenHash = await sha256HexString(refreshToken)
+  const orphanCutoffMs = nowMs - REFRESH_ROTATION_GRACE_MS
+  const orphanRevokedAtMs = Math.max(0, orphanCutoffMs - 1)
+  const [revokeRes, insertRes] = await db.batch([
+    db
+      .prepare('UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL')
+      .bind(nowMs, previousTokenHash),
+    db
+      .prepare(
+        `INSERT INTO refresh_tokens(
+           token_hash, family_id, user_id, device_id, expires_at, revoked_at, created_at
+         )
+         SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+         WHERE changes() = 1`,
+      )
+      .bind(tokenHash, familyId, userId, deviceId, nowMs + REFRESH_TOKEN_TTL_MS, nowMs),
+    // Prune older orphaned active siblings from past grace windows once the grace period has
+    // elapsed so they cannot accumulate toward MAX_ACTIVE_FAMILY_TOKENS or stay usable for 90d.
+    db
+      .prepare(
+        `UPDATE refresh_tokens
+         SET revoked_at = ?1
+         WHERE family_id = ?2
+           AND token_hash != ?3
+           AND revoked_at IS NULL
+           AND created_at < ?4
+           AND EXISTS (SELECT 1 FROM refresh_tokens WHERE token_hash = ?3)`,
+      )
+      .bind(orphanRevokedAtMs, familyId, tokenHash, orphanCutoffMs),
+  ])
+
+  if ((revokeRes.meta.changes ?? 0) !== 1 || (insertRes.meta.changes ?? 0) !== 1) {
+    return null
+  }
+  return { accessToken, refreshToken }
 }
 
 export async function handleLogout(request: Request, env: Env): Promise<Response> {
@@ -841,8 +1069,9 @@ async function upsertOAuthUser(
   return userId
 }
 
-function normalizeDeviceId(raw: string | undefined): string {
-  const trimmed = raw?.trim() ?? ''
+function normalizeDeviceId(raw: unknown): string {
+  if (typeof raw !== 'string') return 'unknown'
+  const trimmed = raw.trim()
   if (trimmed.length === 0) return 'unknown'
   return trimmed.slice(0, 64)
 }
