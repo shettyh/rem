@@ -857,7 +857,9 @@ fn refresh_retries_transient_credential_store_save_failure() {
             let mut rem = self.remaining_save_failures.lock().unwrap();
             if *rem > 0 {
                 *rem -= 1;
-                return Err(SyncError::CredentialStore("keychain temporarily locked".into()));
+                return Err(SyncError::CredentialStore(
+                    "keychain temporarily locked".into(),
+                ));
             }
             self.inner.save(server_url, account_id, credentials)
         }
@@ -990,7 +992,10 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
     let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
     assert!(matches!(err, SyncError::NotAuthenticated(_)));
     assert!(
-        store.load(server_url, "usr_signout_race").unwrap().is_none(),
+        store
+            .load(server_url, "usr_signout_race")
+            .unwrap()
+            .is_none(),
         "in-flight refresh must not resurrect deleted credentials after sign-out"
     );
 }

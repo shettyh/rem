@@ -643,7 +643,8 @@ fn refresh_and_persist(
 
     let lock = refresh_lock_for(server_url, account_id);
     let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _cross_process_guard = acquire_cross_process_refresh_lock(collection, server_url, account_id);
+    let _cross_process_guard =
+        acquire_cross_process_refresh_lock(collection, server_url, account_id);
 
     // Re-check persisted credentials after acquiring both locks: another thread or process
     // (such as `rem` CLI alongside Desktop) may have already rotated the single-use refresh

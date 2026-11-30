@@ -879,8 +879,9 @@ pub async fn sync_open_polar_checkout(app: AppHandle) -> Result<(), String> {
             .lock()
             .map_err(|_| "sync lock poisoned".to_owned())?;
         let store = KeyringCredentialStore;
-        let checkout_url = create_polar_checkout_authenticated(&collection, &store, now_millis())
-            .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
+        let checkout_url =
+            create_polar_checkout_authenticated(&collection, &store, now_millis())
+                .map_err(|err| handle_command_auth_error(&app, &collection, &manager, &err))?;
         open_system_browser(&checkout_url).map_err(|err| err.to_string())
     })
     .await

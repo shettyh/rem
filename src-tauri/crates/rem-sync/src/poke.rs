@@ -65,7 +65,9 @@ impl PokeListenerHandle {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(|handle| handle.is_finished())
+        self.thread
+            .as_ref()
+            .is_none_or(|handle| handle.is_finished())
     }
 
     pub fn stop(&self) {
