@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 (2026-11-30)
+
+## What's Changed
+* fix(sync,desktop,ios): harden token refresh rotation and add one-click reconnect UX by @shettyh in https://github.com/shettyh/rem/pull/318
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.1.0...v1.1.1
+
 ## 1.1.0 (2026-11-30)
 
 ## What's Changed
