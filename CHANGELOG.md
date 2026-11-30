@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2 (2026-11-30)
+
+## What's Changed
+* fix(sync,ios): resolve post-login sync 404s, Duo/iPad crashes, startup warnings, and sidebar/layout polish by @shettyh in https://github.com/shettyh/rem/pull/320
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.1.1...v1.1.2
+
 ## 1.1.1 (2026-11-30)
 
 ## What's Changed
