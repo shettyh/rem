@@ -14,6 +14,7 @@ struct TodayView: View {
     }
 
     @Bindable var appState: AppState
+    var onSelectDeck: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
@@ -43,10 +44,10 @@ struct TodayView: View {
 
                     decksSection
                 }
-                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
-                .remReadableMeasure(RemLayout.readingMeasure)
+                .remReadableMeasure(RemLayout.contentMeasure)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
             }
             .background(RemColor.groupedBg)
             .refreshable {
@@ -81,7 +82,7 @@ struct TodayView: View {
                     Button {
                         appState.openQuickCapture()
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "square.and.pencil")
                     }
                     .accessibilityLabel("New card")
                 }
@@ -214,7 +215,7 @@ struct TodayView: View {
                         Text(
                             isRegular
                                 ? "Use the toolbar or press ⌘N anytime to capture a new card."
-                                : "Use the + button in the toolbar to capture a new card."
+                                : "Use the compose button in the toolbar to capture a new card."
                         )
                         .font(.system(size: 13))
                         .foregroundStyle(RemColor.muted)
@@ -355,25 +356,37 @@ struct TodayView: View {
                                     }
                                 }
 
-                                NavigationLink(value: deck.id) {
-                                    DeckSummaryRow(
-                                        deck: deck,
-                                        displayName: node.label,
-                                        depth: 0,
-                                        hasSubdecks: !node.children.isEmpty,
-                                        subdeckCount: node.subdeckCount,
-                                        dueOverride: node.dueCount,
-                                        newDueOverride: node.newDueCount,
-                                        totalOverride: node.totalCards,
-                                        leadingInset: showTreeGutter ? 0 : 14,
-                                        iconSlotWidth: showTreeGutter ? 16 : nil,
-                                        onStudy: node.dueCount > 0 ? {
-                                            appState.startStudy(deckId: deck.id)
-                                        } : nil
-                                    )
+                                let deckRow = DeckSummaryRow(
+                                    deck: deck,
+                                    displayName: node.label,
+                                    depth: 0,
+                                    hasSubdecks: !node.children.isEmpty,
+                                    subdeckCount: node.subdeckCount,
+                                    dueOverride: node.dueCount,
+                                    newDueOverride: node.newDueCount,
+                                    totalOverride: node.totalCards,
+                                    leadingInset: showTreeGutter ? 0 : 14,
+                                    iconSlotWidth: showTreeGutter ? 16 : nil,
+                                    onStudy: node.dueCount > 0 ? {
+                                        appState.startStudy(deckId: deck.id)
+                                    } : nil
+                                )
+
+                                if let onSelectDeck {
+                                    Button {
+                                        onSelectDeck(deck.id)
+                                    } label: {
+                                        deckRow
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
+                                } else {
+                                    NavigationLink(value: deck.id) {
+                                        deckRow
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
                                 }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
                             }
                             .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
                             .contextMenu {
@@ -465,6 +478,7 @@ struct TodayView: View {
 struct DeckSummaryRow: View {
     let deck: DeckSummaryDto
     var showChevron: Bool = true
+    var insetPadding: Bool? = nil
     var displayName: String? = nil
     var highlightedName: AttributedString? = nil
     var depth: Int = 0
@@ -482,6 +496,7 @@ struct DeckSummaryRow: View {
     private var effectiveDue: UInt32 { dueOverride ?? deck.dueCount }
     private var effectiveNewDue: UInt32 { newDueOverride ?? deck.newDueCount }
     private var effectiveTotal: UInt32 { totalOverride ?? deck.totalCards }
+    private var useInsetPadding: Bool { insetPadding ?? showChevron }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -493,7 +508,7 @@ struct DeckSummaryRow: View {
             if hasSubdecks {
                 Image(systemName: "folder")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(RemColor.muted)
+                    .foregroundStyle(Color(hexString: deck.color))
                     .frame(width: iconSlotWidth ?? 16, alignment: .center)
                     .accessibilityHidden(true)
             } else {
@@ -543,9 +558,9 @@ struct DeckSummaryRow: View {
                 }
             }
         }
-        .padding(.leading, leadingInset ?? (showChevron ? 14 : 0))
-        .padding(.trailing, showChevron ? 14 : 0)
-        .padding(.vertical, showChevron ? 13 : 4)
+        .padding(.leading, leadingInset ?? (useInsetPadding ? 14 : 0))
+        .padding(.trailing, useInsetPadding ? 14 : 0)
+        .padding(.vertical, useInsetPadding ? 13 : 4)
         .contentShape(Rectangle())
     }
 
@@ -611,10 +626,18 @@ struct VirtualDeckFolderRow: View {
 
                 Spacer(minLength: 8)
 
-                if node.dueCount > 0 {
-                    RemPillBadge(text: "\(node.dueCount) due", tone: .accent)
-                } else if node.totalCards > 0 {
-                    RemPillBadge(text: "✓ Done", tone: .good)
+                HStack(spacing: 8) {
+                    if node.dueCount > 0 {
+                        RemPillBadge(text: "\(node.dueCount) due", tone: .accent)
+                    } else if node.totalCards > 0 {
+                        RemPillBadge(text: "✓ Done", tone: .good)
+                    }
+                    if insetPadding {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .padding(.leading, CGFloat(min(node.depth, 4)) * 16 + (insetPadding ? 10 : 0))

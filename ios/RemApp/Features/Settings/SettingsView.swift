@@ -35,12 +35,12 @@ struct SettingsView: View {
                 cloudSyncSection
                 readingAndHabitSection
                 yourDataSection
-                legalFooterSection
             }
             .scrollContentBackground(.hidden)
             .background(RemColor.groupedBg)
             .remReadableListMargins()
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
             .onAppear {
                 if appState.expandCustomServerInSettings {
                     useCustomServer = true
@@ -186,41 +186,42 @@ struct SettingsView: View {
 
                 let showTrialButton = (entState == .none || entState == .expired)
                     && (ent?.canStartTrial ?? (entState == .none))
+                let upgradeTitle = appState.storeKit.localizedPrice.map {
+                    "Upgrade to Premium — \($0)/year"
+                } ?? "Upgrade to Premium"
 
                 VStack(alignment: .leading, spacing: 10) {
-                    if showTrialButton {
-                        Button {
-                            Task { await appState.startTrial() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if appState.isStartingTrial {
-                                    ProgressView()
-                                        .controlSize(.small)
+                    if showTrialButton && appState.canShowAppleSubscribe {
+                        adaptiveButtonPair {
+                            Button {
+                                Task { await appState.startTrial() }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if appState.isStartingTrial {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    }
+                                    Text(appState.isStartingTrial ? "Starting trial…" : "Start \(trialDays)-day free trial")
+                                        .fontWeight(.semibold)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
                                 }
-                                Text(appState.isStartingTrial ? "Starting trial…" : "Start \(trialDays)-day free trial")
-                                    .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.roundedRectangle(radius: 12))
-                        .controlSize(.large)
-                        .tint(RemColor.accent)
-                        .hoverEffect()
-                        .disabled(appState.isStartingTrial || appState.isCheckingEntitlement)
-                        .padding(.top, 2)
-                    }
-
-                    if appState.canShowAppleSubscribe {
-                        let upgradeTitle = appState.storeKit.localizedPrice.map {
-                            "Upgrade to Premium — \($0)/year"
-                        } ?? "Upgrade to Premium"
-                        if showTrialButton {
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.roundedRectangle(radius: 12))
+                            .controlSize(.large)
+                            .tint(RemColor.accent)
+                            .hoverEffect()
+                            .disabled(appState.isStartingTrial || appState.isCheckingEntitlement)
+                        } second: {
                             Button {
                                 showPremiumPaywall = true
                             } label: {
                                 Text(upgradeTitle)
                                     .fontWeight(.semibold)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
@@ -229,22 +230,51 @@ struct SettingsView: View {
                             .tint(RemColor.accent)
                             .hoverEffect()
                             .disabled(appState.isStartingTrial || appState.storeKit.isPurchasing)
-                        } else {
-                            Button {
-                                showPremiumPaywall = true
-                            } label: {
-                                Text(upgradeTitle)
-                                    .fontWeight(.semibold)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.roundedRectangle(radius: 12))
-                            .controlSize(.large)
-                            .tint(RemColor.accent)
-                            .hoverEffect()
-                            .disabled(appState.storeKit.isPurchasing)
-                            .padding(.top, 2)
                         }
+                        .padding(.top, 2)
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if showTrialButton {
+                                Button {
+                                    Task { await appState.startTrial() }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if appState.isStartingTrial {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        }
+                                        Text(appState.isStartingTrial ? "Starting trial…" : "Start \(trialDays)-day free trial")
+                                            .fontWeight(.semibold)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.roundedRectangle(radius: 12))
+                                .controlSize(.large)
+                                .tint(RemColor.accent)
+                                .hoverEffect()
+                                .disabled(appState.isStartingTrial || appState.isCheckingEntitlement)
+                                .padding(.top, 2)
+                            }
+
+                            if appState.canShowAppleSubscribe {
+                                Button {
+                                    showPremiumPaywall = true
+                                } label: {
+                                    Text(upgradeTitle)
+                                        .fontWeight(.semibold)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.roundedRectangle(radius: 12))
+                                .controlSize(.large)
+                                .tint(RemColor.accent)
+                                .hoverEffect()
+                                .disabled(appState.storeKit.isPurchasing)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .frame(maxWidth: primaryActionMaxWidth)
                     }
 
                     if entState == .pastDue && appState.canShowAppleManageSubscription {
@@ -260,6 +290,7 @@ struct SettingsView: View {
                         .controlSize(.large)
                         .tint(RemColor.accent)
                         .hoverEffect()
+                        .frame(maxWidth: primaryActionMaxWidth)
                         .padding(.top, 2)
                     }
 
@@ -281,8 +312,8 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .disabled(appState.storeKit.isRestoring || appState.storeKit.isPurchasing)
+                    .frame(maxWidth: showTrialButton && appState.canShowAppleSubscribe && horizontalSizeClass == .regular ? 640 : primaryActionMaxWidth)
                 }
-                .frame(maxWidth: primaryActionMaxWidth)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
@@ -358,6 +389,8 @@ struct SettingsView: View {
     private var reconnectCard: some View {
         let provider = appState.syncStatus?.provider?.lowercased()
         let boundServerUrl = appState.syncStatus?.serverUrl
+        let showApple = provider == "apple" || (provider != "google")
+        let showGoogle = provider == "google" || (provider != "apple")
 
         return VStack(alignment: .leading, spacing: 10) {
             Text("Session expired")
@@ -369,69 +402,25 @@ struct SettingsView: View {
                 .foregroundStyle(RemColor.muted)
                 .lineSpacing(2)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if provider == "apple" || (provider != "google") {
-                    SignInWithAppleButton(.signIn) { request in
-                        let rawNonce = AuthSessionManager.generateNonce()
-                        pendingAppleNonce = rawNonce
-                        request.requestedScopes = [.email]
-                        request.nonce = AuthSessionManager.sha256Hex(rawNonce)
-                    } onCompletion: { result in
-                        let rawNonce = pendingAppleNonce
-                        pendingAppleNonce = ""
-                        do {
-                            let credential = try AuthSessionManager.parseAppleAuthorizationResult(
-                                result,
-                                rawNonce: rawNonce
-                            )
-                            Task {
-                                await appState.signInWithAppleNative(
-                                    credential: credential,
-                                    customServerUrl: boundServerUrl
-                                )
-                            }
-                        } catch OAuthFlowError.cancelled {
-                            return
-                        } catch {
-                            appState.showToast(error.remDisplayMessage)
+            Group {
+                if showApple && showGoogle {
+                    adaptiveButtonPair {
+                        reconnectAppleButton(boundServerUrl: boundServerUrl)
+                    } second: {
+                        reconnectGoogleButton(boundServerUrl: boundServerUrl)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if showApple {
+                            reconnectAppleButton(boundServerUrl: boundServerUrl)
+                        }
+                        if showGoogle {
+                            reconnectGoogleButton(boundServerUrl: boundServerUrl)
                         }
                     }
-                    .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .hoverEffect(.highlight)
-                    .id(colorScheme)
-                    .disabled(appState.isAuthenticating)
-                    .opacity(appState.isAuthenticating ? 0.6 : 1.0)
-                    .accessibilityIdentifier("settings.reconnectAppleButton")
-                }
-
-                if provider == "google" || (provider != "apple") {
-                    Button {
-                        Task {
-                            await appState.signIn(
-                                provider: .google,
-                                customServerUrl: boundServerUrl
-                            )
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            GoogleLogoMark(size: 16)
-                            Text(appState.isAuthenticating ? "Signing in…" : "Reconnect with Google")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(RemColor.text)
-                        }
-                    }
-                    .buttonStyle(RemAuthButtonStyle())
-                    .hoverEffect(.highlight)
-                    .disabled(appState.isAuthenticating)
-                    .opacity(appState.isAuthenticating ? 0.6 : 1.0)
-                    .accessibilityIdentifier("settings.reconnectGoogleButton")
+                    .frame(maxWidth: primaryActionMaxWidth)
                 }
             }
-            .frame(maxWidth: primaryActionMaxWidth)
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -443,6 +432,69 @@ struct SettingsView: View {
                 .strokeBorder(RemColor.again.opacity(0.28), lineWidth: 1)
         )
         .padding(.vertical, 4)
+    }
+
+    private func reconnectAppleButton(boundServerUrl: String?) -> some View {
+        SignInWithAppleButton(.signIn) { request in
+            let rawNonce = AuthSessionManager.generateNonce()
+            pendingAppleNonce = rawNonce
+            request.requestedScopes = [.email]
+            request.nonce = AuthSessionManager.sha256Hex(rawNonce)
+        } onCompletion: { result in
+            let rawNonce = pendingAppleNonce
+            pendingAppleNonce = ""
+            do {
+                let credential = try AuthSessionManager.parseAppleAuthorizationResult(
+                    result,
+                    rawNonce: rawNonce
+                )
+                Task {
+                    await appState.signInWithAppleNative(
+                        credential: credential,
+                        customServerUrl: boundServerUrl
+                    )
+                }
+            } catch OAuthFlowError.cancelled {
+                return
+            } catch {
+                appState.showToast(error.remDisplayMessage)
+            }
+        }
+        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .hoverEffect(.highlight)
+        .id(colorScheme)
+        .disabled(appState.isAuthenticating)
+        .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+        .accessibilityIdentifier("settings.reconnectAppleButton")
+    }
+
+    private func reconnectGoogleButton(boundServerUrl: String?) -> some View {
+        Button {
+            Task {
+                await appState.signIn(
+                    provider: .google,
+                    customServerUrl: boundServerUrl
+                )
+            }
+        } label: {
+            HStack(spacing: 8) {
+                GoogleLogoMark(size: 16)
+                Text(appState.isAuthenticating ? "Signing in…" : "Reconnect with Google")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(RemColor.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .buttonStyle(RemAuthButtonStyle())
+        .hoverEffect(.highlight)
+        .disabled(appState.isAuthenticating)
+        .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+        .accessibilityIdentifier("settings.reconnectGoogleButton")
     }
 
     private var signedOutCard: some View {
@@ -457,7 +509,7 @@ struct SettingsView: View {
                     .lineSpacing(2)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            adaptiveButtonPair {
                 SignInWithAppleButton(.continue) { request in
                     let rawNonce = AuthSessionManager.generateNonce()
                     pendingAppleNonce = rawNonce
@@ -493,7 +545,7 @@ struct SettingsView: View {
                 .disabled(appState.isAuthenticating)
                 .opacity(appState.isAuthenticating ? 0.6 : 1.0)
                 .accessibilityIdentifier("settings.signInAppleButton")
-
+            } second: {
                 Button {
                     Task {
                         await appState.signIn(
@@ -507,6 +559,8 @@ struct SettingsView: View {
                         Text(appState.isAuthenticating ? "Signing in…" : "Continue with Google")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(RemColor.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
                 .buttonStyle(RemAuthButtonStyle())
@@ -515,7 +569,6 @@ struct SettingsView: View {
                 .opacity(appState.isAuthenticating ? 0.6 : 1.0)
                 .accessibilityIdentifier("settings.signInGoogleButton")
             }
-            .frame(maxWidth: primaryActionMaxWidth)
 
             DisclosureGroup("Custom server", isExpanded: $useCustomServer) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -569,17 +622,19 @@ struct SettingsView: View {
                 .frame(width: 124)
             }
 
-            HStack {
+            HStack(spacing: 12) {
                 Text("Theme")
                     .foregroundStyle(RemColor.text)
-                Spacer()
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
                 Picker("Theme", selection: $appState.appearance) {
                     ForEach(AppAppearance.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 186)
+                .frame(minWidth: 164, idealWidth: 186, maxWidth: 200)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if Self.deviceSupportsHaptics {
@@ -615,7 +670,7 @@ struct SettingsView: View {
     }
 
     private var yourDataSection: some View {
-        Section("Your Data") {
+        Section {
             VStack(alignment: .leading, spacing: 2) {
                 Text("On this device")
                     .foregroundStyle(RemColor.text)
@@ -678,39 +733,69 @@ struct SettingsView: View {
                 }
             }
             .disabled(!appState.canRequestDeckImport)
+        } header: {
+            Text("Your Data")
+        } footer: {
+            legalFooterContent
         }
         .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
-    private var legalFooterSection: some View {
-        Section {
-            EmptyView()
-        } footer: {
-            VStack(spacing: 8) {
-                HStack(spacing: 12) {
-                    Spacer()
-                    Link("Privacy Policy", destination: RemDocs.privacyPolicyURL)
-                        .hoverEffect(.highlight)
-                    Text("·").foregroundStyle(RemColor.borderStrong)
-                    Link("Terms of Use", destination: RemDocs.termsOfUseURL)
-                        .hoverEffect(.highlight)
-                    Text("·").foregroundStyle(RemColor.borderStrong)
-                    Link("Support", destination: RemDocs.supportURL)
-                        .hoverEffect(.highlight)
-                    Spacer()
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(RemColor.muted)
-
-                if let versionLabel = appVersionLabel {
-                    Text(versionLabel)
-                        .font(.caption)
-                        .foregroundStyle(RemColor.faint)
-                }
+    private var legalFooterContent: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Spacer()
+                Link("Privacy Policy", destination: RemDocs.privacyPolicyURL)
+                    .hoverEffect(.highlight)
+                Text("·").foregroundStyle(RemColor.borderStrong)
+                Link("Terms of Use", destination: RemDocs.termsOfUseURL)
+                    .hoverEffect(.highlight)
+                Text("·").foregroundStyle(RemColor.borderStrong)
+                Link("Support", destination: RemDocs.supportURL)
+                    .hoverEffect(.highlight)
+                Spacer()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 4)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(RemColor.muted)
+
+            if let versionLabel = appVersionLabel {
+                Text(versionLabel)
+                    .font(.caption)
+                    .foregroundStyle(RemColor.faint)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 14)
+    }
+
+    @ViewBuilder
+    private func adaptiveButtonPair<A: View, B: View>(
+        @ViewBuilder first: () -> A,
+        @ViewBuilder second: () -> B
+    ) -> some View {
+        if horizontalSizeClass == .regular {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    first()
+                        .frame(minWidth: 220, maxWidth: .infinity)
+                    second()
+                        .frame(minWidth: 220, maxWidth: .infinity)
+                }
+                .frame(maxWidth: 640)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    first()
+                    second()
+                }
+                .frame(maxWidth: primaryActionMaxWidth)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                first()
+                second()
+            }
+            .frame(maxWidth: primaryActionMaxWidth)
         }
     }
 

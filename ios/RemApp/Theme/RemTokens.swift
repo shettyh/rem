@@ -13,7 +13,7 @@ enum RemColor {
     static let borderStrong = dynamic(light: 0xD9D6D2, dark: 0x3C3835)
     static let text = dynamic(light: 0x1C1917, dark: 0xFAFAF9)
     static let muted = dynamic(light: 0x6F6965, dark: 0xB0AAA5)
-    static let faint = dynamic(light: 0x8C8682, dark: 0x8F8984)
+    static let faint = dynamic(light: 0x6F6965, dark: 0xA8A29E)
 
     static let accent = dynamic(light: 0x5A47E8, dark: 0x8174FF)
     static let accentHover = dynamic(light: 0x4A39D6, dark: 0x9288FF)
@@ -210,12 +210,12 @@ struct RemReadableListMarginsModifier: ViewModifier {
     let maxWidth: CGFloat
     @State private var containerWidth: CGFloat = 0
     @State private var leadingSafeInset: CGFloat = 0
-    @State private var trailingSafeInset: CGFloat = 0
 
     private var centeredHorizontalMargin: CGFloat? {
-        // Never override scroll content margins when an overlay sidebar or wide horizontal
-        // safe area is active, so UIKit's leading safe-area inset is never clobbered.
-        guard leadingSafeInset <= 44, trailingSafeInset <= 44 else { return nil }
+        // Never override scroll content margins when an overlay sidebar is active on the
+        // leading edge, so UIKit's leading safe-area inset is never clobbered. Trailing
+        // system rails (e.g. unfolded iPhone Duo) are already reflected in `proxy.size.width`.
+        guard leadingSafeInset <= 44 else { return nil }
         let extraMargin = RemLayout.adaptiveHorizontalMargin(
             for: containerWidth,
             maxContentWidth: maxWidth,
@@ -243,15 +243,11 @@ struct RemReadableListMarginsModifier: ViewModifier {
     private func updateMetrics(from proxy: GeometryProxy) {
         let width = proxy.size.width
         let leading = proxy.safeAreaInsets.leading
-        let trailing = proxy.safeAreaInsets.trailing
         if abs(containerWidth - width) > 0.5 {
             containerWidth = width
         }
         if abs(leadingSafeInset - leading) > 0.5 {
             leadingSafeInset = leading
-        }
-        if abs(trailingSafeInset - trailing) > 0.5 {
-            trailingSafeInset = trailing
         }
     }
 }
@@ -343,15 +339,26 @@ struct RemLogoBadge: View {
     var size: CGFloat = 28
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                .fill(RemColor.accent)
-            Text("r")
-                .font(.system(size: size * 0.68, weight: .regular, design: .serif))
-                .foregroundStyle(Color.white)
-                .offset(y: -size * 0.03)
+        Group {
+            if let brandImage = UIImage(named: "BrandMark") {
+                Image(uiImage: brandImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                        .fill(RemColor.accent)
+                    Text("r")
+                        .font(.system(size: size * 0.68, weight: .regular, design: .serif))
+                        .foregroundStyle(Color.white)
+                        .offset(y: -size * 0.03)
+                }
+            }
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
