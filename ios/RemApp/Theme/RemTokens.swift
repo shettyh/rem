@@ -218,32 +218,25 @@ struct RemReadableListMarginsModifier: ViewModifier {
     @State private var leadingSafeInset: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
 
-    private var extraCenteredMargin: CGFloat? {
+    private var centeredHorizontalMargin: CGFloat? {
         // Never override scroll content margins when an overlay sidebar is active on the
         // leading edge, so UIKit's leading safe-area inset is never clobbered.
         guard leadingSafeInset <= 44 else { return nil }
-        let extraMargin = RemLayout.adaptiveHorizontalMargin(
-            for: containerWidth,
+        // SwiftUI's single `.contentMargins(.horizontal, length, for: .scrollContent)` measures
+        // from the scroll view's raw bounds edges (not relative to safeAreaInsets). Compute the
+        // centered margin against the raw width and require it to clear any trailing hardware rail
+        // (e.g. unfolded iPhone Duo landscape) so cells stay centered and strictly inside safeArea.
+        let rawWidth = containerWidth + leadingSafeInset + trailingSafeInset
+        let margin = RemLayout.adaptiveHorizontalMargin(
+            for: rawWidth,
             maxContentWidth: maxWidth,
             minimumPadding: 0
         )
+        guard margin >= trailingSafeInset else { return nil }
         // Only apply when the centered margin exceeds UIKit's default ~20pt inset-grouped margin,
         // avoiding the 1–19pt margin cliff when widths are just above `maxWidth` (e.g. 761–800pt).
-        guard extraMargin > RemLayout.defaultInsetGroupedMargin else { return nil }
-        return extraMargin
-    }
-
-    /// SwiftUI `.contentMargins(_, _, for: .scrollContent)` sets total margin from the scroll
-    /// view's raw bounds edge rather than adding onto `safeAreaInsets`. Add each edge's safe-area
-    /// inset so asymmetric hardware rails (e.g. unfolded iPhone Duo landscape) are never violated.
-    private var leadingContentMargin: CGFloat? {
-        guard let extra = extraCenteredMargin else { return nil }
-        return leadingSafeInset + extra
-    }
-
-    private var trailingContentMargin: CGFloat? {
-        guard let extra = extraCenteredMargin else { return nil }
-        return trailingSafeInset + extra
+        guard margin > RemLayout.defaultInsetGroupedMargin else { return nil }
+        return margin
     }
 
     func body(content: Content) -> some View {
@@ -268,8 +261,7 @@ struct RemReadableListMarginsModifier: ViewModifier {
                     trailingSafeInset = trailing
                 }
             }
-            .contentMargins(.leading, leadingContentMargin, for: .scrollContent)
-            .contentMargins(.trailing, trailingContentMargin, for: .scrollContent)
+            .contentMargins(.horizontal, centeredHorizontalMargin, for: .scrollContent)
     }
 }
 

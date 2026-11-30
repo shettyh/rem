@@ -225,24 +225,14 @@ private struct RegularSplitRootView: View {
                 }
             }
             .listStyle(.sidebar)
+            .accessibilityIdentifier("sidebar.list")
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 sidebarFooter
             }
-            .accessibilityIdentifier("sidebar.list")
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 8) {
-                        RemLogoBadge(size: 24)
-                        Text("rem")
-                            .font(.system(size: 19, weight: .bold))
-                            .tracking(-0.5)
-                            .foregroundStyle(RemColor.text)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("rem")
-                }
+                sidebarBrandToolbarItem
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 290)
         } detail: {
@@ -273,6 +263,35 @@ private struct RegularSplitRootView: View {
                 appState.restoreTabAfterSearchDismissal()
             }
         }
+    }
+
+    @ToolbarContentBuilder
+    private var sidebarBrandToolbarItem: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                sidebarBrandMark
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                sidebarBrandMark
+            }
+        }
+    }
+
+    private var sidebarBrandMark: some View {
+        HStack(spacing: 8) {
+            RemLogoBadge(size: 24)
+            Text("rem")
+                .font(.system(size: 19, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(RemColor.text)
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("rem")
+        .accessibilityIdentifier("sidebar.brand")
     }
 
     private var sidebarFooter: some View {
@@ -355,7 +374,25 @@ private struct RegularSplitRootView: View {
                     .accessibilityIdentifier("sidebar.syncButton")
                 }
 
-                Menu {
+                Button {
+                    switch appState.appearance {
+                    case .system:
+                        appState.appearance = colorScheme == .dark ? .light : .dark
+                    case .light:
+                        appState.appearance = .dark
+                    case .dark:
+                        appState.appearance = .light
+                    }
+                } label: {
+                    Image(systemName: themeToggleIconName)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(RemColor.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(RoundedRectangle(cornerRadius: RemRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .contextMenu {
                     ForEach(AppAppearance.allCases) { option in
                         Button {
                             appState.appearance = option
@@ -367,31 +404,14 @@ private struct RegularSplitRootView: View {
                             }
                         }
                     }
-                } label: {
-                    Image(systemName: themeToggleIconName)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(RemColor.muted)
-                        .frame(width: 32, height: 32)
-                        .contentShape(RoundedRectangle(cornerRadius: RemRadius.sm, style: .continuous))
-                } primaryAction: {
-                    switch appState.appearance {
-                    case .system:
-                        appState.appearance = colorScheme == .dark ? .light : .dark
-                    case .light:
-                        appState.appearance = .dark
-                    case .dark:
-                        appState.appearance = .light
-                    }
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
                 .accessibilityLabel("Appearance: \(appState.appearance.label)")
                 .accessibilityIdentifier("sidebar.themeButton")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .background(RemColor.chrome)
+        .background(.bar)
     }
 
     @ViewBuilder

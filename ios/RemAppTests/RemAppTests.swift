@@ -4830,6 +4830,13 @@ final class RemAppTests: XCTestCase {
                     )
                     XCTAssertGreaterThanOrEqual(cellInRoot.minX, -0.5, "\(viewport.name): detail cell clipped left of viewport")
                     XCTAssertLessThanOrEqual(cellInRoot.maxX, viewport.size.width + 0.5, "\(viewport.name): detail cell clipped right of viewport")
+                    if viewport.name == RenderViewport.ipadLandscape.name {
+                        XCTAssertLessThanOrEqual(
+                            cellInDetail.width,
+                            RemLayout.wideContentMeasure + 20.0,
+                            "\(viewport.name): detail cell stretched to \(cellInDetail.width)pt (expected readable measure ~\(RemLayout.wideContentMeasure)pt)"
+                        )
+                    }
                 }
             }
 

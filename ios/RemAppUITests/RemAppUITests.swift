@@ -160,6 +160,28 @@ final class RemAppUITests: XCTestCase {
         anyLabel.tap()
     }
 
+    /// Finds a compact-width tab button across both standard iPhone `TabBar` containers
+    /// and folded iPhone Duo's vertical trailing tab pill rail (which exposes `Other` + buttons).
+    private func waitForCompactTabButton(
+        in app: XCUIApplication,
+        label: String,
+        timeout: TimeInterval = RemAppUITests.uiTimeout
+    ) -> XCUIElement {
+        let tabBarButton = app.tabBars.buttons[label].firstMatch
+        let fallbackButton = app.buttons[label].firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if tabBarButton.exists {
+                return tabBarButton
+            }
+            if fallbackButton.exists && fallbackButton.isHittable {
+                return fallbackButton
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return tabBarButton.exists ? tabBarButton : fallbackButton
+    }
+
     private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let toastText = app.staticTexts["rem.toastMessage"]
         if toastText.exists {
@@ -285,10 +307,10 @@ final class RemAppUITests: XCTestCase {
             }
             searchField.typeText("Pin")
         } else {
-            let searchTab = app.tabBars.buttons["Search"]
+            let searchTab = waitForCompactTabButton(in: app, label: "Search")
             XCTAssertTrue(
-                searchTab.waitForExistence(timeout: Self.uiTimeout),
-                "Search tab should exist on iPhone"
+                searchTab.exists,
+                "Search tab should exist on compact width"
             )
             searchTab.tap()
 
@@ -458,8 +480,8 @@ final class RemAppUITests: XCTestCase {
         if isRegularLayout(app) {
             tapSidebarItem(in: app, identifier: "sidebar.settings", fallbackLabel: "Settings")
         } else {
-            let settingsTab = app.tabBars.buttons["Settings"]
-            XCTAssertTrue(settingsTab.waitForExistence(timeout: Self.uiTimeout))
+            let settingsTab = waitForCompactTabButton(in: app, label: "Settings")
+            XCTAssertTrue(settingsTab.exists, "Settings tab should exist on compact width")
             settingsTab.tap()
         }
 
@@ -493,8 +515,8 @@ final class RemAppUITests: XCTestCase {
         if isRegularLayout(app) {
             tapSidebarItem(in: app, identifier: "sidebar.stats", fallbackLabel: "Stats")
         } else {
-            let statsTab = app.tabBars.buttons["Stats"]
-            XCTAssertTrue(statsTab.waitForExistence(timeout: Self.uiTimeout))
+            let statsTab = waitForCompactTabButton(in: app, label: "Stats")
+            XCTAssertTrue(statsTab.exists, "Stats tab should exist on compact width")
             statsTab.tap()
         }
 

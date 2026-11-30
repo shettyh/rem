@@ -783,7 +783,7 @@ struct SettingsView: View {
                     second()
                         .frame(minWidth: 220, maxWidth: .infinity)
                 }
-                .frame(maxWidth: 640)
+                .frame(maxWidth: 720)
 
                 VStack(alignment: .leading, spacing: 10) {
                     first()
