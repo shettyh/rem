@@ -1,3 +1,4 @@
+import Observation
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -847,20 +848,27 @@ struct AssetOcclusionImageView: View {
                     .position(x: cx, y: cy)
             }
         } else {
-            maskShape(type: mask.type, cornerRadius: radius)
-                .fill(RemColor.accent.opacity(0.32))
-                .overlay {
-                    maskShape(type: mask.type, cornerRadius: radius)
-                        .stroke(RemColor.accent, lineWidth: 1.8)
-                }
-                .overlay {
-                    Text("\(mask.id)")
-                        .font(.caption2.weight(.bold).monospaced())
-                        .foregroundStyle(Color.white)
-                        .shadow(color: .black.opacity(0.7), radius: 1)
-                }
-                .frame(width: w, height: h)
-                .position(x: cx, y: cy)
+            let cornerOriginX = CGFloat(mask.x) * size.width
+            let cornerOriginY = CGFloat(mask.y) * size.height
+            let badgePos = OcclusionCornerMaskBadge.position(
+                maskOrigin: CGPoint(x: cornerOriginX, y: cornerOriginY),
+                maskSize: CGSize(width: w, height: h),
+                canvasSize: size
+            )
+            ZStack(alignment: .topLeading) {
+                maskShape(type: mask.type, cornerRadius: radius)
+                    .fill(RemColor.accent.opacity(0.32))
+                    .overlay {
+                        maskShape(type: mask.type, cornerRadius: radius)
+                            .stroke(RemColor.accent, lineWidth: 1.8)
+                    }
+                    .frame(width: w, height: h)
+                    .position(x: cx, y: cy)
+
+                OcclusionCornerMaskBadge(id: mask.id, isSelected: false)
+                    .position(x: badgePos.x, y: badgePos.y)
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
         }
     }
 
@@ -874,7 +882,744 @@ struct AssetOcclusionImageView: View {
     }
 }
 
-/// Native SwiftUI interactive Image Occlusion mask editor presented from `QuickCaptureSheet`.
+/// Crisp top-left circular mask ID badge so labels underneath translucent masks remain legible.
+struct OcclusionCornerMaskBadge: View {
+    let id: UInt32
+    var isSelected: Bool = false
+
+    static let diameter: CGFloat = 18
+
+    static func position(
+        maskOrigin: CGPoint,
+        maskSize: CGSize,
+        canvasSize: CGSize,
+        avoidTopLeftHandle: Bool = false
+    ) -> CGPoint {
+        let half = diameter / 2.0
+        let rawX: CGFloat
+        let rawY: CGFloat
+        if min(maskSize.width, maskSize.height) < 22 {
+            // Very small mask: center the badge (or nudge slightly above when handles are visible).
+            rawX = maskOrigin.x + maskSize.width / 2.0
+            rawY = avoidTopLeftHandle
+                ? maskOrigin.y - half - 4
+                : maskOrigin.y + maskSize.height / 2.0
+        } else if avoidTopLeftHandle {
+            // Shift cleanly clear of the top-left circular resize handle at (maskOrigin.x, maskOrigin.y).
+            rawX = maskOrigin.x + (maskSize.width >= 44 ? 17 : maskSize.width / 2.0)
+            rawY = maskOrigin.y - half - 3
+        } else {
+            // Tuck neatly onto the top-left corner while keeping the mask's interior label clear.
+            rawX = maskOrigin.x + 2
+            rawY = maskOrigin.y + 2
+        }
+        let maxX = max(half, canvasSize.width - half)
+        let maxY = max(half, canvasSize.height - half)
+        return CGPoint(
+            x: min(maxX, max(half, rawX)),
+            y: min(maxY, max(half, rawY))
+        )
+    }
+
+    var body: some View {
+        Text("\(id)")
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(isSelected ? RemColor.bg : Color.white)
+            .minimumScaleFactor(0.7)
+            .lineLimit(1)
+            .frame(width: Self.diameter, height: Self.diameter)
+            .background(isSelected ? RemColor.text : RemColor.accent)
+            .clipShape(Circle())
+            .overlay(
+                Circle()
+                    .strokeBorder(RemColor.bg, lineWidth: 1.5)
+            )
+            .shadow(color: Color.black.opacity(0.24), radius: 2, y: 1)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Eight-point resize handle positions for a selected occlusion mask.
+enum OcclusionResizeHandle: String, CaseIterable, Equatable {
+    case topLeft
+    case top
+    case topRight
+    case left
+    case right
+    case bottomLeft
+    case bottom
+    case bottomRight
+
+    var adjustsLeft: Bool {
+        self == .topLeft || self == .left || self == .bottomLeft
+    }
+
+    var adjustsRight: Bool {
+        self == .topRight || self == .right || self == .bottomRight
+    }
+
+    var adjustsTop: Bool {
+        self == .topLeft || self == .top || self == .topRight
+    }
+
+    var adjustsBottom: Bool {
+        self == .bottomLeft || self == .bottom || self == .bottomRight
+    }
+
+    func anchorPoint(for mask: OcclusionMask, in size: CGSize) -> CGPoint {
+        let nx: Double
+        if adjustsLeft {
+            nx = mask.x
+        } else if adjustsRight {
+            nx = mask.x + mask.w
+        } else {
+            nx = mask.x + mask.w / 2.0
+        }
+
+        let ny: Double
+        if adjustsTop {
+            ny = mask.y
+        } else if adjustsBottom {
+            ny = mask.y + mask.h
+        } else {
+            ny = mask.y + mask.h / 2.0
+        }
+
+        return CGPoint(x: CGFloat(nx) * size.width, y: CGFloat(ny) * size.height)
+    }
+}
+
+/// Pure, unit-testable state controller for interactive Image Occlusion mask editing.
+@MainActor
+@Observable
+final class ImageOcclusionEditorState {
+    static let maxHistory = 40
+    static let minDrawExtent: Double = 0.02
+    static let minResizeExtent: Double = 0.025
+
+    var block: OcclusionBlock
+    var shape: OcclusionShapeType
+    /// Array indices into `block.masks` (masks in a shared card group share the same `OcclusionMask.id`).
+    var selectedIndices: Set<Int> = []
+    private(set) var initialBlock: OcclusionBlock
+    private(set) var undoStack: [OcclusionBlock] = []
+    private(set) var redoStack: [OcclusionBlock] = []
+
+    init(block: OcclusionBlock, shape: OcclusionShapeType = .rect) {
+        self.block = block
+        self.initialBlock = block
+        self.shape = shape
+    }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var canGroup: Bool {
+        let valid = selectedIndices.filter { $0 >= 0 && $0 < block.masks.count }
+        guard valid.count >= 2 else { return false }
+        return Set(valid.map { block.masks[$0].id }).count > 1
+    }
+    var canDelete: Bool { !selectedIndices.isEmpty }
+    var maskCount: Int { block.masks.count }
+    var cardCount: Int { Set(block.masks.map(\.id)).count }
+    var hasUnsavedChanges: Bool { block != initialBlock }
+
+    var singleSelectedIndex: Int? {
+        guard selectedIndices.count == 1, let idx = selectedIndices.first,
+              idx >= 0, idx < block.masks.count else { return nil }
+        return idx
+    }
+
+    var canUngroup: Bool {
+        guard !selectedIndices.isEmpty else { return false }
+        var idCounts: [UInt32: Int] = [:]
+        for mask in block.masks {
+            idCounts[mask.id, default: 0] += 1
+        }
+        return selectedIndices.contains { idx in
+            guard idx >= 0, idx < block.masks.count else { return false }
+            return (idCounts[block.masks[idx].id] ?? 0) > 1
+        }
+    }
+
+    var compactSummaryText: String {
+        if maskCount == 0 {
+            return "0 masks"
+        }
+        let maskWord = maskCount == 1 ? "mask" : "masks"
+        let cardWord = cardCount == 1 ? "card" : "cards"
+        return "\(maskCount) \(maskWord) · \(cardCount) \(cardWord)"
+    }
+
+    var statusSummaryText: String {
+        maskCount == 0
+            ? "Drag on the image to draw masks. Tap a mask to select."
+            : "\(compactSummaryText) · Tap masks to select or group"
+    }
+
+    func reset(to block: OcclusionBlock, shape: OcclusionShapeType? = nil) {
+        self.block = block
+        self.initialBlock = block
+        if let shape {
+            self.shape = shape
+        }
+        self.selectedIndices = []
+        self.undoStack = []
+        self.redoStack = []
+    }
+
+    @discardableResult
+    func addMask(normalizedRect rect: CGRect, type: OcclusionShapeType? = nil) -> Bool {
+        guard rect.width >= Self.minDrawExtent,
+              rect.height >= Self.minDrawExtent,
+              block.masks.count < ImageOcclusionParser.maxMasks
+        else { return false }
+        let candidate = OcclusionMask(
+            id: ImageOcclusionParser.nextMaskId(in: block.masks),
+            type: type ?? shape,
+            x: Double(rect.origin.x),
+            y: Double(rect.origin.y),
+            w: Double(rect.width),
+            h: Double(rect.height)
+        )
+        guard let sanitized = ImageOcclusionParser.sanitizeMask(candidate) else { return false }
+        pushUndo(block)
+        block.masks.append(sanitized)
+        selectedIndices = [block.masks.count - 1]
+        return true
+    }
+
+    func setMode(_ mode: OcclusionMode) {
+        guard block.mode != mode else { return }
+        pushUndo(block)
+        block.mode = mode
+    }
+
+    func toggleMode() {
+        setMode(block.mode == .hideAll ? .hideOne : .hideAll)
+    }
+
+    func toggleSelection(at index: Int) {
+        guard index >= 0, index < block.masks.count else { return }
+        if selectedIndices.contains(index) {
+            selectedIndices.remove(index)
+        } else {
+            selectedIndices.insert(index)
+        }
+    }
+
+    func clearSelection() {
+        selectedIndices.removeAll()
+    }
+
+    func groupSelected() {
+        let valid = selectedIndices.filter { $0 >= 0 && $0 < block.masks.count }
+        guard valid.count >= 2 else { return }
+        let targetId = valid.map { block.masks[$0].id }.min() ?? 1
+        let alreadyGrouped = valid.allSatisfy { block.masks[$0].id == targetId }
+        guard !alreadyGrouped else { return }
+        pushUndo(block)
+        for idx in valid {
+            block.masks[idx].id = targetId
+        }
+    }
+
+    func ungroupSelected() {
+        let valid = selectedIndices.filter { $0 >= 0 && $0 < block.masks.count }.sorted()
+        guard !valid.isEmpty else { return }
+        var nextMasks = block.masks
+        var nextId = ImageOcclusionParser.nextMaskId(in: nextMasks)
+        var changed = false
+        for idx in valid {
+            let target = nextMasks[idx]
+            let peerCount = nextMasks.filter { $0.id == target.id }.count
+            if peerCount > 1 {
+                nextMasks[idx].id = nextId
+                nextId += 1
+                changed = true
+            }
+        }
+        guard changed else { return }
+        pushUndo(block)
+        block.masks = nextMasks
+    }
+
+    func deleteSelected() {
+        let valid = selectedIndices.filter { $0 >= 0 && $0 < block.masks.count }
+        guard !valid.isEmpty else { return }
+        pushUndo(block)
+        block.masks = block.masks.enumerated()
+            .filter { !valid.contains($0.offset) }
+            .map(\.element)
+        selectedIndices.removeAll()
+    }
+
+    func beginInteractiveTransform() -> OcclusionBlock {
+        block
+    }
+
+    func commitInteractiveTransform(snapshot: OcclusionBlock) {
+        guard block != snapshot else { return }
+        pushUndo(snapshot)
+    }
+
+    func cancelInteractiveTransform(snapshot: OcclusionBlock) {
+        block = snapshot
+        pruneSelection()
+    }
+
+    func moveMask(
+        at index: Int,
+        from origin: CGRect,
+        normalizedDelta delta: CGSize
+    ) {
+        guard index >= 0, index < block.masks.count else { return }
+        var updated = block.masks[index]
+        let clampedX = min(max(0.0, Double(origin.origin.x + delta.width)), max(0.0, 1.0 - Double(origin.width)))
+        let clampedY = min(max(0.0, Double(origin.origin.y + delta.height)), max(0.0, 1.0 - Double(origin.height)))
+        updated.x = clampedX
+        updated.y = clampedY
+        if let sanitized = ImageOcclusionParser.sanitizeMask(updated) {
+            block.masks[index] = sanitized
+        }
+    }
+
+    func moveMask(
+        at index: Int,
+        normalizedDelta delta: CGSize,
+        recordUndo: Bool = true
+    ) {
+        guard index >= 0, index < block.masks.count else { return }
+        let snapshot = block
+        let mask = block.masks[index]
+        let origin = CGRect(x: mask.x, y: mask.y, width: mask.w, height: mask.h)
+        moveMask(at: index, from: origin, normalizedDelta: delta)
+        if recordUndo {
+            commitInteractiveTransform(snapshot: snapshot)
+        }
+    }
+
+    func resizeMask(
+        at index: Int,
+        from origin: CGRect,
+        handle: OcclusionResizeHandle,
+        normalizedDelta delta: CGSize
+    ) {
+        guard index >= 0, index < block.masks.count else { return }
+        var left = Double(origin.minX)
+        var right = Double(origin.maxX)
+        var top = Double(origin.minY)
+        var bottom = Double(origin.maxY)
+        let dx = Double(delta.width)
+        let dy = Double(delta.height)
+
+        if handle.adjustsLeft {
+            left = min(max(0.0, left + dx), max(0.0, right - Self.minResizeExtent))
+        }
+        if handle.adjustsRight {
+            right = max(min(1.0, right + dx), min(1.0, left + Self.minResizeExtent))
+        }
+        if handle.adjustsTop {
+            top = min(max(0.0, top + dy), max(0.0, bottom - Self.minResizeExtent))
+        }
+        if handle.adjustsBottom {
+            bottom = max(min(1.0, bottom + dy), min(1.0, top + Self.minResizeExtent))
+        }
+
+        let width = right - left
+        let height = bottom - top
+        guard width >= Self.minResizeExtent - 0.0001, height >= Self.minResizeExtent - 0.0001 else { return }
+
+        var updated = block.masks[index]
+        updated.x = left
+        updated.y = top
+        updated.w = width
+        updated.h = height
+        if let sanitized = ImageOcclusionParser.sanitizeMask(updated) {
+            block.masks[index] = sanitized
+        }
+    }
+
+    func resizeMask(
+        at index: Int,
+        handle: OcclusionResizeHandle,
+        normalizedDelta delta: CGSize,
+        recordUndo: Bool = true
+    ) {
+        guard index >= 0, index < block.masks.count else { return }
+        let snapshot = block
+        let mask = block.masks[index]
+        let origin = CGRect(x: mask.x, y: mask.y, width: mask.w, height: mask.h)
+        resizeMask(at: index, from: origin, handle: handle, normalizedDelta: delta)
+        if recordUndo {
+            commitInteractiveTransform(snapshot: snapshot)
+        }
+    }
+
+    func replaceImage(hash: String, alt: String? = nil) {
+        let nextImage = "asset:\(hash)"
+        guard block.image != nextImage || (alt != nil && block.alt != alt) else { return }
+        pushUndo(block)
+        block.image = nextImage
+        if let alt {
+            block.alt = alt
+        }
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(block)
+        if redoStack.count > Self.maxHistory {
+            redoStack.removeFirst()
+        }
+        block = previous
+        selectedIndices.removeAll()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(block)
+        if undoStack.count > Self.maxHistory {
+            undoStack.removeFirst()
+        }
+        block = next
+        selectedIndices.removeAll()
+    }
+
+    private func pushUndo(_ snapshot: OcclusionBlock) {
+        undoStack.append(snapshot)
+        if undoStack.count > Self.maxHistory {
+            undoStack.removeFirst()
+        }
+        redoStack.removeAll()
+    }
+
+    private func pruneSelection() {
+        selectedIndices = selectedIndices.filter { $0 >= 0 && $0 < block.masks.count }
+    }
+}
+
+/// Chrome-free interactive Image Occlusion canvas designed to be embedded directly inside
+/// `QuickCaptureSheet` (sharing the single unified top nav + bottom glass capsule).
+struct ImageOcclusionInlineCanvasView: View {
+    @Bindable var state: ImageOcclusionEditorState
+    let store: RemStore
+    var horizontalPadding: CGFloat = 16
+    var verticalPadding: CGFloat = 8
+    var onSelectionChanged: ((Int) -> Void)? = nil
+
+    private enum DragInteraction {
+        case idle
+        case drawing(start: CGPoint)
+        case moving(index: Int, origin: CGRect, snapshot: OcclusionBlock)
+        case resizing(index: Int, handle: OcclusionResizeHandle, origin: CGRect, snapshot: OcclusionBlock)
+    }
+
+    private static let handleVisualDiameter: CGFloat = 8.5
+    private static let handleHitRadius: CGFloat = 22
+    private static let drawDragThreshold: CGFloat = 8
+    private static let transformDragThreshold: CGFloat = 5
+
+    @State private var loaded: CachedAssetImage?
+    @State private var didAttemptLoad: Bool = false
+    @State private var draftRect: CGRect? = nil
+    @State private var dragInteraction: DragInteraction = .idle
+
+    var body: some View {
+        GeometryReader { container in
+            Group {
+                if let loaded {
+                    let fitted = ImageOcclusionEditorSheet.aspectFitSize(
+                        imageSize: loaded.image.size,
+                        containerSize: CGSize(
+                            width: max(1, container.size.width - horizontalPadding * 2),
+                            height: max(1, container.size.height - verticalPadding * 2)
+                        )
+                    )
+                    Image(uiImage: loaded.image)
+                        .resizable()
+                        .frame(width: fitted.width, height: fitted.height)
+                        .overlay {
+                            GeometryReader { geo in
+                                interactiveOverlay(in: geo.size)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(RemColor.border, lineWidth: 1)
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(canvasAccessibilityLabel)
+                        .accessibilityHint("Drag to draw a mask, tap a mask to select, or drag corner handles to resize.")
+                } else if didAttemptLoad {
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.title3)
+                            .foregroundStyle(RemColor.muted)
+                        Text("Diagram image unavailable")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(RemColor.text)
+                        Text("Replace the photo from the toolbar menu to continue editing.")
+                            .font(.caption)
+                            .foregroundStyle(RemColor.muted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 300)
+                    .background(RemColor.bgInset)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(RemColor.border, lineWidth: 1)
+                    )
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 160)
+                }
+            }
+            .frame(width: container.size.width, height: container.size.height, alignment: .center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: state.block.image) {
+            self.loaded = nil
+            self.didAttemptLoad = false
+            self.draftRect = nil
+            self.dragInteraction = .idle
+            if let hash = state.block.assetHash {
+                self.loaded = await AssetImageCache.shared.load(hash: hash, store: store)
+            }
+            self.didAttemptLoad = true
+        }
+        .onChange(of: state.selectedIndices.count) { _, nextCount in
+            onSelectionChanged?(nextCount)
+        }
+    }
+
+    private var canvasAccessibilityLabel: String {
+        if state.selectedIndices.isEmpty {
+            return "Image occlusion canvas, \(state.compactSummaryText)"
+        }
+        return "Image occlusion canvas, \(state.compactSummaryText), \(state.selectedIndices.count) selected"
+    }
+
+    @ViewBuilder
+    private func interactiveOverlay(in size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(state.block.masks.enumerated()), id: \.offset) { idx, mask in
+                let isSelected = state.selectedIndices.contains(idx)
+                let w = CGFloat(mask.w) * size.width
+                let h = CGFloat(mask.h) * size.height
+                let ox = CGFloat(mask.x) * size.width
+                let oy = CGFloat(mask.y) * size.height
+                let cx = ox + w / 2.0
+                let cy = oy + h / 2.0
+                let shape: AnyShape = mask.type == .ellipse
+                    ? AnyShape(Ellipse())
+                    : AnyShape(RoundedRectangle(cornerRadius: min(min(w, h) * 0.08, 6), style: .continuous))
+                let badgePos = OcclusionCornerMaskBadge.position(
+                    maskOrigin: CGPoint(x: ox, y: oy),
+                    maskSize: CGSize(width: w, height: h),
+                    canvasSize: size,
+                    avoidTopLeftHandle: state.singleSelectedIndex == idx
+                )
+
+                shape
+                    .fill(RemColor.accent.opacity(isSelected ? 0.48 : 0.34))
+                    .overlay {
+                        shape.stroke(isSelected ? RemColor.text : RemColor.accent, lineWidth: isSelected ? 2.2 : 1.7)
+                    }
+                    .frame(width: w, height: h)
+                    .position(x: cx, y: cy)
+                    .allowsHitTesting(false)
+
+                OcclusionCornerMaskBadge(id: mask.id, isSelected: isSelected)
+                    .position(x: badgePos.x, y: badgePos.y)
+            }
+
+            if let selectedIdx = state.singleSelectedIndex {
+                let mask = state.block.masks[selectedIdx]
+                ForEach(OcclusionResizeHandle.allCases, id: \.rawValue) { handle in
+                    let pt = handle.anchorPoint(for: mask, in: size)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: Self.handleVisualDiameter, height: Self.handleVisualDiameter)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(RemColor.accent, lineWidth: 1.7)
+                        )
+                        .shadow(color: Color.black.opacity(0.22), radius: 2, y: 1)
+                        .position(x: pt.x, y: pt.y)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            if let rect = draftRect {
+                let w = rect.width * size.width
+                let h = rect.height * size.height
+                let cx = (rect.origin.x + rect.width / 2.0) * size.width
+                let cy = (rect.origin.y + rect.height / 2.0) * size.height
+                let shape: AnyShape = state.shape == .ellipse
+                    ? AnyShape(Ellipse())
+                    : AnyShape(RoundedRectangle(cornerRadius: min(min(w, h) * 0.08, 6), style: .continuous))
+                shape
+                    .fill(RemColor.accent.opacity(0.22))
+                    .overlay {
+                        shape.stroke(RemColor.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                    }
+                    .frame(width: w, height: h)
+                    .position(x: cx, y: cy)
+                    .allowsHitTesting(false)
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            handleDragChanged(value, in: size)
+                        }
+                        .onEnded { value in
+                            handleDragEnded(value, in: size)
+                        }
+                )
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let dist = hypot(value.translation.width, value.translation.height)
+
+        if case .idle = dragInteraction {
+            // 1. Prioritize 8-point resize handles on a single selected mask.
+            if dist >= Self.transformDragThreshold,
+               let selectedIdx = state.singleSelectedIndex,
+               let handle = hitTestResizeHandle(at: value.startLocation, maskIndex: selectedIdx, in: size)
+            {
+                let m = state.block.masks[selectedIdx]
+                let origin = CGRect(x: m.x, y: m.y, width: m.w, height: m.h)
+                let snapshot = state.beginInteractiveTransform()
+                dragInteraction = .resizing(index: selectedIdx, handle: handle, origin: origin, snapshot: snapshot)
+            } else if dist >= Self.transformDragThreshold,
+                      let moveIdx = hitTestSelectedMask(at: value.startLocation, in: size)
+            {
+                // 2. Dragging inside an already-selected mask repositions it.
+                let m = state.block.masks[moveIdx]
+                let origin = CGRect(x: m.x, y: m.y, width: m.w, height: m.h)
+                let snapshot = state.beginInteractiveTransform()
+                dragInteraction = .moving(index: moveIdx, origin: origin, snapshot: snapshot)
+            } else if dist >= Self.drawDragThreshold {
+                // 3. Otherwise start drawing a new mask.
+                dragInteraction = .drawing(start: value.startLocation)
+            } else {
+                return
+            }
+        }
+
+        switch dragInteraction {
+        case .idle:
+            return
+
+        case .drawing(let start):
+            let x1 = max(0, min(size.width, start.x))
+            let y1 = max(0, min(size.height, start.y))
+            let x2 = max(0, min(size.width, value.location.x))
+            let y2 = max(0, min(size.height, value.location.y))
+            draftRect = CGRect(
+                x: min(x1, x2) / size.width,
+                y: min(y1, y2) / size.height,
+                width: abs(x2 - x1) / size.width,
+                height: abs(y2 - y1) / size.height
+            )
+
+        case .moving(let index, let origin, _):
+            let delta = CGSize(
+                width: value.translation.width / size.width,
+                height: value.translation.height / size.height
+            )
+            state.moveMask(at: index, from: origin, normalizedDelta: delta)
+
+        case .resizing(let index, let handle, let origin, _):
+            let delta = CGSize(
+                width: value.translation.width / size.width,
+                height: value.translation.height / size.height
+            )
+            state.resizeMask(at: index, from: origin, handle: handle, normalizedDelta: delta)
+        }
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value, in size: CGSize) {
+        let active = dragInteraction
+        dragInteraction = .idle
+
+        switch active {
+        case .idle:
+            draftRect = nil
+            handleCanvasTap(at: value.location, in: size)
+
+        case .drawing:
+            let finalRect = draftRect
+            draftRect = nil
+            if let finalRect {
+                _ = state.addMask(normalizedRect: finalRect)
+            }
+
+        case .moving(_, _, let snapshot), .resizing(_, _, _, let snapshot):
+            draftRect = nil
+            state.commitInteractiveTransform(snapshot: snapshot)
+        }
+    }
+
+    private func hitTestResizeHandle(
+        at point: CGPoint,
+        maskIndex: Int,
+        in size: CGSize
+    ) -> OcclusionResizeHandle? {
+        guard maskIndex >= 0, maskIndex < state.block.masks.count else { return nil }
+        let mask = state.block.masks[maskIndex]
+        var bestHandle: OcclusionResizeHandle?
+        var bestDistance = Self.handleHitRadius
+        for handle in OcclusionResizeHandle.allCases {
+            let anchor = handle.anchorPoint(for: mask, in: size)
+            let d = hypot(point.x - anchor.x, point.y - anchor.y)
+            if d <= bestDistance {
+                bestDistance = d
+                bestHandle = handle
+            }
+        }
+        return bestHandle
+    }
+
+    private func hitTestSelectedMask(at point: CGPoint, in size: CGSize) -> Int? {
+        guard size.width > 0, size.height > 0, !state.selectedIndices.isEmpty else { return nil }
+        let nx = Double(point.x / size.width)
+        let ny = Double(point.y / size.height)
+        for idx in state.block.masks.indices.reversed() where state.selectedIndices.contains(idx) {
+            let m = state.block.masks[idx]
+            if nx >= m.x && nx <= m.x + m.w && ny >= m.y && ny <= m.y + m.h {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    private func handleCanvasTap(at point: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let nx = Double(point.x / size.width)
+        let ny = Double(point.y / size.height)
+        for idx in state.block.masks.indices.reversed() {
+            let m = state.block.masks[idx]
+            if nx >= m.x && nx <= m.x + m.w && ny >= m.y && ny <= m.y + m.h {
+                state.toggleSelection(at: idx)
+                return
+            }
+        }
+        state.clearSelection()
+    }
+}
+
+/// Legacy modal wrapper retained for backward compatibility and `aspectFitSize` test contract.
+/// Primary editing in `QuickCaptureSheet` uses `ImageOcclusionInlineCanvasView` + `ImageOcclusionEditorState`.
 struct ImageOcclusionEditorSheet: View {
     let store: RemStore
     let initialHeader: String
@@ -885,12 +1630,7 @@ struct ImageOcclusionEditorSheet: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @FocusState private var isHeaderFocused: Bool
     @State private var header: String = ""
-    @State private var block: OcclusionBlock
-    @State private var tool: OcclusionShapeType = .rect
-    @State private var selectedIndices: Set<Int> = []
-    @State private var undoStack: [[OcclusionMask]] = []
-    @State private var draftRect: CGRect? = nil
-    @State private var loaded: CachedAssetImage?
+    @State private var editorState: ImageOcclusionEditorState
     @State private var replacePhotoItem: PhotosPickerItem?
 
     init(
@@ -904,17 +1644,7 @@ struct ImageOcclusionEditorSheet: View {
         self.initialBlock = initialBlock
         self.onCommit = onCommit
         _header = State(initialValue: initialHeader)
-        _block = State(initialValue: initialBlock)
-    }
-
-    private var distinctCardCount: Int {
-        Set(block.masks.map(\.id)).count
-    }
-
-    private var statusSummaryText: String {
-        block.masks.isEmpty
-            ? "Drag on the image to draw masks. Tap a mask to select."
-            : "\(block.masks.count) masks · \(distinctCardCount) \(distinctCardCount == 1 ? "card" : "cards") · Tap masks to select or group"
+        _editorState = State(initialValue: ImageOcclusionEditorState(block: initialBlock))
     }
 
     var body: some View {
@@ -931,14 +1661,17 @@ struct ImageOcclusionEditorSheet: View {
                                 .textFieldStyle(.roundedBorder)
                                 .focused($isHeaderFocused)
 
-                            Picker("Shape", selection: $tool) {
+                            Picker("Shape", selection: $editorState.shape) {
                                 Text("Rect").tag(OcclusionShapeType.rect)
                                 Text("Ellipse").tag(OcclusionShapeType.ellipse)
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 150)
 
-                            Picker("Mode", selection: $block.mode) {
+                            Picker("Mode", selection: Binding(
+                                get: { editorState.block.mode },
+                                set: { editorState.setMode($0) }
+                            )) {
                                 Text("Hide all").tag(OcclusionMode.hideAll)
                                 Text("Hide one").tag(OcclusionMode.hideOne)
                             }
@@ -957,14 +1690,17 @@ struct ImageOcclusionEditorSheet: View {
                             .remReadableMeasure(chromeMeasure)
 
                         HStack(spacing: 8) {
-                            Picker("Shape", selection: $tool) {
+                            Picker("Shape", selection: $editorState.shape) {
                                 Text("Rect").tag(OcclusionShapeType.rect)
                                 Text("Ellipse").tag(OcclusionShapeType.ellipse)
                             }
                             .pickerStyle(.segmented)
                             .frame(maxWidth: 160)
 
-                            Picker("Mode", selection: $block.mode) {
+                            Picker("Mode", selection: Binding(
+                                get: { editorState.block.mode },
+                                set: { editorState.setMode($0) }
+                            )) {
                                 Text("Hide all").tag(OcclusionMode.hideAll)
                                 Text("Hide one").tag(OcclusionMode.hideOne)
                             }
@@ -974,71 +1710,55 @@ struct ImageOcclusionEditorSheet: View {
                         .remReadableMeasure(chromeMeasure)
                     }
 
-                    GeometryReader { container in
-                        Group {
-                            if let loaded {
-                                let fitted = Self.aspectFitSize(
-                                    imageSize: loaded.image.size,
-                                    containerSize: CGSize(
-                                        width: max(1, container.size.width - 32),
-                                        height: max(1, container.size.height)
-                                    )
-                                )
-                                Image(uiImage: loaded.image)
-                                    .resizable()
-                                    .frame(width: fitted.width, height: fitted.height)
-                                    .overlay {
-                                        GeometryReader { geo in
-                                            interactiveOverlay(in: geo.size)
-                                        }
-                                    }
-                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .strokeBorder(RemColor.border, lineWidth: 1)
-                                    )
-                            } else {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity, minHeight: isShortHeight ? 160 : 220)
-                            }
-                        }
-                        .frame(width: container.size.width, height: container.size.height, alignment: .center)
-                    }
-                    .frame(maxHeight: .infinity)
+                    ImageOcclusionInlineCanvasView(
+                        state: editorState,
+                        store: store
+                    )
 
                     HStack(spacing: 10) {
                         Button {
-                            undoLast()
+                            editorState.undo()
                         } label: {
                             Label("Undo", systemImage: "arrow.uturn.backward")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .hoverEffect(.highlight)
-                        .disabled(undoStack.isEmpty)
+                        .disabled(!editorState.canUndo)
 
                         Button {
-                            groupSelected()
+                            editorState.groupSelected()
                         } label: {
                             Label("Group", systemImage: "rectangle.on.rectangle")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .hoverEffect(.highlight)
-                        .disabled(selectedIndices.count < 2)
+                        .disabled(!editorState.canGroup)
+
+                        if editorState.canUngroup {
+                            Button {
+                                editorState.ungroupSelected()
+                            } label: {
+                                Label("Ungroup", systemImage: "rectangle.split.2x1")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .hoverEffect(.highlight)
+                        }
 
                         Button(role: .destructive) {
-                            deleteSelected()
+                            editorState.deleteSelected()
                         } label: {
                             Label("Delete", systemImage: "trash")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .hoverEffect(.highlight)
-                        .disabled(selectedIndices.isEmpty)
+                        .disabled(!editorState.canDelete)
 
                         if isWideShortBar {
-                            Text(statusSummaryText)
+                            Text(editorState.statusSummaryText)
                                 .font(.caption)
                                 .foregroundStyle(RemColor.muted)
                                 .lineLimit(1)
@@ -1059,7 +1779,7 @@ struct ImageOcclusionEditorSheet: View {
                     .remReadableMeasure(chromeMeasure)
 
                     if !isWideShortBar {
-                        Text(statusSummaryText)
+                        Text(editorState.statusSummaryText)
                             .font(.caption)
                             .foregroundStyle(RemColor.muted)
                             .padding(.bottom, isShortHeight ? 6 : 12)
@@ -1079,22 +1799,17 @@ struct ImageOcclusionEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        onCommit(header, block)
+                        onCommit(header, editorState.block)
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .disabled(block.masks.isEmpty)
+                    .disabled(editorState.block.masks.isEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
         .tint(RemColor.accent)
         .modifier(OcclusionEditorPresentationSizingModifier())
-        .task(id: block.image) {
-            if let hash = block.assetHash {
-                self.loaded = await AssetImageCache.shared.load(hash: hash, store: store)
-            }
-        }
         .onChange(of: replacePhotoItem) { _, item in
             guard let item else { return }
             Task { await replacePhoto(item) }
@@ -1105,12 +1820,16 @@ struct ImageOcclusionEditorSheet: View {
     private var occlusionKeyboardShortcuts: some View {
         Group {
             if !isHeaderFocused {
-                if !undoStack.isEmpty {
-                    Button("Undo mask") { undoLast() }
+                if editorState.canUndo {
+                    Button("Undo mask") { editorState.undo() }
                         .keyboardShortcut("z", modifiers: .command)
                 }
-                if !selectedIndices.isEmpty {
-                    Button("Delete selected masks") { deleteSelected() }
+                if editorState.canRedo {
+                    Button("Redo mask") { editorState.redo() }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+                if editorState.canDelete {
+                    Button("Delete selected masks") { editorState.deleteSelected() }
                         .keyboardShortcut(.delete, modifiers: [])
                 }
             }
@@ -1120,163 +1839,12 @@ struct ImageOcclusionEditorSheet: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private func interactiveOverlay(in size: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(Array(block.masks.enumerated()), id: \.offset) { idx, mask in
-                let isSelected = selectedIndices.contains(idx)
-                let w = CGFloat(mask.w) * size.width
-                let h = CGFloat(mask.h) * size.height
-                let cx = (CGFloat(mask.x) + CGFloat(mask.w) / 2.0) * size.width
-                let cy = (CGFloat(mask.y) + CGFloat(mask.h) / 2.0) * size.height
-                let shape: AnyShape = mask.type == .ellipse
-                    ? AnyShape(Ellipse())
-                    : AnyShape(RoundedRectangle(cornerRadius: min(min(w, h) * 0.08, 6), style: .continuous))
-
-                shape
-                    .fill(RemColor.accent.opacity(isSelected ? 0.55 : 0.36))
-                    .overlay {
-                        shape.stroke(isSelected ? RemColor.text : RemColor.accent, lineWidth: isSelected ? 2.5 : 1.8)
-                    }
-                    .overlay {
-                        Text("\(mask.id)")
-                            .font(.caption2.weight(.bold).monospaced())
-                            .foregroundStyle(Color.white)
-                            .shadow(color: .black.opacity(0.75), radius: 1)
-                    }
-                    .frame(width: w, height: h)
-                    .position(x: cx, y: cy)
-                    .allowsHitTesting(false)
-            }
-
-            if let rect = draftRect {
-                let w = rect.width * size.width
-                let h = rect.height * size.height
-                let cx = (rect.origin.x + rect.width / 2.0) * size.width
-                let cy = (rect.origin.y + rect.height / 2.0) * size.height
-                let shape: AnyShape = tool == .ellipse
-                    ? AnyShape(Ellipse())
-                    : AnyShape(Rectangle())
-                shape
-                    .fill(RemColor.accent.opacity(0.22))
-                    .overlay {
-                        shape.stroke(RemColor.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
-                    }
-                    .frame(width: w, height: h)
-                    .position(x: cx, y: cy)
-                    .allowsHitTesting(false)
-            }
-
-            // Single unified gesture layer so dragging can start over existing masks AND
-            // tapping selects/toggles masks or clears selection on empty space.
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                        .onChanged { value in
-                            guard size.width > 0, size.height > 0 else { return }
-                            let dist = hypot(value.translation.width, value.translation.height)
-                            guard dist >= 8 else { return }
-                            let x1 = max(0, min(size.width, value.startLocation.x))
-                            let y1 = max(0, min(size.height, value.startLocation.y))
-                            let x2 = max(0, min(size.width, value.location.x))
-                            let y2 = max(0, min(size.height, value.location.y))
-                            draftRect = CGRect(
-                                x: min(x1, x2) / size.width,
-                                y: min(y1, y2) / size.height,
-                                width: abs(x2 - x1) / size.width,
-                                height: abs(y2 - y1) / size.height
-                            )
-                        }
-                        .onEnded { value in
-                            let dist = hypot(value.translation.width, value.translation.height)
-                            if dist < 8 {
-                                draftRect = nil
-                                handleCanvasTap(at: value.location, in: size)
-                                return
-                            }
-                            defer { draftRect = nil }
-                            guard let rect = draftRect,
-                                  rect.width >= 0.02,
-                                  rect.height >= 0.02,
-                                  block.masks.count < ImageOcclusionParser.maxMasks
-                            else { return }
-                            let newMask = OcclusionMask(
-                                id: ImageOcclusionParser.nextMaskId(in: block.masks),
-                                type: tool,
-                                x: rect.origin.x,
-                                y: rect.origin.y,
-                                w: rect.width,
-                                h: rect.height
-                            )
-                            if let sanitized = ImageOcclusionParser.sanitizeMask(newMask) {
-                                pushUndo()
-                                block.masks.append(sanitized)
-                                selectedIndices = [block.masks.count - 1]
-                            }
-                        }
-                )
-        }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
-    }
-
-    private func handleCanvasTap(at point: CGPoint, in size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        let nx = Double(point.x / size.width)
-        let ny = Double(point.y / size.height)
-        for idx in block.masks.indices.reversed() {
-            let m = block.masks[idx]
-            if nx >= m.x && nx <= m.x + m.w && ny >= m.y && ny <= m.y + m.h {
-                if selectedIndices.contains(idx) {
-                    selectedIndices.remove(idx)
-                } else {
-                    selectedIndices.insert(idx)
-                }
-                return
-            }
-        }
-        selectedIndices.removeAll()
-    }
-
-    private func pushUndo() {
-        undoStack.append(block.masks)
-        if undoStack.count > 40 {
-            undoStack.removeFirst()
-        }
-    }
-
-    private func undoLast() {
-        guard let previous = undoStack.popLast() else { return }
-        block.masks = previous
-        selectedIndices.removeAll()
-    }
-
-    private func groupSelected() {
-        guard selectedIndices.count >= 2 else { return }
-        let targetId = selectedIndices.compactMap { idx in
-            idx < block.masks.count ? block.masks[idx].id : nil
-        }.min() ?? 1
-        pushUndo()
-        for idx in selectedIndices where idx < block.masks.count {
-            block.masks[idx].id = targetId
-        }
-    }
-
-    private func deleteSelected() {
-        guard !selectedIndices.isEmpty else { return }
-        pushUndo()
-        block.masks = block.masks.enumerated()
-            .filter { !selectedIndices.contains($0.offset) }
-            .map(\.element)
-        selectedIndices.removeAll()
-    }
-
     private func replacePhoto(_ item: PhotosPickerItem) async {
         defer { replacePhotoItem = nil }
         guard let data = try? await item.loadTransferable(type: Data.self) else { return }
         let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
         if let hash = try? await store.putAsset(mime: mime, bytes: data) {
-            block.image = "asset:\(hash)"
+            editorState.replaceImage(hash: hash)
         }
     }
 

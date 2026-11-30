@@ -2,7 +2,8 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Unified paper-canvas card editor with an in-place morphing keyboard accessory bar (Concept A).
+/// Unified Quiet Paper card editor with Concept A+ floating capsule toolbar
+/// and seamless in-sheet Image Occlusion mode.
 struct QuickCaptureSheet: View {
     @Bindable var appState: AppState
     let initialDeckId: String?
@@ -10,7 +11,7 @@ struct QuickCaptureSheet: View {
     let onSaved: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selectedDeckId: String = ""
     @State private var front: String = ""
@@ -20,21 +21,37 @@ struct QuickCaptureSheet: View {
     @State private var isPreview: Bool = false
     @State private var isSaving: Bool = false
     @State private var showDeleteConfirm: Bool = false
+
+    @State private var showPhotoPicker: Bool = false
+    @State private var showOcclusionPhotoPicker: Bool = false
+    @State private var showReplaceOcclusionPhotoPicker: Bool = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var occlusionPhotoItem: PhotosPickerItem?
-    @State private var occlusionEditorDraft: OcclusionDocument?
+    @State private var replaceOcclusionPhotoItem: PhotosPickerItem?
     @State private var attachedAssetHashes: [String] = []
 
+    // In-sheet Image Occlusion editing state (replaces stacked .fullScreenCover)
+    @State private var occlusionEditorState: ImageOcclusionEditorState? = nil
+    @State private var occlusionDraftHeader: String = ""
+    @State private var occlusionDraftFooter: String = ""
+    @State private var occlusionHeaderText: String = ""
+    @FocusState private var isOcclusionHeaderFocused: Bool
+
+    // Editor focus & unified toolbar state
     @State private var activeEditorField: ActiveEditorField? = nil
+    @State private var lastActiveField: ActiveEditorField = .front
+    @State private var pendingPhotoTargetField: ActiveEditorField = .front
     @State private var hasTextSelection: Bool = false
     @State private var manualFormatMode: Bool = false
     @FocusState private var isTagFieldFocused: Bool
 
     @State private var frontController = MarkdownFieldController()
     @State private var backController = MarkdownFieldController()
+    @State private var viewportMetrics = RemViewportMetrics()
+    @State private var keyboardObserver = KeyboardObserver()
 
     private var areCaptureShortcutsEnabled: Bool {
-        occlusionEditorDraft == nil && !showDeleteConfirm
+        !isEditingOcclusionMasks && !showDeleteConfirm
     }
 
     enum ActiveEditorField {
@@ -43,6 +60,10 @@ struct QuickCaptureSheet: View {
     }
 
     private var isEditing: Bool { editingCard != nil }
+
+    private var isEditingOcclusionMasks: Bool {
+        occlusionEditorState != nil
+    }
 
     private var occlusionDoc: OcclusionDocument? {
         ImageOcclusionParser.extractDocument(front)
@@ -64,6 +85,10 @@ struct QuickCaptureSheet: View {
         !isOcclusionNote && ((!isEditing && !clozeIndices.isEmpty) || editingCard?.clozeIndex != nil)
     }
 
+    private var canInsertCloze: Bool {
+        editingCard == nil || editingCard?.clozeIndex != nil
+    }
+
     private var canSave: Bool {
         let baseOk = !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !selectedDeckId.isEmpty
@@ -78,71 +103,115 @@ struct QuickCaptureSheet: View {
         appState.decks.first { $0.id == selectedDeckId }
     }
 
-    private var showKeyboardBar: Bool {
-        !isPreview && (activeEditorField != nil || isTagFieldFocused)
+    private var activeController: MarkdownFieldController? {
+        switch activeEditorField {
+        case .front: return frontController
+        case .back: return backController
+        case nil: return nil
+        }
+    }
+
+    private var hasUserTextSelection: Bool {
+        activeEditorField != nil
+            && hasTextSelection
+            && !(activeController?.isProgrammaticSelection ?? false)
     }
 
     private var isFormatBarMode: Bool {
-        activeEditorField != nil && (manualFormatMode || hasTextSelection)
+        !viewportMetrics.isRegularWidth && activeEditorField != nil && manualFormatMode
+    }
+
+    private var showBottomCapsule: Bool {
+        if isEditingOcclusionMasks { return true }
+        return !isPreview && (activeEditorField != nil || isTagFieldFocused)
+    }
+
+    private var activeCanUndo: Bool {
+        if let occState = occlusionEditorState {
+            return occState.canUndo
+        }
+        return activeController?.canUndo ?? false
+    }
+
+    private var activeCanRedo: Bool {
+        if let occState = occlusionEditorState {
+            return occState.canRedo
+        }
+        return activeController?.canRedo ?? false
     }
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geo in
-                let shortHeight = geo.size.height < 640
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if isPreview {
-                            previewCanvas
-                        } else {
-                            paperCanvas(compactHeight: shortHeight)
-                        }
+            ScrollViewReader { scrollProxy in
+                ZStack {
+                    if let occState = occlusionEditorState {
+                        ImageOcclusionInlineCanvasView(
+                            state: occState,
+                            store: appState.store,
+                            horizontalPadding: viewportMetrics.isRegularWidth ? 20 : 14,
+                            verticalPadding: viewportMetrics.isShortViewport ? 4 : 8,
+                            onSelectionChanged: { count in
+                                if count > 0 {
+                                    postVoiceOverAnnouncement(
+                                        count == 1 ? "1 mask selected" : "\(count) masks selected"
+                                    )
+                                }
+                            }
+                        )
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
+                    } else {
+                        cardScrollCanvas
+                            .transition(.opacity)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, shortHeight ? 4 : 8)
-                    .padding(.bottom, shortHeight ? 18 : 28)
-                    .remReadableMeasure(RemLayout.readingMeasure)
                 }
-                .environment(\.remViewportHeight, geo.size.height)
-                .scrollDismissesKeyboard(.interactively)
-            }
-            .background(RemColor.bg)
-            .background {
-                captureKeyboardShortcuts
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        dismissKeyboard()
-                        dismiss()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .remToastOverlay(appState: appState)
+                .background(RemColor.bg)
+                .background {
+                    captureKeyboardShortcuts
+                }
+                .onRemUnobstructedViewportChange { next in
+                    if viewportMetrics != next {
+                        viewportMetrics = next
                     }
-                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 }
-                ToolbarItem(placement: .principal) {
-                    deckPickerPill
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    topToolbarContent
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving…" : "Save") {
-                        Task { await save() }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showBottomCapsule {
+                        unifiedBottomCapsule(scrollProxy: scrollProxy)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .bottom).combined(with: .opacity)
+                            )
                     }
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
-                    .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showBottomCapsule)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFormatBarMode)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isEditingOcclusionMasks)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if showKeyboardBar {
-                    morphingKeyboardBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.easeOut(duration: 0.16), value: showKeyboardBar)
-            .animation(.easeOut(duration: 0.15), value: isFormatBarMode)
         }
+        .interactiveDismissDisabled(isEditingOcclusionMasks)
         .tint(RemColor.accent)
         .modifier(QuickCapturePresentationSizingModifier())
-        .remToastOverlay(appState: appState, bottomPadding: showKeyboardBar ? 58 : 16)
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $selectedPhotoItem,
+            matching: .images
+        )
+        .photosPicker(
+            isPresented: $showOcclusionPhotoPicker,
+            selection: $occlusionPhotoItem,
+            matching: .images
+        )
+        .photosPicker(
+            isPresented: $showReplaceOcclusionPhotoPicker,
+            selection: $replaceOcclusionPhotoItem,
+            matching: .images
+        )
         .onAppear {
             if let card = editingCard {
                 selectedDeckId = card.deckId
@@ -150,6 +219,9 @@ struct QuickCaptureSheet: View {
                 back = card.back
                 tags = card.tags
                 attachedAssetHashes = card.assetHashes
+                if let doc = ImageOcclusionParser.extractDocument(card.front) {
+                    occlusionHeaderText = doc.header
+                }
             } else {
                 selectedDeckId = initialDeckId ?? appState.decks.first?.id ?? ""
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -165,26 +237,13 @@ struct QuickCaptureSheet: View {
             guard let item else { return }
             Task { await startOcclusionFromPhoto(item) }
         }
-        .fullScreenCover(isPresented: Binding(
-            get: { occlusionEditorDraft != nil },
-            set: { if !$0 { occlusionEditorDraft = nil } }
-        )) {
-            if let draft = occlusionEditorDraft {
-                ImageOcclusionEditorSheet(
-                    store: appState.store,
-                    initialHeader: draft.header,
-                    initialBlock: draft.block
-                ) { nextHeader, nextBlock in
-                    front = ImageOcclusionParser.composeDocument(
-                        header: nextHeader,
-                        block: nextBlock,
-                        footer: draft.footer,
-                        syncAltFromHeader: true
-                    )
-                    if let hash = nextBlock.assetHash, !attachedAssetHashes.contains(hash) {
-                        attachedAssetHashes.append(hash)
-                    }
-                }
+        .onChange(of: replaceOcclusionPhotoItem) { _, item in
+            guard let item else { return }
+            Task { await replaceOcclusionPhoto(item) }
+        }
+        .onChange(of: isOcclusionHeaderFocused) { _, focused in
+            if !focused {
+                syncOcclusionHeaderToFront()
             }
         }
         .alert("Delete card?", isPresented: $showDeleteConfirm) {
@@ -197,17 +256,128 @@ struct QuickCaptureSheet: View {
         }
     }
 
+    // MARK: - Top Navigation Toolbar (Document-Level Only)
+
+    @ToolbarContentBuilder
+    private var topToolbarContent: some ToolbarContent {
+        if let occState = occlusionEditorState {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    cancelOcclusionMaskEditing()
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+            ToolbarItem(placement: .principal) {
+                occlusionStatusPill(state: occState)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") {
+                    commitOcclusionMaskEditing()
+                }
+                .fontWeight(.semibold)
+                .disabled(occState.maskCount == 0)
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+        } else {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    dismissKeyboard()
+                    dismiss()
+                }
+                .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
+            }
+            ToolbarItem(placement: .principal) {
+                deckPickerPill
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    syncOcclusionHeaderToFront()
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                        isPreview.toggle()
+                    }
+                    if isPreview {
+                        dismissKeyboard()
+                    }
+                } label: {
+                    Image(systemName: isPreview ? "pencil" : "eye")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isPreview ? RemColor.accent : RemColor.muted)
+                }
+                .hoverEffect(.highlight)
+                .help(isPreview ? "Edit card (⌘P)" : "Preview card (⌘P)")
+                .accessibilityLabel(isPreview ? "Edit card" : "Preview card")
+                .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut("p", modifiers: .command) : nil)
+
+                Button(isSaving ? "Saving…" : "Save") {
+                    Task { await save() }
+                }
+                .fontWeight(.semibold)
+                .disabled(!canSave)
+                .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            }
+        }
+    }
+
+    private func occlusionStatusPill(state: ImageOcclusionEditorState) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "rectangle.dashed")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(RemColor.accent)
+            Text(state.maskCount == 0 ? "Draw masks" : state.compactSummaryText)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(RemColor.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(RemColor.bgInset, in: Capsule())
+        .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+        .accessibilityLabel(state.statusSummaryText)
+    }
+
+    // MARK: - Keyboard Shortcuts
+
     @ViewBuilder
     private var captureKeyboardShortcuts: some View {
         Group {
-            if occlusionEditorDraft == nil && !showDeleteConfirm {
-                if !isPreview && activeEditorField != nil {
+            if !showDeleteConfirm {
+                if let occState = occlusionEditorState {
+                    Button("Undo") { occState.undo() }
+                        .keyboardShortcut("z", modifiers: .command)
+                        .disabled(!occState.canUndo)
+                    Button("Redo") { occState.redo() }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .disabled(!occState.canRedo)
+                    Button("Delete selected masks") { occState.deleteSelected() }
+                        .keyboardShortcut(.delete, modifiers: [])
+                        .disabled(!occState.canDelete)
+                    Button("Rectangle tool") { occState.shape = .rect }
+                        .keyboardShortcut("r", modifiers: [])
+                    Button("Ellipse tool") { occState.shape = .ellipse }
+                        .keyboardShortcut("e", modifiers: [])
+                    Button("Toggle hide mode") { occState.toggleMode() }
+                        .keyboardShortcut("h", modifiers: [])
+                    if occState.canGroup {
+                        Button("Group selected masks") { occState.groupSelected() }
+                            .keyboardShortcut("g", modifiers: [])
+                    }
+                } else if !isPreview && activeEditorField != nil {
+                    Button("Undo") { performUndo() }
+                        .keyboardShortcut("z", modifiers: .command)
+                        .disabled(!activeCanUndo)
+                    Button("Redo") { performRedo() }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .disabled(!activeCanRedo)
                     Button("Bold") { applyFormat(.bold) }
                         .keyboardShortcut("b", modifiers: .command)
                     Button("Italic") { applyFormat(.italic) }
                         .keyboardShortcut("i", modifiers: .command)
                     Button("Inline code") { applyFormat(.inlineCode) }
                         .keyboardShortcut("e", modifiers: .command)
+                    Button("Code block") { applyFormat(.codeBlock) }
+                        .keyboardShortcut("c", modifiers: [.command, .option])
+                    Button("Bullet list") { applyFormat(.bulletList) }
+                        .keyboardShortcut("l", modifiers: [.command, .shift])
                     if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
                         Button("Cloze deletion") {
                             applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
@@ -274,6 +444,25 @@ struct QuickCaptureSheet: View {
 
     // MARK: - Unified Paper Canvas
 
+    private var cardScrollCanvas: some View {
+        let shortHeight = viewportMetrics.isShortViewport
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if isPreview {
+                    previewCanvas
+                } else {
+                    paperCanvas(compactHeight: shortHeight)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, shortHeight ? 4 : 8)
+            .padding(.bottom, shortHeight ? 18 : 28)
+            .remReadableMeasure(RemLayout.readingMeasure)
+        }
+        .environment(\.remViewportHeight, viewportMetrics.unobstructedHeight)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
     private func paperCanvas(compactHeight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -282,58 +471,54 @@ struct QuickCaptureSheet: View {
                     .tracking(0.8)
                     .foregroundStyle(RemColor.faint)
                 Spacer()
-                if !isOcclusionNote && !isEditing {
-                    PhotosPicker(selection: $occlusionPhotoItem, matching: .images) {
-                        Label("Occlude", systemImage: "rectangle.dashed.and.paperclip")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(RemColor.accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(RemColor.accentTint)
-                            .clipShape(Capsule())
-                    }
-                    .hoverEffect(.highlight)
-                    .padding(.trailing, 6)
+                if isOcclusionNote {
+                    let count = occlusionIndices.count
+                    Text("\(count) \(count == 1 ? "card" : "cards")")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(RemColor.muted)
                 }
-                previewTogglePill
             }
             .padding(.bottom, compactHeight ? 6 : 8)
+            .id("front")
 
             if let doc = occlusionDoc {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !doc.header.isEmpty {
-                        Text(doc.header)
-                            .font(.headline)
-                            .foregroundStyle(RemColor.text)
-                    }
-                    AssetOcclusionImageView(
-                        block: doc.block,
-                        store: appState.store,
-                        activeIndex: nil,
-                        revealed: false
-                    )
-                    HStack(spacing: 10) {
-                        Button {
-                            occlusionEditorDraft = doc
-                        } label: {
-                            Label("Edit masks (\(occlusionIndices.count) \(occlusionIndices.count == 1 ? "card" : "cards"))", systemImage: "square.dashed")
-                                .font(.footnote.weight(.semibold))
+                    TextField("Optional diagram title…", text: $occlusionHeaderText)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(RemColor.text)
+                        .focused($isOcclusionHeaderFocused)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            syncOcclusionHeaderToFront()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(RemColor.accent)
 
-                        if !isEditing {
-                            Button("Text card") {
-                                let parts = [doc.header, "![](\(doc.block.image))", doc.footer]
-                                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                                front = parts.joined(separator: "\n\n")
-                            }
-                            .font(.footnote.weight(.medium))
-                            .buttonStyle(.bordered)
-                        }
+                    ZStack(alignment: .topTrailing) {
+                        AssetOcclusionImageView(
+                            block: doc.block,
+                            store: appState.store,
+                            activeIndex: nil,
+                            revealed: false
+                        )
+
+                        Label("Edit masks", systemImage: "square.dashed")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RemColor.text)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(RemColor.borderStrong.opacity(0.75), lineWidth: 0.75))
+                            .padding(10)
+                            .allowsHitTesting(false)
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        openInSheetOcclusion(doc: doc)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Edit occlusion masks (\(occlusionIndices.count) \(occlusionIndices.count == 1 ? "card" : "cards"))")
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             } else {
                 AutoSizingMarkdownTextView(
                     text: $front,
@@ -344,6 +529,7 @@ struct QuickCaptureSheet: View {
                     onFocusChange: { focused in
                         if focused {
                             activeEditorField = .front
+                            lastActiveField = .front
                         } else if activeEditorField == .front {
                             activeEditorField = nil
                             hasTextSelection = false
@@ -391,6 +577,7 @@ struct QuickCaptureSheet: View {
                 .tracking(0.8)
                 .foregroundStyle(RemColor.faint)
                 .padding(.bottom, compactHeight ? 6 : 8)
+                .id("back")
 
             AutoSizingMarkdownTextView(
                 text: $back,
@@ -401,6 +588,7 @@ struct QuickCaptureSheet: View {
                 onFocusChange: { focused in
                     if focused {
                         activeEditorField = .back
+                        lastActiveField = .back
                     } else if activeEditorField == .back {
                         activeEditorField = nil
                         hasTextSelection = false
@@ -419,9 +607,20 @@ struct QuickCaptureSheet: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(visibleAttachments, id: \.self) { hash in
-                            CaptureAssetThumbnail(hash: hash, store: appState.store) {
-                                removeAttachment(hash: hash)
-                            }
+                            let canPromote = !isEditing
+                                && !isOcclusionNote
+                                && front.contains("asset:\(hash)")
+                            CaptureAssetThumbnail(
+                                hash: hash,
+                                store: appState.store,
+                                canPromoteToOcclusion: canPromote,
+                                onPromoteToOcclusion: {
+                                    promoteAttachedPhotoToOcclusion(hash: hash)
+                                },
+                                onRemove: {
+                                    removeAttachment(hash: hash)
+                                }
+                            )
                         }
                     }
                     .padding(.vertical, 2)
@@ -431,6 +630,7 @@ struct QuickCaptureSheet: View {
 
             tagsRow
                 .padding(.top, compactHeight ? 10 : 18)
+                .id("tags")
 
             if isEditing {
                 Button(role: .destructive) {
@@ -445,37 +645,6 @@ struct QuickCaptureSheet: View {
                 .padding(.top, compactHeight ? 12 : 20)
             }
         }
-    }
-
-    private var previewTogglePill: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                isPreview.toggle()
-            }
-            if isPreview {
-                dismissKeyboard()
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isPreview ? "pencil" : "eye")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(isPreview ? "Edit" : "Preview")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(isPreview ? RemColor.accent : RemColor.muted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
-            .background(isPreview ? RemColor.accentTint : RemColor.surface)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(isPreview ? Color.clear : RemColor.border, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .contentShape(Capsule())
-        .hoverEffect(.highlight)
-        .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut("p", modifiers: .command) : nil)
     }
 
     private var tagsRow: some View {
@@ -518,10 +687,6 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    private var canInsertCloze: Bool {
-        editingCard == nil || editingCard?.clozeIndex != nil
-    }
-
     private var previewCanvas: some View {
         let previewCloze: UInt32? = isOcclusionNote
             ? (editingCard?.clozeIndex ?? occlusionIndices.first)
@@ -533,15 +698,11 @@ struct QuickCaptureSheet: View {
             return "QUESTION"
         }()
         return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(previewLabel)
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(RemColor.faint)
-                Spacer()
-                previewTogglePill
-            }
-            .padding(.bottom, 10)
+            Text(previewLabel)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.8)
+                .foregroundStyle(RemColor.faint)
+                .padding(.bottom, 10)
 
             RemMarkdownView(
                 markdown: front.isEmpty ? "_Empty question_" : front,
@@ -577,285 +738,592 @@ struct QuickCaptureSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Single-Row Morphing Keyboard Bar (44pt compact / 42pt regular)
+    // MARK: - Single Unified Bottom Capsule (Concept A+)
 
-    private var morphingKeyboardBar: some View {
-        let barHeight: CGFloat = horizontalSizeClass == .regular ? 42 : 44
-        return VStack(spacing: 0) {
-            Divider().overlay(RemColor.border)
-            HStack(spacing: 4) {
-                if horizontalSizeClass == .regular {
-                    regularFormattingBarContent
+    @ViewBuilder
+    private func unifiedBottomCapsule(scrollProxy: ScrollViewProxy) -> some View {
+        if let occState = occlusionEditorState {
+            RemUnifiedCapsuleToolbar(
+                metrics: viewportMetrics,
+                accessibilityLabel: "Image occlusion toolbar"
+            ) {
+                leadingUndoRedoCluster
+            } center: {
+                occlusionCenterContent(state: occState)
+            } trailing: {
+                occlusionTrailingContent(state: occState)
+            }
+        } else {
+            RemUnifiedCapsuleToolbar(
+                metrics: viewportMetrics,
+                accessibilityLabel: isFormatBarMode ? "Formatting toolbar" : "Editor toolbar"
+            ) {
+                leadingUndoRedoCluster
+            } center: {
+                if viewportMetrics.isRegularWidth {
+                    regularCardCenterContent(scrollProxy: scrollProxy)
                 } else if isFormatBarMode {
-                    formatBarContent
+                    compactFormatCenterContent
                 } else {
-                    typingBarContent
+                    compactTypingCenterContent(scrollProxy: scrollProxy)
                 }
+            } trailing: {
+                cardTrailingContent
             }
-            .padding(.horizontal, 10)
-            .frame(height: barHeight)
-            .remReadableMeasure(RemLayout.readingMeasure)
-            .background(RemColor.chrome)
         }
     }
 
     @ViewBuilder
-    private var regularFormattingBarContent: some View {
-        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-            Image(systemName: "photo")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(RemColor.text)
-                .frame(width: 34, height: 32)
-                .contentShape(Rectangle())
+    private var leadingUndoRedoCluster: some View {
+        let showRedo = viewportMetrics.isRegularWidth || activeCanRedo
+        HStack(spacing: viewportMetrics.isNarrowSlideOver ? 0 : 2) {
+            RemToolbarIconButton(
+                systemName: "arrow.uturn.backward",
+                label: "Undo",
+                tooltip: "Undo (⌘Z)",
+                isDisabled: !activeCanUndo,
+                barHeight: viewportMetrics.barHeight,
+                compact: viewportMetrics.isNarrowSlideOver
+            ) {
+                performUndo()
+            }
+
+            if showRedo {
+                RemToolbarIconButton(
+                    systemName: "arrow.uturn.forward",
+                    label: "Redo",
+                    tooltip: "Redo (⌘⇧Z)",
+                    isDisabled: !activeCanRedo,
+                    barHeight: viewportMetrics.barHeight,
+                    compact: viewportMetrics.isNarrowSlideOver
+                ) {
+                    performRedo()
+                }
+            }
+
+            RemToolbarDivider()
         }
-        .hoverEffect(.highlight)
-        .accessibilityLabel("Attach photo")
+    }
 
-        Button {
-            isTagFieldFocused = true
-        } label: {
-            Text("#")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isTagFieldFocused ? RemColor.accent : RemColor.text)
-                .frame(width: 32, height: 32)
-                .background(isTagFieldFocused ? RemColor.accentTint : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .hoverEffect(.highlight)
-        .accessibilityLabel("Add tag")
+    // MARK: Card Toolbar Content
 
-        if activeEditorField != nil {
-            Divider()
-                .frame(height: 18)
-                .overlay(RemColor.border)
-                .padding(.horizontal, 4)
+    private var insertMediaMenu: some View {
+        Menu {
+            Button {
+                pendingPhotoTargetField = activeEditorField ?? lastActiveField
+                showPhotoPicker = true
+            } label: {
+                Label("Attach Photo", systemImage: "photo")
+            }
 
-            formatIconButton(systemName: "bold", label: "Bold") {
-                applyFormat(.bold)
-            }
-            formatIconButton(systemName: "italic", label: "Italic") {
-                applyFormat(.italic)
-            }
-            formatIconButton(systemName: "chevron.left.forwardslash.chevron.right", label: "Inline code") {
-                applyFormat(.inlineCode)
-            }
-            formatIconButton(systemName: "curlybraces", label: "Code block") {
-                applyFormat(.codeBlock)
-            }
-            formatIconButton(systemName: "list.bullet", label: "Bullet list") {
-                applyFormat(.bulletList)
-            }
-            if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+            if !isEditing && !isOcclusionNote {
                 Button {
-                    applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
+                    showOcclusionPhotoPicker = true
                 } label: {
-                    Text("[…]")
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
-                        .foregroundStyle(RemColor.accent)
-                        .frame(width: 36, height: 32)
-                        .contentShape(Rectangle())
+                    Label("Image Occlusion…", systemImage: "rectangle.dashed")
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("Insert cloze deletion")
             }
-        }
-
-        Spacer()
-
-        fieldJumpPill
-    }
-
-    @ViewBuilder
-    private var fieldJumpPill: some View {
-        if activeEditorField == .front {
-            Button {
-                backController.focus()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text("Answer")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: viewportMetrics.isNarrowSlideOver ? 15 : 16, weight: .semibold))
                 .foregroundStyle(RemColor.text)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .background(RemColor.bgInset)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .contentShape(Capsule())
-            .hoverEffect(.highlight)
-        } else if (activeEditorField == .back || isTagFieldFocused) && !isOcclusionNote {
-            Button {
-                frontController.focus()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text("Question")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(RemColor.text)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .background(RemColor.bgInset)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .contentShape(Capsule())
-            .hoverEffect(.highlight)
-        }
-    }
-
-    @ViewBuilder
-    private var typingBarContent: some View {
-        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-            Image(systemName: "photo")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(RemColor.text)
-                .frame(width: 36, height: 34)
+                .frame(width: viewportMetrics.isNarrowSlideOver ? 32 : 34, height: min(32, max(28, viewportMetrics.barHeight - 8)))
+                .frame(minWidth: viewportMetrics.isNarrowSlideOver ? 38 : 40, minHeight: max(viewportMetrics.barHeight, 38))
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Attach photo")
-
-        Button {
-            isTagFieldFocused = true
-        } label: {
-            Text("#")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isTagFieldFocused ? RemColor.accent : RemColor.text)
-                .frame(width: 34, height: 34)
-                .background(isTagFieldFocused ? RemColor.accentTint : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .help("Insert photo or image occlusion")
+        .accessibilityLabel("Insert media")
+        .accessibilityShowsLargeContentViewer {
+            Label("Insert media", systemImage: "plus")
         }
-        .accessibilityLabel("Add tag")
+    }
 
-        if activeEditorField == .front && canInsertCloze {
+    private var extendedFormatMenu: some View {
+        Menu {
             Button {
-                applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
+                applyFormat(.strikethrough)
             } label: {
-                Text("[…]")
-                    .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(RemColor.accent)
-                    .frame(width: 38, height: 34)
+                Label("Strikethrough", systemImage: "strikethrough")
             }
-            .accessibilityLabel("Insert cloze deletion")
+
+            Menu {
+                Button("Heading 1") { applyFormat(.heading(level: 1)) }
+                Button("Heading 2") { applyFormat(.heading(level: 2)) }
+                Button("Heading 3") { applyFormat(.heading(level: 3)) }
+            } label: {
+                Label("Heading", systemImage: "textformat.size")
+            }
+
+            Button {
+                applyFormat(.orderedList)
+            } label: {
+                Label("Numbered List", systemImage: "list.number")
+            }
+
+            Button {
+                applyFormat(.blockquote)
+            } label: {
+                Label("Blockquote", systemImage: "text.quote")
+            }
+
+            Button {
+                applyFormat(.inlineMath)
+            } label: {
+                Label("Math ($…$)", systemImage: "function")
+            }
+
+            Button {
+                applyFormat(.link)
+            } label: {
+                Label("Link", systemImage: "link")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(RemColor.muted)
+                .frame(width: 32, height: min(32, max(28, viewportMetrics.barHeight - 8)))
+                .frame(minWidth: 38, minHeight: max(viewportMetrics.barHeight, 38))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .help("More formatting")
+        .accessibilityLabel("More formatting")
+        .accessibilityShowsLargeContentViewer {
+            Label("More formatting", systemImage: "ellipsis")
+        }
+    }
+
+    @ViewBuilder
+    private func regularCardCenterContent(scrollProxy: ScrollViewProxy) -> some View {
+        insertMediaMenu
+
+        RemToolbarIconButton(
+            text: "#",
+            label: "Add tag",
+            tooltip: "Add tag",
+            isActive: isTagFieldFocused,
+            barHeight: viewportMetrics.barHeight
+        ) {
+            focusTags(scrollProxy: scrollProxy)
         }
 
         if activeEditorField != nil {
-            Button {
-                manualFormatMode = true
-            } label: {
-                Text("Aa")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(RemColor.text)
-                    .frame(width: 36, height: 34)
+            RemToolbarDivider()
+            formattingButtonsRow
+            if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+                clozeToolbarButton
             }
-            .accessibilityLabel("Format text")
+            extendedFormatMenu
         }
 
-        Spacer()
-
-        fieldJumpPill
-
-        Button {
-            dismissKeyboard()
-        } label: {
-            Image(systemName: "keyboard.chevron.compact.down")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(RemColor.muted)
-                .frame(width: 36, height: 34)
+        if shouldShowFieldJump {
+            RemToolbarDivider()
+            fieldJumpPill(scrollProxy: scrollProxy)
         }
-        .accessibilityLabel("Hide keyboard")
     }
 
     @ViewBuilder
-    private var formatBarContent: some View {
-        formatIconButton(systemName: "bold", label: "Bold") {
+    private func compactTypingCenterContent(scrollProxy: ScrollViewProxy) -> some View {
+        insertMediaMenu
+
+        if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+            clozeToolbarButton
+        }
+
+        if activeEditorField != nil {
+            RemToolbarIconButton(
+                text: "Aa",
+                label: "Format text",
+                tooltip: "Format text",
+                isActive: hasUserTextSelection,
+                barHeight: viewportMetrics.barHeight,
+                compact: viewportMetrics.isNarrowSlideOver
+            ) {
+                manualFormatMode = true
+                postVoiceOverAnnouncement("Formatting tools")
+            }
+        }
+
+        RemToolbarIconButton(
+            text: "#",
+            label: "Add tag",
+            tooltip: "Add tag",
+            isActive: isTagFieldFocused,
+            barHeight: viewportMetrics.barHeight,
+            compact: viewportMetrics.isNarrowSlideOver
+        ) {
+            focusTags(scrollProxy: scrollProxy)
+        }
+
+        if shouldShowFieldJump {
+            fieldJumpPill(scrollProxy: scrollProxy)
+        }
+    }
+
+    @ViewBuilder
+    private var compactFormatCenterContent: some View {
+        formattingButtonsRow
+
+        if activeEditorField == .front && canInsertCloze && !isOcclusionNote {
+            clozeToolbarButton
+        }
+
+        extendedFormatMenu
+    }
+
+    @ViewBuilder
+    private var formattingButtonsRow: some View {
+        let marks = activeController?.activeMarks ?? []
+        let compact = viewportMetrics.isNarrowSlideOver
+        let h = viewportMetrics.barHeight
+
+        RemToolbarIconButton(
+            systemName: "bold",
+            label: "Bold",
+            tooltip: "Bold (⌘B)",
+            isActive: marks.contains(.bold),
+            barHeight: h,
+            compact: compact
+        ) {
             applyFormat(.bold)
         }
-        formatIconButton(systemName: "italic", label: "Italic") {
+
+        RemToolbarIconButton(
+            systemName: "italic",
+            label: "Italic",
+            tooltip: "Italic (⌘I)",
+            isActive: marks.contains(.italic),
+            barHeight: h,
+            compact: compact
+        ) {
             applyFormat(.italic)
         }
-        formatIconButton(systemName: "chevron.left.forwardslash.chevron.right", label: "Inline code") {
+
+        RemToolbarIconButton(
+            systemName: "chevron.left.forwardslash.chevron.right",
+            label: "Inline code",
+            tooltip: "Inline code (⌘E)",
+            isActive: marks.contains(.inlineCode),
+            barHeight: h,
+            compact: compact
+        ) {
             applyFormat(.inlineCode)
         }
-        formatIconButton(systemName: "curlybraces", label: "Code block") {
+
+        RemToolbarIconButton(
+            systemName: "curlybraces",
+            label: "Code block",
+            tooltip: "Code block (⌘⌥C)",
+            isActive: marks.contains(.codeBlock),
+            barHeight: h,
+            compact: compact
+        ) {
             applyFormat(.codeBlock)
         }
-        formatIconButton(systemName: "list.bullet", label: "Bullet list") {
+
+        RemToolbarIconButton(
+            systemName: "list.bullet",
+            label: "Bullet list",
+            tooltip: "Bullet list (⌘⇧L)",
+            isActive: marks.contains(.bulletList),
+            barHeight: h,
+            compact: compact
+        ) {
             applyFormat(.bulletList)
         }
-        if activeEditorField == .front && canInsertCloze {
-            Button {
-                applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
-            } label: {
-                Text("[…]")
-                    .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+    }
+
+    private var clozeToolbarButton: some View {
+        RemToolbarIconButton(
+            text: "[…]",
+            monospaced: true,
+            label: "Insert cloze deletion",
+            tooltip: "Cloze deletion (⌘⇧C)",
+            tint: RemColor.accent,
+            barHeight: viewportMetrics.barHeight,
+            compact: viewportMetrics.isNarrowSlideOver
+        ) {
+            applyFormat(.cloze(index: ClozeRenderer.nextIndex(in: front)))
+        }
+    }
+
+    private var shouldShowFieldJump: Bool {
+        activeEditorField == .front
+            || ((activeEditorField == .back || isTagFieldFocused) && !isOcclusionNote)
+    }
+
+    @ViewBuilder
+    private func fieldJumpPill(scrollProxy: ScrollViewProxy) -> some View {
+        if activeEditorField == .front {
+            RemToolbarPillButton(
+                title: viewportMetrics.isNarrowSlideOver ? nil : "Answer",
+                systemImage: "arrow.down",
+                accessibilityLabel: "Jump to Answer",
+                tooltip: "Jump to Answer",
+                style: .subtle,
+                barHeight: viewportMetrics.barHeight
+            ) {
+                backController.focus()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    scrollProxy.scrollTo("back", anchor: .top)
+                }
+            }
+        } else if (activeEditorField == .back || isTagFieldFocused) && !isOcclusionNote {
+            RemToolbarPillButton(
+                title: viewportMetrics.isNarrowSlideOver ? nil : "Question",
+                systemImage: "arrow.up",
+                accessibilityLabel: "Jump to Question",
+                tooltip: "Jump to Question",
+                style: .subtle,
+                barHeight: viewportMetrics.barHeight
+            ) {
+                frontController.focus()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    scrollProxy.scrollTo("front", anchor: .top)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cardTrailingContent: some View {
+        if isFormatBarMode {
+            HStack(spacing: 2) {
+                RemToolbarDivider()
+                RemToolbarPillButton(
+                    title: nil,
+                    systemImage: "checkmark",
+                    accessibilityLabel: "Exit formatting",
+                    tooltip: "Exit formatting",
+                    style: .accent,
+                    barHeight: viewportMetrics.barHeight
+                ) {
+                    manualFormatMode = false
+                    postVoiceOverAnnouncement("Typing tools")
+                }
+            }
+        } else if keyboardObserver.isSoftwareKeyboardVisible {
+            HStack(spacing: 2) {
+                RemToolbarDivider()
+                RemToolbarIconButton(
+                    systemName: "keyboard.chevron.compact.down",
+                    label: "Hide keyboard",
+                    tooltip: "Hide keyboard",
+                    tint: RemColor.muted,
+                    barHeight: viewportMetrics.barHeight,
+                    compact: viewportMetrics.isNarrowSlideOver
+                ) {
+                    dismissKeyboard()
+                }
+            }
+        }
+    }
+
+    // MARK: Occlusion Toolbar Content (Unified Capsule)
+
+    @ViewBuilder
+    private func occlusionCenterContent(state: ImageOcclusionEditorState) -> some View {
+        if state.selectedIndices.isEmpty {
+            let shapeBinding = Binding<OcclusionShapeType>(
+                get: { state.shape },
+                set: { state.shape = $0 }
+            )
+            RemToolbarSegmentedToggle(
+                selection: shapeBinding,
+                options: [
+                    RemToolbarSegmentedOption(
+                        value: .rect,
+                        systemImage: "rectangle.dashed",
+                        label: "Rectangle mask tool",
+                        shortTitle: "Rect"
+                    ),
+                    RemToolbarSegmentedOption(
+                        value: .ellipse,
+                        systemImage: "oval.dashed",
+                        label: "Ellipse mask tool",
+                        shortTitle: "Ellipse"
+                    ),
+                ],
+                showTitles: viewportMetrics.isRegularWidth,
+                barHeight: viewportMetrics.barHeight
+            )
+
+            let isHideAll = state.block.mode == .hideAll
+            let modeTitle: String = {
+                if viewportMetrics.isNarrowSlideOver {
+                    return isHideAll ? "All" : "One"
+                }
+                return isHideAll ? "Hide all" : "Hide one"
+            }()
+
+            RemToolbarPillButton(
+                title: modeTitle,
+                systemImage: isHideAll ? "eye.slash" : "eye",
+                accessibilityLabel: isHideAll ? "Mode: Hide all masks. Tap to switch to Hide one." : "Mode: Hide one mask. Tap to switch to Hide all.",
+                tooltip: "Toggle Hide all / Hide one (H)",
+                style: .subtle,
+                barHeight: viewportMetrics.barHeight
+            ) {
+                state.toggleMode()
+            }
+        } else {
+            if !viewportMetrics.isNarrowSlideOver {
+                Text("\(state.selectedIndices.count) sel")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(RemColor.accent)
-                    .frame(width: 38, height: 34)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RemColor.accentTint, in: Capsule())
+                    .accessibilityHidden(true)
+            }
+
+            if state.canGroup {
+                RemToolbarPillButton(
+                    title: viewportMetrics.isNarrowSlideOver ? nil : "Group",
+                    systemImage: "rectangle.on.rectangle",
+                    accessibilityLabel: "Group selected masks",
+                    tooltip: "Group selected masks (G)",
+                    style: .accent,
+                    barHeight: viewportMetrics.barHeight
+                ) {
+                    state.groupSelected()
+                }
+            }
+
+            if state.canUngroup {
+                RemToolbarPillButton(
+                    title: viewportMetrics.isNarrowSlideOver ? nil : "Ungroup",
+                    systemImage: "rectangle.split.2x1",
+                    accessibilityLabel: "Ungroup selected masks",
+                    tooltip: "Ungroup selected masks",
+                    style: .subtle,
+                    barHeight: viewportMetrics.barHeight
+                ) {
+                    state.ungroupSelected()
+                }
+            }
+
+            RemToolbarPillButton(
+                title: viewportMetrics.isNarrowSlideOver ? nil : "Delete",
+                systemImage: "trash",
+                accessibilityLabel: "Delete selected masks",
+                tooltip: "Delete selected masks",
+                style: .destructive,
+                barHeight: viewportMetrics.barHeight
+            ) {
+                state.deleteSelected()
+            }
+
+            RemToolbarIconButton(
+                systemName: "xmark",
+                label: "Clear mask selection",
+                tooltip: "Clear selection",
+                tint: RemColor.muted,
+                barHeight: viewportMetrics.barHeight,
+                compact: viewportMetrics.isNarrowSlideOver
+            ) {
+                state.clearSelection()
+            }
+        }
+    }
+
+    private func occlusionTrailingContent(state: ImageOcclusionEditorState) -> some View {
+        HStack(spacing: 2) {
+            RemToolbarDivider()
+            Menu {
+                Button {
+                    showReplaceOcclusionPhotoPicker = true
+                } label: {
+                    Label("Replace Photo…", systemImage: "photo.badge.arrow.down")
+                }
+
+                if !isEditing {
+                    Button {
+                        switchOcclusionDraftToTextCard(block: state.block)
+                    } label: {
+                        Label("Switch to Text Card", systemImage: "doc.plaintext")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(RemColor.muted)
+                    .frame(width: 32, height: min(32, max(28, viewportMetrics.barHeight - 8)))
+                    .frame(minWidth: 38, minHeight: max(viewportMetrics.barHeight, 38))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Cloze deletion")
+            .hoverEffect(.highlight)
+            .help("Diagram options")
+            .accessibilityLabel("Diagram options")
+            .accessibilityShowsLargeContentViewer {
+                Label("Diagram options", systemImage: "ellipsis")
+            }
         }
-
-        Spacer()
-
-        Button {
-            manualFormatMode = false
-            hasTextSelection = false
-        } label: {
-            Text("Done")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(RemColor.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(RemColor.accentTint)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func formatIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(RemColor.text)
-                .frame(width: 36, height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel(label)
     }
 
     // MARK: - Actions
 
+    private func focusTags(scrollProxy: ScrollViewProxy) {
+        isTagFieldFocused = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            scrollProxy.scrollTo("tags", anchor: .bottom)
+        }
+    }
+
     private func applyFormat(_ action: MarkdownFormatAction) {
-        let hadSelection = hasTextSelection
+        let hadUserSelection = hasUserTextSelection
         if activeEditorField == .front {
             frontController.apply(action, binding: $front)
         } else {
             backController.apply(action, binding: $back)
         }
-        if hadSelection {
+        if hadUserSelection {
             manualFormatMode = false
             hasTextSelection = false
+        }
+    }
+
+    private func performUndo() {
+        if let occState = occlusionEditorState {
+            occState.undo()
+            return
+        }
+        if activeEditorField == .front {
+            frontController.undo(binding: $front)
+        } else if activeEditorField == .back {
+            backController.undo(binding: $back)
+        }
+    }
+
+    private func performRedo() {
+        if let occState = occlusionEditorState {
+            occState.redo()
+            return
+        }
+        if activeEditorField == .front {
+            frontController.redo(binding: $front)
+        } else if activeEditorField == .back {
+            backController.redo(binding: $back)
         }
     }
 
     private func dismissKeyboard() {
         frontController.blur()
         backController.blur()
+        isOcclusionHeaderFocused = false
         isTagFieldFocused = false
         activeEditorField = nil
         manualFormatMode = false
         hasTextSelection = false
+    }
+
+    private func postVoiceOverAnnouncement(_ message: String) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        AccessibilityNotification.Announcement(message).post()
     }
 
     private func commitTag() {
@@ -872,23 +1340,127 @@ struct QuickCaptureSheet: View {
         newTagText = ""
     }
 
+    // MARK: - In-Sheet Image Occlusion Transitions
+
+    private func openInSheetOcclusion(doc: OcclusionDocument) {
+        syncOcclusionHeaderToFront()
+        dismissKeyboard()
+        occlusionDraftHeader = occlusionHeaderText
+        occlusionDraftFooter = doc.footer
+        occlusionEditorState = ImageOcclusionEditorState(block: doc.block)
+        postVoiceOverAnnouncement("Editing occlusion masks")
+    }
+
+    private func cancelOcclusionMaskEditing() {
+        occlusionEditorState = nil
+    }
+
+    private func commitOcclusionMaskEditing() {
+        guard let state = occlusionEditorState else { return }
+        front = ImageOcclusionParser.composeDocument(
+            header: occlusionDraftHeader,
+            block: state.block,
+            footer: occlusionDraftFooter,
+            syncAltFromHeader: true
+        )
+        occlusionHeaderText = occlusionDraftHeader
+        if let hash = state.block.assetHash, !attachedAssetHashes.contains(hash) {
+            attachedAssetHashes.append(hash)
+        }
+        occlusionEditorState = nil
+        postVoiceOverAnnouncement("Occlusion masks saved")
+    }
+
+    private func syncOcclusionHeaderToFront() {
+        guard let doc = occlusionDoc else { return }
+        let updated = ImageOcclusionParser.composeDocument(
+            header: occlusionHeaderText,
+            block: doc.block,
+            footer: doc.footer,
+            syncAltFromHeader: true
+        )
+        if front != updated {
+            front = updated
+        }
+    }
+
+    private func switchOcclusionDraftToTextCard(block: OcclusionBlock) {
+        let parts = [occlusionDraftHeader, "![](\(block.image))", occlusionDraftFooter]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        front = parts.joined(separator: "\n\n")
+        if let hash = block.assetHash, !attachedAssetHashes.contains(hash) {
+            attachedAssetHashes.append(hash)
+        }
+        occlusionHeaderText = ""
+        occlusionEditorState = nil
+    }
+
+    private func promoteAttachedPhotoToOcclusion(hash: String) {
+        guard !isEditing, !isOcclusionNote else { return }
+        let withoutPromoted = MarkdownFormatter.removeAssetReference(hash: hash, from: front)
+        let hadCloze = !ClozeRenderer.extractIndices(withoutPromoted).isEmpty
+        let cleanHeader = Self.stripClozeSyntax(from: withoutPromoted)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        dismissKeyboard()
+        occlusionDraftHeader = cleanHeader
+        occlusionDraftFooter = ""
+        occlusionEditorState = ImageOcclusionEditorState(
+            block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: [])
+        )
+        if hadCloze {
+            appState.showToast("Cloze tags flattened for Image Occlusion")
+        }
+    }
+
+    private static func stripClozeSyntax(from text: String) -> String {
+        let spans = ClozeRenderer.parseSpans(text)
+        guard !spans.isEmpty else { return text }
+        var result = ""
+        var cursor = text.startIndex
+        for span in spans {
+            result.append(contentsOf: text[cursor..<span.range.lowerBound])
+            result.append(span.answer)
+            cursor = span.range.upperBound
+        }
+        result.append(contentsOf: text[cursor..<text.endIndex])
+        return result
+    }
+
     private func startOcclusionFromPhoto(_ item: PhotosPickerItem) async {
         defer { occlusionPhotoItem = nil }
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { return }
             let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
             let hash = try await appState.store.putAsset(mime: mime, bytes: data)
-            let plainTitle = front
+            let strippedImages = front
                 .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+            let plainTitle = Self.stripClozeSyntax(from: strippedImages)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             dismissKeyboard()
-            occlusionEditorDraft = OcclusionDocument(
-                header: plainTitle,
-                block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: []),
-                footer: ""
+            occlusionDraftHeader = plainTitle
+            occlusionDraftFooter = ""
+            occlusionEditorState = ImageOcclusionEditorState(
+                block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: [])
             )
         } catch {
             appState.showToast("Could not load photo: \(error.localizedDescription)")
+        }
+    }
+
+    private func replaceOcclusionPhoto(_ item: PhotosPickerItem) async {
+        defer { replaceOcclusionPhotoItem = nil }
+        guard let state = occlusionEditorState else { return }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else { return }
+            let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
+            let hash = try await appState.store.putAsset(mime: mime, bytes: data)
+            state.replaceImage(hash: hash)
+            if !attachedAssetHashes.contains(hash) {
+                attachedAssetHashes.append(hash)
+            }
+            appState.showToast("Diagram photo replaced")
+        } catch {
+            appState.showToast("Could not replace photo: \(error.localizedDescription)")
         }
     }
 
@@ -902,10 +1474,11 @@ struct QuickCaptureSheet: View {
                 attachedAssetHashes.append(hash)
             }
             let markdown = "\n![](asset:\(hash))\n"
-            if activeEditorField == .front {
-                front += markdown
+            let targetField = activeEditorField ?? pendingPhotoTargetField
+            if targetField == .front && !isOcclusionNote {
+                frontController.insertTextAtSavedRange(markdown, binding: $front)
             } else {
-                back += markdown
+                backController.insertTextAtSavedRange(markdown, binding: $back)
             }
             appState.showToast("Photo attached")
         } catch {
@@ -920,6 +1493,7 @@ struct QuickCaptureSheet: View {
     }
 
     private func save() async {
+        syncOcclusionHeaderToFront()
         commitTag()
         isSaving = true
         do {
@@ -989,49 +1563,68 @@ struct QuickCaptureSheet: View {
     }
 }
 
-/// Real photo or audio thumbnail tile shown inside `QuickCaptureSheet` instead of raw `asset:<hash>` text.
+/// Real photo or audio thumbnail tile shown inside `QuickCaptureSheet` with optional 1-tap Occlude promotion.
 private struct CaptureAssetThumbnail: View {
     let hash: String
     let store: RemStore
+    var canPromoteToOcclusion: Bool = false
+    var onPromoteToOcclusion: (() -> Void)? = nil
     let onRemove: () -> Void
 
     @State private var loaded: CachedAssetImage?
     @State private var isAudio: Bool = false
+    @State private var isImageAsset: Bool = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let loaded {
-                    Image(uiImage: loaded.image)
-                        .resizable()
-                        .scaledToFill()
-                } else if isAudio {
-                    ZStack {
-                        RemColor.bgInset
-                        VStack(spacing: 3) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(RemColor.accent)
-                            Text("Audio")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(RemColor.muted)
+            ZStack(alignment: .bottom) {
+                Group {
+                    if let loaded {
+                        Image(uiImage: loaded.image)
+                            .resizable()
+                            .scaledToFill()
+                    } else if isAudio {
+                        ZStack {
+                            RemColor.bgInset
+                            VStack(spacing: 3) {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(RemColor.accent)
+                                Text("Audio")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(RemColor.muted)
+                            }
+                        }
+                    } else {
+                        ZStack {
+                            RemColor.bgInset
+                            Image(systemName: "photo")
+                                .font(.system(size: 18))
+                                .foregroundStyle(RemColor.faint)
                         }
                     }
-                } else {
-                    ZStack {
-                        RemColor.bgInset
-                        Image(systemName: "photo")
-                            .font(.system(size: 18))
-                            .foregroundStyle(RemColor.faint)
+                }
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(RemColor.borderStrong, lineWidth: 1)
+                )
+
+                if canPromoteToOcclusion, !isAudio, isImageAsset, let onPromoteToOcclusion {
+                    Button(action: onPromoteToOcclusion) {
+                        Text("Occlude")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(RemColor.accent.opacity(0.92), in: Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 4)
+                    .accessibilityLabel("Create image occlusion from photo")
                 }
             }
-            .frame(width: 66, height: 66)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(RemColor.borderStrong, lineWidth: 1)
-            )
 
             Button(action: onRemove) {
                 Image(systemName: "xmark")
@@ -1047,15 +1640,23 @@ private struct CaptureAssetThumbnail: View {
         .padding(.top, 4)
         .padding(.trailing, 4)
         .task(id: hash) {
-            if let asset = try? await store.getAsset(hash: hash),
-               asset.mime.lowercased().hasPrefix("audio/")
-            {
-                isAudio = true
-                loaded = nil
-                return
+            if let asset = try? await store.getAsset(hash: hash) {
+                let mime = asset.mime.lowercased()
+                if mime.hasPrefix("audio/") {
+                    isAudio = true
+                    isImageAsset = false
+                    loaded = nil
+                    return
+                }
+                isImageAsset = mime.hasPrefix("image/")
+            } else {
+                isImageAsset = false
             }
             isAudio = false
             loaded = await AssetImageCache.shared.load(hash: hash, store: store)
+            if loaded != nil {
+                isImageAsset = true
+            }
         }
     }
 }

@@ -59,6 +59,7 @@
 		A57945E5CB8DD6A384A314C9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B9D0EEF3129F4028DB95E9EE /* Assets.xcassets */; };
 		A9C13FF5A783B6C6022AFE02 /* RemShareCaptureQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34400479047CABD1CF321D08 /* RemShareCaptureQueue.swift */; };
 		B4AC627A03E5CC15B940ED53 /* RemPremium.storekit in Resources */ = {isa = PBXBuildFile; fileRef = D71278DB08B3D3BDFAEBD87B /* RemPremium.storekit */; };
+		B500975FBADEAEC637F53603 /* RemUnifiedToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */; };
 		B55EBD4B3D524BD59F1A46B2 /* ReviewScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E47F2E81FEB1CEAD6E46CA /* ReviewScreen.swift */; };
 		B57A53243BF8D80F1E4FEDD1 /* DecksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA01A89644F04D2536A7AC3D /* DecksView.swift */; };
 		BA683193E62377A9CB644FAC /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E2AEDEFBEE449696BAAEA397 /* UserNotifications.framework */; };
@@ -188,6 +189,7 @@
 		CC0B6EAAC09D301BB681E301 /* rem_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rem_ffi.swift; sourceTree = "<group>"; };
 		D02C300B8347104754ED68AD /* ShareCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCaptureView.swift; sourceTree = "<group>"; };
 		D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureSheet.swift; sourceTree = "<group>"; };
+		D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemUnifiedToolbar.swift; sourceTree = "<group>"; };
 		D2E11D38FDBD7F3BF4C3891B /* ImageLightboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLightboxView.swift; sourceTree = "<group>"; };
 		D71278DB08B3D3BDFAEBD87B /* RemPremium.storekit */ = {isa = PBXFileReference; path = RemPremium.storekit; sourceTree = "<group>"; };
 		D71EAFAC2F2F86E7BC24FE58 /* RemWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemWidgetsBundle.swift; sourceTree = "<group>"; };
@@ -389,6 +391,7 @@
 			children = (
 				492A290EEEEE6A290D56073D /* MarkdownTextEditor.swift */,
 				D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */,
+				D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */,
 			);
 			path = Capture;
 			sourceTree = "<group>";
@@ -754,6 +757,7 @@
 				A4139E183B9E0E7727C9A749 /* RemSharedPalette.swift in Sources */,
 				D98E184FBE92A160FD24DD8B /* RemStore.swift in Sources */,
 				8CF14AAF03B1A4832A829AF3 /* RemTokens.swift in Sources */,
+				B500975FBADEAEC637F53603 /* RemUnifiedToolbar.swift in Sources */,
 				1EF8EB0CAB53604D26AB1A26 /* RemWidgetSnapshot.swift in Sources */,
 				A303DE9CD5611F4B4A760926 /* ReminderManager.swift in Sources */,
 				F886E6947EB0096CB8F11598 /* ReviewMenuSheet.swift in Sources */,

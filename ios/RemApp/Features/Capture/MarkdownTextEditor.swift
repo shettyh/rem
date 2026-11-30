@@ -1,12 +1,19 @@
+import Observation
 import SwiftUI
 import UIKit
 
 enum MarkdownFormatAction {
     case bold
     case italic
+    case strikethrough
     case inlineCode
     case codeBlock
     case bulletList
+    case orderedList
+    case blockquote
+    case heading(level: Int)
+    case inlineMath
+    case link
     case cloze(index: UInt32)
 }
 
@@ -15,27 +22,61 @@ struct MarkdownFormatResult: Equatable {
     let selectedRange: NSRange
 }
 
-/// Pure selection-aware Markdown formatter used by `QuickCaptureSheet`'s morphing keyboard bar.
+struct MarkdownEditPatch: Equatable {
+    let replaceRange: NSRange
+    let replacement: String
+    let nextSelectedRange: NSRange
+    let isPlaceholderSelection: Bool
+}
+
+struct MarkdownActiveMarks: OptionSet, Equatable {
+    let rawValue: Int
+
+    static let bold = MarkdownActiveMarks(rawValue: 1 << 0)
+    static let italic = MarkdownActiveMarks(rawValue: 1 << 1)
+    static let inlineCode = MarkdownActiveMarks(rawValue: 1 << 2)
+    static let codeBlock = MarkdownActiveMarks(rawValue: 1 << 3)
+    static let bulletList = MarkdownActiveMarks(rawValue: 1 << 4)
+}
+
+/// Pure selection-aware Markdown formatter used by `QuickCaptureSheet`'s unified toolbar.
 enum MarkdownFormatter {
-    static func apply(
-        _ action: MarkdownFormatAction,
-        to text: String,
-        selectedRange: NSRange
-    ) -> MarkdownFormatResult {
-        let ns = text as NSString
+    static func safeComposedRange(in ns: NSString, for selectedRange: NSRange) -> NSRange {
         let clampedLoc = max(0, min(selectedRange.location, ns.length))
         let clampedLen = max(0, min(selectedRange.length, ns.length - clampedLoc))
-        let safeRange = NSRange(location: clampedLoc, length: clampedLen)
+        guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+        if clampedLen == 0 {
+            guard clampedLoc < ns.length else { return NSRange(location: ns.length, length: 0) }
+            let seq = ns.rangeOfComposedCharacterSequence(at: clampedLoc)
+            if clampedLoc > seq.location && clampedLoc < NSMaxRange(seq) {
+                return NSRange(location: NSMaxRange(seq), length: 0)
+            }
+            return NSRange(location: clampedLoc, length: 0)
+        }
+        return ns.rangeOfComposedCharacterSequences(for: NSRange(location: clampedLoc, length: clampedLen))
+    }
+
+    static func editPatch(
+        for action: MarkdownFormatAction,
+        to text: String,
+        selectedRange: NSRange
+    ) -> MarkdownEditPatch {
+        let ns = text as NSString
+        let safeRange = safeComposedRange(in: ns, for: selectedRange)
+        let clampedLoc = safeRange.location
+        let clampedLen = safeRange.length
         let selected = ns.substring(with: safeRange)
         let hasSelection = clampedLen > 0
 
         let replacement: String
         let nextRange: NSRange
+        var isPlaceholder = false
 
         switch action {
         case .bold:
             let inner = hasSelection ? selected : "text"
             replacement = "**\(inner)**"
+            isPlaceholder = !hasSelection
             nextRange = hasSelection
                 ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
                 : NSRange(location: clampedLoc + 2, length: (inner as NSString).length)
@@ -43,13 +84,23 @@ enum MarkdownFormatter {
         case .italic:
             let inner = hasSelection ? selected : "text"
             replacement = "*\(inner)*"
+            isPlaceholder = !hasSelection
             nextRange = hasSelection
                 ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
                 : NSRange(location: clampedLoc + 1, length: (inner as NSString).length)
 
+        case .strikethrough:
+            let inner = hasSelection ? selected : "text"
+            replacement = "~~\(inner)~~"
+            isPlaceholder = !hasSelection
+            nextRange = hasSelection
+                ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+                : NSRange(location: clampedLoc + 2, length: (inner as NSString).length)
+
         case .inlineCode:
             let inner = hasSelection ? selected : "code"
             replacement = "`\(inner)`"
+            isPlaceholder = !hasSelection
             nextRange = hasSelection
                 ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
                 : NSRange(location: clampedLoc + 1, length: (inner as NSString).length)
@@ -63,6 +114,8 @@ enum MarkdownFormatter {
             nextRange = NSRange(location: cursorLoc, length: 0)
 
         case .bulletList:
+            let needsLeadingNewline = clampedLoc > 0
+                && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
             if hasSelection {
                 let lines = selected.components(separatedBy: "\n")
                 let bulleted = lines.map { line -> String in
@@ -70,28 +123,171 @@ enum MarkdownFormatter {
                     if trimmed.hasPrefix("- ") { return line }
                     return "- \(line)"
                 }.joined(separator: "\n")
-                let needsLeadingNewline = clampedLoc > 0
-                    && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
                 replacement = (needsLeadingNewline ? "\n" : "") + bulleted
+            } else {
+                replacement = (needsLeadingNewline ? "\n" : "") + "- "
+            }
+            nextRange = NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+
+        case .orderedList:
+            let needsLeadingNewline = clampedLoc > 0
+                && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
+            if hasSelection {
+                let lines = selected.components(separatedBy: "\n")
+                let numbered = lines.enumerated().map { idx, line -> String in
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.range(of: #"^\d+\.\s"#, options: .regularExpression) != nil { return line }
+                    return "\(idx + 1). \(line)"
+                }.joined(separator: "\n")
+                replacement = (needsLeadingNewline ? "\n" : "") + numbered
+            } else {
+                replacement = (needsLeadingNewline ? "\n" : "") + "1. "
+            }
+            nextRange = NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+
+        case .blockquote:
+            let needsLeadingNewline = clampedLoc > 0
+                && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
+            if hasSelection {
+                let lines = selected.components(separatedBy: "\n")
+                let quoted = lines.map { line -> String in
+                    line.trimmingCharacters(in: .whitespaces).hasPrefix("> ") ? line : "> \(line)"
+                }.joined(separator: "\n")
+                replacement = (needsLeadingNewline ? "\n" : "") + quoted
+            } else {
+                replacement = (needsLeadingNewline ? "\n" : "") + "> "
+            }
+            nextRange = NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+
+        case .heading(let level):
+            let clampedLevel = max(1, min(3, level))
+            let hashes = String(repeating: "#", count: clampedLevel)
+            let needsLeadingNewline = clampedLoc > 0
+                && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
+            let prefix = (needsLeadingNewline ? "\n" : "") + "\(hashes) "
+            if hasSelection {
+                replacement = "\(prefix)\(selected)"
                 nextRange = NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
             } else {
-                let needsLeadingNewline = clampedLoc > 0
-                    && ns.substring(with: NSRange(location: clampedLoc - 1, length: 1)) != "\n"
-                replacement = (needsLeadingNewline ? "\n" : "") + "- "
-                nextRange = NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+                let inner = "Heading"
+                replacement = "\(prefix)\(inner)"
+                isPlaceholder = true
+                nextRange = NSRange(location: clampedLoc + (prefix as NSString).length, length: (inner as NSString).length)
+            }
+
+        case .inlineMath:
+            let inner = hasSelection ? selected : "x^2"
+            replacement = "$\(inner)$"
+            isPlaceholder = !hasSelection
+            nextRange = hasSelection
+                ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
+                : NSRange(location: clampedLoc + 1, length: (inner as NSString).length)
+
+        case .link:
+            if hasSelection {
+                let prefix = "[\(selected)]("
+                let urlPlaceholder = "https://"
+                replacement = "\(prefix)\(urlPlaceholder))"
+                isPlaceholder = true
+                nextRange = NSRange(
+                    location: clampedLoc + (prefix as NSString).length,
+                    length: (urlPlaceholder as NSString).length
+                )
+            } else {
+                let labelPlaceholder = "link"
+                replacement = "[\(labelPlaceholder)](https://)"
+                isPlaceholder = true
+                nextRange = NSRange(location: clampedLoc + 1, length: (labelPlaceholder as NSString).length)
             }
 
         case .cloze(let index):
             let prefix = "{{c\(index)::"
             let inner = hasSelection ? selected : "answer"
             replacement = "\(prefix)\(inner)}}"
+            isPlaceholder = !hasSelection
             nextRange = hasSelection
                 ? NSRange(location: clampedLoc + (replacement as NSString).length, length: 0)
                 : NSRange(location: clampedLoc + (prefix as NSString).length, length: (inner as NSString).length)
         }
 
-        let updated = ns.replacingCharacters(in: safeRange, with: replacement)
-        return MarkdownFormatResult(text: updated, selectedRange: nextRange)
+        return MarkdownEditPatch(
+            replaceRange: safeRange,
+            replacement: replacement,
+            nextSelectedRange: nextRange,
+            isPlaceholderSelection: isPlaceholder
+        )
+    }
+
+    static func apply(
+        _ action: MarkdownFormatAction,
+        to text: String,
+        selectedRange: NSRange
+    ) -> MarkdownFormatResult {
+        let ns = text as NSString
+        let patch = editPatch(for: action, to: text, selectedRange: selectedRange)
+        let updated = ns.replacingCharacters(in: patch.replaceRange, with: patch.replacement)
+        return MarkdownFormatResult(text: updated, selectedRange: patch.nextSelectedRange)
+    }
+
+    /// Lightweight inspection of active Markdown formatting around the caret/selection for toolbar highlight states.
+    static func activeMarks(in text: String, at selectedRange: NSRange) -> MarkdownActiveMarks {
+        let ns = text as NSString
+        guard ns.length > 0 else { return [] }
+        let safe = safeComposedRange(in: ns, for: selectedRange)
+        var marks: MarkdownActiveMarks = []
+
+        let lineRange = ns.lineRange(for: NSRange(location: safe.location, length: 0))
+        let line = ns.substring(with: lineRange)
+        let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+        if trimmedLine.hasPrefix("- ") || trimmedLine.hasPrefix("* ") {
+            marks.insert(.bulletList)
+        }
+
+        let prefixBeforeCaret = ns.substring(to: safe.location)
+        let fenceLines = prefixBeforeCaret.components(separatedBy: "\n").filter {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("```")
+        }
+        if fenceLines.count % 2 == 1 {
+            marks.insert(.codeBlock)
+        }
+
+        let relOffset = max(0, min(safe.location - lineRange.location, (line as NSString).length))
+        let lineNS = line as NSString
+        let beforeInLine = lineNS.substring(to: relOffset)
+        let afterInLine = lineNS.substring(from: min(relOffset + safe.length, lineNS.length))
+
+        let tickCountBefore = beforeInLine.filter { $0 == "`" }.count
+        let tickCountAfter = afterInLine.filter { $0 == "`" }.count
+        if !marks.contains(.codeBlock) && tickCountBefore % 2 == 1 && tickCountAfter >= 1 {
+            marks.insert(.inlineCode)
+        }
+
+        let boldBefore = occurrences(of: "**", in: beforeInLine)
+        let boldAfter = occurrences(of: "**", in: afterInLine)
+        if boldBefore % 2 == 1 && boldAfter >= 1 {
+            marks.insert(.bold)
+        }
+
+        let strippedBefore = beforeInLine.replacingOccurrences(of: "**", with: "")
+        let strippedAfter = afterInLine.replacingOccurrences(of: "**", with: "")
+        let italicBefore = strippedBefore.filter { $0 == "*" }.count
+        let italicAfter = strippedAfter.filter { $0 == "*" }.count
+        if italicBefore % 2 == 1 && italicAfter >= 1 {
+            marks.insert(.italic)
+        }
+
+        return marks
+    }
+
+    private static func occurrences(of needle: String, in haystack: String) -> Int {
+        guard !needle.isEmpty else { return 0 }
+        var count = 0
+        var searchRange = haystack.startIndex..<haystack.endIndex
+        while let found = haystack.range(of: needle, range: searchRange) {
+            count += 1
+            searchRange = found.upperBound..<haystack.endIndex
+        }
+        return count
     }
 
     /// Removes `![](asset:<hash>)`, `![...](asset:<hash>)`, and `[...](asset:<hash>)` lines cleanly.
@@ -104,10 +300,21 @@ enum MarkdownFormatter {
     }
 }
 
-/// Bridge allowing `QuickCaptureSheet` to focus/resign or format the active `UITextView` directly.
+/// Bridge allowing `QuickCaptureSheet` to focus/resign, undo/redo, insert at saved caret,
+/// or format the active `UITextView` directly while preserving native `undoManager`.
 @MainActor
+@Observable
 final class MarkdownFieldController {
-    weak var textView: UITextView?
+    @ObservationIgnored weak var textView: UITextView?
+
+    private(set) var canUndo: Bool = false
+    private(set) var canRedo: Bool = false
+    private(set) var lastSelectedRange: NSRange = NSRange(location: 0, length: 0)
+    private(set) var isProgrammaticSelection: Bool = false
+    private(set) var activeMarks: MarkdownActiveMarks = []
+
+    @ObservationIgnored private var programmaticSelectionRange: NSRange? = nil
+    @ObservationIgnored internal var isApplyingProgrammaticEdit: Bool = false
 
     func focus() {
         textView?.becomeFirstResponder()
@@ -117,22 +324,196 @@ final class MarkdownFieldController {
         textView?.resignFirstResponder()
     }
 
+    func collapseSelectionToEnd() {
+        programmaticSelectionRange = nil
+        isProgrammaticSelection = false
+        guard let tv = textView else { return }
+        let len = ((tv.text ?? "") as NSString).length
+        let endLoc = min(NSMaxRange(tv.selectedRange), len)
+        let collapsed = NSRange(location: endLoc, length: 0)
+        tv.selectedRange = collapsed
+        lastSelectedRange = collapsed
+        refreshActiveMarks(text: tv.text ?? "", range: collapsed)
+    }
+
     func apply(_ action: MarkdownFormatAction, binding: Binding<String>) {
         guard let tv = textView else {
-            let result = MarkdownFormatter.apply(
-                action,
+            let ns = binding.wrappedValue as NSString
+            let patch = MarkdownFormatter.editPatch(
+                for: action,
                 to: binding.wrappedValue,
-                selectedRange: NSRange(location: (binding.wrappedValue as NSString).length, length: 0)
+                selectedRange: lastSelectedRange
             )
-            binding.wrappedValue = result.text
+            let updated = ns.replacingCharacters(in: patch.replaceRange, with: patch.replacement)
+            binding.wrappedValue = updated
+            lastSelectedRange = patch.nextSelectedRange
+            programmaticSelectionRange = patch.isPlaceholderSelection ? patch.nextSelectedRange : nil
+            isProgrammaticSelection = patch.isPlaceholderSelection
+            refreshActiveMarks(text: updated, range: patch.nextSelectedRange)
             return
         }
+
+        if tv.markedTextRange != nil {
+            tv.unmarkText()
+        }
+
         let current = tv.text ?? ""
-        let result = MarkdownFormatter.apply(action, to: current, selectedRange: tv.selectedRange)
-        tv.text = result.text
-        tv.selectedRange = result.selectedRange
-        binding.wrappedValue = result.text
+        let targetSelection = tv.isFirstResponder ? tv.selectedRange : lastSelectedRange
+        let patch = MarkdownFormatter.editPatch(for: action, to: current, selectedRange: targetSelection)
+        performUndoSafeReplace(
+            on: tv,
+            replaceRange: patch.replaceRange,
+            replacement: patch.replacement,
+            nextSelectedRange: patch.nextSelectedRange,
+            isPlaceholderSelection: patch.isPlaceholderSelection,
+            binding: binding
+        )
+    }
+
+    /// Inserts arbitrary text (e.g., photo markdown) at the saved caret even after a modal picker resigned focus.
+    func insertTextAtSavedRange(_ insertion: String, binding: Binding<String>) {
+        guard !insertion.isEmpty else { return }
+        guard let tv = textView else {
+            let ns = binding.wrappedValue as NSString
+            let safe = MarkdownFormatter.safeComposedRange(in: ns, for: lastSelectedRange)
+            let updated = ns.replacingCharacters(in: safe, with: insertion)
+            let nextLoc = safe.location + (insertion as NSString).length
+            binding.wrappedValue = updated
+            lastSelectedRange = NSRange(location: nextLoc, length: 0)
+            programmaticSelectionRange = nil
+            isProgrammaticSelection = false
+            refreshActiveMarks(text: updated, range: lastSelectedRange)
+            return
+        }
+
+        if tv.markedTextRange != nil {
+            tv.unmarkText()
+        }
+
+        let current = tv.text ?? ""
+        let ns = current as NSString
+        let targetSelection = tv.isFirstResponder ? tv.selectedRange : lastSelectedRange
+        let safe = MarkdownFormatter.safeComposedRange(in: ns, for: targetSelection)
+        let nextRange = NSRange(location: safe.location + (insertion as NSString).length, length: 0)
+        performUndoSafeReplace(
+            on: tv,
+            replaceRange: safe,
+            replacement: insertion,
+            nextSelectedRange: nextRange,
+            isPlaceholderSelection: false,
+            binding: binding
+        )
+    }
+
+    func undo(binding: Binding<String>) {
+        guard let tv = textView, let um = tv.undoManager, um.canUndo else { return }
+        isApplyingProgrammaticEdit = true
+        defer { isApplyingProgrammaticEdit = false }
+        um.undo()
+        syncAfterUndoRedo(tv: tv, binding: binding)
+    }
+
+    func redo(binding: Binding<String>) {
+        guard let tv = textView, let um = tv.undoManager, um.canRedo else { return }
+        isApplyingProgrammaticEdit = true
+        defer { isApplyingProgrammaticEdit = false }
+        um.redo()
+        syncAfterUndoRedo(tv: tv, binding: binding)
+    }
+
+    func refreshUndoState() {
+        canUndo = textView?.undoManager?.canUndo ?? false
+        canRedo = textView?.undoManager?.canRedo ?? false
+    }
+
+    func refreshActiveMarks(text: String, range: NSRange) {
+        activeMarks = MarkdownFormatter.activeMarks(in: text, at: range)
+    }
+
+    internal func handleSelectionChanged(in textView: UITextView) {
+        let range = textView.selectedRange
+        lastSelectedRange = range
+        if let expected = programmaticSelectionRange {
+            if range == expected {
+                isProgrammaticSelection = true
+            } else {
+                programmaticSelectionRange = nil
+                isProgrammaticSelection = false
+            }
+        } else {
+            isProgrammaticSelection = false
+        }
+        refreshActiveMarks(text: textView.text ?? "", range: range)
+    }
+
+    internal func handleTextChanged(in textView: UITextView) {
+        if !isApplyingProgrammaticEdit {
+            programmaticSelectionRange = nil
+            isProgrammaticSelection = false
+        }
+        lastSelectedRange = textView.selectedRange
+        refreshUndoState()
+        refreshActiveMarks(text: textView.text ?? "", range: textView.selectedRange)
+    }
+
+    private func performUndoSafeReplace(
+        on tv: UITextView,
+        replaceRange: NSRange,
+        replacement: String,
+        nextSelectedRange: NSRange,
+        isPlaceholderSelection: Bool,
+        binding: Binding<String>
+    ) {
+        isApplyingProgrammaticEdit = true
+        programmaticSelectionRange = isPlaceholderSelection ? nextSelectedRange : nil
+        isProgrammaticSelection = isPlaceholderSelection
+        defer { isApplyingProgrammaticEdit = false }
+
+        if let start = tv.position(from: tv.beginningOfDocument, offset: replaceRange.location),
+           let end = tv.position(from: start, offset: replaceRange.length),
+           let uiRange = tv.textRange(from: start, to: end)
+        {
+            tv.replace(uiRange, withText: replacement)
+        } else {
+            let current = (tv.text ?? "") as NSString
+            tv.text = current.replacingCharacters(in: replaceRange, with: replacement)
+        }
+
+        let updatedText = tv.text ?? ""
+        let clampedNext = MarkdownFormatter.safeComposedRange(in: updatedText as NSString, for: nextSelectedRange)
+        tv.selectedRange = clampedNext
+        lastSelectedRange = clampedNext
+        if isPlaceholderSelection {
+            programmaticSelectionRange = clampedNext
+        }
+
+        if let ptv = tv as? PlaceholderTextView {
+            ptv.updatePlaceholderVisibility()
+        }
+        // Sync binding synchronously while inside the edit guard so `updateUIView` sees
+        // `uiView.text == text` and never assigns `uiView.text = text` (which wipes undoManager).
+        if binding.wrappedValue != updatedText {
+            binding.wrappedValue = updatedText
+        }
         tv.invalidateIntrinsicContentSize()
+        refreshUndoState()
+        refreshActiveMarks(text: updatedText, range: clampedNext)
+    }
+
+    private func syncAfterUndoRedo(tv: UITextView, binding: Binding<String>) {
+        programmaticSelectionRange = nil
+        isProgrammaticSelection = false
+        let updatedText = tv.text ?? ""
+        if let ptv = tv as? PlaceholderTextView {
+            ptv.updatePlaceholderVisibility()
+        }
+        if binding.wrappedValue != updatedText {
+            binding.wrappedValue = updatedText
+        }
+        lastSelectedRange = tv.selectedRange
+        tv.invalidateIntrinsicContentSize()
+        refreshUndoState()
+        refreshActiveMarks(text: updatedText, range: tv.selectedRange)
     }
 }
 
@@ -160,6 +541,10 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
         tv.font = font
         tv.textColor = UIColor(RemColor.text)
         tv.tintColor = UIColor(RemColor.accent)
+        // Clear UIKit's iPad shortcut bar groups so `RemUnifiedCapsuleToolbar` is the single control plane
+        // without interfering with QuickType predictive suggestions.
+        tv.inputAssistantItem.leadingBarButtonGroups = []
+        tv.inputAssistantItem.trailingBarButtonGroups = []
         tv.placeholder = placeholder
         tv.placeholderColor = UIColor(RemColor.faint)
         tv.minHeight = minHeight
@@ -168,22 +553,20 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
         tv.text = text
         tv.updatePlaceholderVisibility()
         controller.textView = tv
+        controller.refreshUndoState()
         return tv
     }
 
     func updateUIView(_ uiView: PlaceholderTextView, context: Context) {
         context.coordinator.parent = self
         controller.textView = uiView
-        if uiView.text != text {
+        if uiView.text != text && !controller.isApplyingProgrammaticEdit {
             let previousSelection = uiView.selectedRange
             uiView.text = text
-            let len = (text as NSString).length
-            let clamped = NSRange(
-                location: min(previousSelection.location, len),
-                length: min(previousSelection.length, max(0, len - min(previousSelection.location, len)))
-            )
+            let clamped = MarkdownFormatter.safeComposedRange(in: text as NSString, for: previousSelection)
             uiView.selectedRange = clamped
             uiView.invalidateIntrinsicContentSize()
+            controller.refreshUndoState()
         }
         uiView.font = font
         uiView.textColor = UIColor(RemColor.text)
@@ -212,11 +595,16 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.controller.handleSelectionChanged(in: textView)
+            parent.controller.refreshUndoState()
             parent.onFocusChange(true)
             parent.onSelectionChange(textView.selectedRange)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            // Preserve `controller.lastSelectedRange` across blur so modal pickers (e.g. PhotosPicker)
+            // still insert at the last active caret position.
+            parent.controller.refreshUndoState()
             parent.onFocusChange(false)
             parent.onSelectionChange(NSRange(location: 0, length: 0))
         }
@@ -230,9 +618,12 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
                 parent.text = updated
             }
             textView.invalidateIntrinsicContentSize()
+            parent.controller.handleTextChanged(in: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !parent.controller.isApplyingProgrammaticEdit else { return }
+            parent.controller.handleSelectionChanged(in: textView)
             parent.onSelectionChange(textView.selectedRange)
         }
     }
