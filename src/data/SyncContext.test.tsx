@@ -172,4 +172,45 @@ describe('SyncContext periodic polling backoff', () => {
     })
     expect(syncNowSpy).toHaveBeenCalledTimes(4)
   })
+
+  it('pauses automatic periodic and focus sync while needsReauth is true', async () => {
+    const storage = freshStorage()
+    const { client, syncNowSpy, emitStatus } = makeFakeSyncClient({
+      pokeConnected: false,
+      needsReauth: true,
+      activity: 'error',
+      lastError: 'Your cloud session expired. Sign in again to reconnect.',
+    })
+
+    render(
+      <StorageProvider storage={storage}>
+        <SyncProvider client={client}>
+          <div />
+        </SyncProvider>
+      </StorageProvider>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(0)
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(PERIODIC_SYNC_FALLBACK_MS * 2)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(0)
+
+    // Once reconnected (needsReauth cleared), periodic sync resumes normally.
+    await act(async () => {
+      emitStatus({ needsReauth: false, activity: 'idle', lastError: null })
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PERIODIC_SYNC_FALLBACK_MS)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+  })
 })

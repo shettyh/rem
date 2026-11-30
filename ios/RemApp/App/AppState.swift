@@ -256,6 +256,7 @@ final class AppState {
     var isExportingBackup: Bool = false
     var lastSyncedAt: Date?
     var lastSyncError: String?
+    var needsReauth: Bool = false
     var entitlement: EntitlementInfoDto?
     var syncAccessRestricted: Bool = false
     var toastMessage: String?
@@ -711,12 +712,21 @@ final class AppState {
         reconcilePokeConnection()
     }
 
+    private func markSessionExpired(_ message: String) {
+        needsReauth = true
+        lastSyncError = message
+        pokeClient.stop()
+        isPokeConnected = false
+        pendingPokeSeq = nil
+    }
+
     func reconcilePokeConnection(forceRestart: Bool = false) {
         guard enableLivePokeClient else { return }
         let shouldConnect = isSceneActive
             && syncStatus?.mode == .cloud
             && syncStatus?.signedIn == true
             && !isSyncPaused
+            && !needsReauth
 
         guard shouldConnect else {
             pokeClient.stop()
@@ -763,6 +773,9 @@ final class AppState {
             },
             onAccountClosed: { [weak self] in
                 self?.isPokeConnected = false
+            },
+            onAuthExpired: { [weak self] in
+                self?.markSessionExpired("Session expired. Please sign in again.")
             }
         )
     }
@@ -775,10 +788,13 @@ final class AppState {
 
         do {
             let profile = try await store.fetchAccount()
+            needsReauth = false
             applyAccountProfile(profile)
             if triggerSyncIfUnlocked && !isSyncPaused {
                 await syncNow(silent: true)
             }
+        } catch let RemFfiError.NotAuthenticated(message) {
+            markSessionExpired(message)
         } catch {
             // Keep last-known cached entitlement when offline.
         }
@@ -790,6 +806,7 @@ final class AppState {
         isCheckingEntitlement = true
         do {
             let profile = try await store.fetchAccount()
+            needsReauth = false
             applyAccountProfile(profile)
             isCheckingEntitlement = false
             if !isSyncPaused {
@@ -797,6 +814,10 @@ final class AppState {
             } else {
                 showToast("Cloud sync is still paused for this account")
             }
+        } catch let RemFfiError.NotAuthenticated(message) {
+            isCheckingEntitlement = false
+            markSessionExpired(message)
+            showToast("Session expired · sign in again to sync")
         } catch {
             isCheckingEntitlement = false
             showToast(error.remDisplayMessage)
@@ -810,10 +831,14 @@ final class AppState {
 
         do {
             let profile = try await store.startTrial()
+            needsReauth = false
             applyAccountProfile(profile)
             lastSyncError = nil
             await syncNow(silent: true)
             showToast("Free trial started · syncing")
+        } catch let RemFfiError.NotAuthenticated(message) {
+            markSessionExpired(message)
+            showToast("Session expired · sign in again to sync")
         } catch {
             showToast(error.remDisplayMessage)
         }
@@ -896,21 +921,24 @@ final class AppState {
 
     func syncNow(silent: Bool = false) async {
         guard let status = syncStatus, status.mode == .cloud, status.signedIn else { return }
-        if isSyncPaused && silent { return }
+        if (isSyncPaused || needsReauth) && silent { return }
         guard !isSyncing else { return }
         isSyncing = true
         lastSyncError = nil
         do {
             _ = try await store.syncNow()
             lastSyncedAt = Date()
+            needsReauth = false
             syncAccessRestricted = false
             UserDefaults.standard.removeObject(forKey: Keys.restrictedAccountId)
             await refreshAll()
+            reconcilePokeConnection()
             if !silent {
                 showToast("Synced with rem Cloud")
             }
         } catch RemFfiError.SubscriptionRequired {
             lastSyncError = nil
+            needsReauth = false
             syncAccessRestricted = true
             if let accountId = syncStatus?.accountId {
                 UserDefaults.standard.set(accountId, forKey: Keys.restrictedAccountId)
@@ -920,6 +948,12 @@ final class AppState {
             await refreshAll()
             reconcilePokeConnection()
             return
+        } catch let RemFfiError.NotAuthenticated(message) {
+            markSessionExpired(message)
+            await refreshAll()
+            if !silent {
+                showToast("Session expired · sign in again to sync")
+            }
         } catch {
             lastSyncError = error.remDisplayMessage
             await refreshAll()
@@ -1197,12 +1231,13 @@ final class AppState {
     private func finishPostSignIn() async {
         hasDismissedOnboarding = true
         lastSyncError = nil
+        needsReauth = false
         entitlement = nil
         syncAccessRestricted = false
         Self.clearCachedEntitlement()
         await refreshAll()
         await refreshAccount(triggerSyncIfUnlocked: false)
-        if !isSyncPaused {
+        if !isSyncPaused && !needsReauth {
             await syncNow(silent: true)
             if !isSyncPaused && lastSyncError == nil {
                 showToast("Signed in · synced")
@@ -1218,6 +1253,7 @@ final class AppState {
         do {
             try await store.signOut()
             lastSyncError = nil
+            needsReauth = false
             lastSyncedAt = nil
             entitlement = nil
             syncAccessRestricted = false
@@ -1239,6 +1275,7 @@ final class AppState {
         do {
             try await store.deleteCloudAccount()
             lastSyncError = nil
+            needsReauth = false
             lastSyncedAt = nil
             entitlement = nil
             syncAccessRestricted = false

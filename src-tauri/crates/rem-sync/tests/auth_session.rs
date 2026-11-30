@@ -831,3 +831,66 @@ fn concurrent_calls_serialize_refresh_without_triggering_token_reuse() {
     );
     assert_eq!(auth.refresh_count(), 2);
 }
+
+#[test]
+fn refresh_retries_transient_credential_store_save_failure() {
+    struct FlakySaveStore {
+        inner: MemoryCredentialStore,
+        remaining_save_failures: Mutex<usize>,
+    }
+
+    impl CredentialStore for FlakySaveStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            let mut rem = self.remaining_save_failures.lock().unwrap();
+            if *rem > 0 {
+                *rem -= 1;
+                return Err(SyncError::CredentialStore("keychain temporarily locked".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("rem.sqlite");
+    let collection = Collection::open(&db_path).unwrap();
+    let store = FlakySaveStore {
+        inner: MemoryCredentialStore::default(),
+        remaining_save_failures: Mutex::new(0),
+    };
+    let server_url = "https://sync-flaky-save.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_flaky".into(),
+        email: Some("alice@example.com".into()),
+        provider: "apple".into(),
+        access_token: "jwt-old".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-initial".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+
+    // Inject one transient save failure during token rotation -> retry should persist rotated tokens.
+    *store.remaining_save_failures.lock().unwrap() = 1;
+    let auth = StrictRotatingAuthClient::new("usr_flaky", "jwt-server-newer", "rt-initial");
+    let profile = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap();
+    assert_eq!(profile.id, "usr_flaky");
+    assert_eq!(auth.refresh_count(), 1);
+    let saved = store.load(server_url, "usr_flaky").unwrap().unwrap();
+    assert_eq!(saved.refresh_token(), Some("rt-strict-1"));
+}

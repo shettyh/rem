@@ -55,7 +55,7 @@ struct SettingsView: View {
                         customServerUrl = bound
                     }
                 }
-                if appState.syncStatus?.signedIn == true {
+                if appState.syncStatus?.signedIn == true && !appState.needsReauth {
                     Task {
                         await appState.refreshAccount(triggerSyncIfUnlocked: appState.isSyncPaused)
                         if appState.canShowAppleSubscribe {
@@ -116,8 +116,16 @@ struct SettingsView: View {
     @ViewBuilder
     private var cloudSyncFooter: some View {
         let isPaused = appState.isSyncPaused
+        let needsReauth = appState.needsReauth
         let pending = appState.syncStatus?.pendingOutboxCount ?? 0
-        if let err = appState.lastSyncError, !isPaused {
+        if needsReauth {
+            if pending > 0 {
+                let changeWord = pending == 1 ? "change" : "changes"
+                Text("\(pending) \(changeWord) saved locally · will sync after reconnecting")
+                    .font(.caption)
+                    .foregroundStyle(RemColor.muted)
+            }
+        } else if let err = appState.lastSyncError, !isPaused {
             Text(err)
                 .font(.caption)
                 .foregroundStyle(RemColor.again)
@@ -163,7 +171,9 @@ struct SettingsView: View {
             .padding(.vertical, 2)
         }
 
-        if entState == .none || entState == .expired || entState == .pastDue {
+        if appState.needsReauth {
+            reconnectCard
+        } else if entState == .none || entState == .expired || entState == .pastDue {
             VStack(alignment: .leading, spacing: 10) {
                 Text(pausedCardTitle(state: entState))
                     .font(.subheadline.weight(.semibold))
@@ -288,7 +298,9 @@ struct SettingsView: View {
             .padding(.vertical, 4)
         }
 
-        if isPaused || entState == .pastDue {
+        if appState.needsReauth {
+            EmptyView()
+        } else if isPaused || entState == .pastDue {
             Button {
                 Task { await appState.checkAccessAndRetrySync() }
             } label: {
@@ -341,6 +353,96 @@ struct SettingsView: View {
             }
             .disabled(appState.isSyncing)
         }
+    }
+
+    private var reconnectCard: some View {
+        let provider = appState.syncStatus?.provider?.lowercased()
+        let boundServerUrl = appState.syncStatus?.serverUrl
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Session expired")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(RemColor.text)
+
+            Text("Your cloud session expired. Your decks and cards are safe on this device. Sign in again to resume syncing.")
+                .font(.footnote)
+                .foregroundStyle(RemColor.muted)
+                .lineSpacing(2)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if provider == "apple" || (provider != "google") {
+                    SignInWithAppleButton(.signIn) { request in
+                        let rawNonce = AuthSessionManager.generateNonce()
+                        pendingAppleNonce = rawNonce
+                        request.requestedScopes = [.email]
+                        request.nonce = AuthSessionManager.sha256Hex(rawNonce)
+                    } onCompletion: { result in
+                        let rawNonce = pendingAppleNonce
+                        pendingAppleNonce = ""
+                        do {
+                            let credential = try AuthSessionManager.parseAppleAuthorizationResult(
+                                result,
+                                rawNonce: rawNonce
+                            )
+                            Task {
+                                await appState.signInWithAppleNative(
+                                    credential: credential,
+                                    customServerUrl: boundServerUrl
+                                )
+                            }
+                        } catch OAuthFlowError.cancelled {
+                            return
+                        } catch {
+                            appState.showToast(error.remDisplayMessage)
+                        }
+                    }
+                    .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .hoverEffect(.highlight)
+                    .id(colorScheme)
+                    .disabled(appState.isAuthenticating)
+                    .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+                    .accessibilityIdentifier("settings.reconnectAppleButton")
+                }
+
+                if provider == "google" || (provider != "apple") {
+                    Button {
+                        Task {
+                            await appState.signIn(
+                                provider: .google,
+                                customServerUrl: boundServerUrl
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            GoogleLogoMark(size: 16)
+                            Text(appState.isAuthenticating ? "Signing in…" : "Reconnect with Google")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(RemColor.text)
+                        }
+                    }
+                    .buttonStyle(RemAuthButtonStyle())
+                    .hoverEffect(.highlight)
+                    .disabled(appState.isAuthenticating)
+                    .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+                    .accessibilityIdentifier("settings.reconnectGoogleButton")
+                }
+            }
+            .frame(maxWidth: primaryActionMaxWidth)
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RemColor.againBg)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(RemColor.again.opacity(0.28), lineWidth: 1)
+        )
+        .padding(.vertical, 4)
     }
 
     private var signedOutCard: some View {
@@ -647,6 +749,9 @@ struct SettingsView: View {
         state: EntitlementStateDto,
         daysLeft: Int?
     ) -> String? {
+        if appState.needsReauth {
+            return "Session expired · reconnect to sync"
+        }
         switch state {
         case .active:
             if let dateStr = CloudSyncFormatter.formattedShortDate(ent?.expiresAt) {
@@ -668,6 +773,9 @@ struct SettingsView: View {
     }
 
     private func syncStatusBadge(state: EntitlementStateDto) -> some View {
+        if appState.needsReauth {
+            return RemPillBadge(text: "Sign in again", tone: .again)
+        }
         let pending = appState.syncStatus?.pendingOutboxCount ?? 0
         switch state {
         case .pastDue:

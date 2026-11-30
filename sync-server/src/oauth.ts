@@ -23,7 +23,10 @@ import type {
 } from './types'
 
 const ACCESS_TOKEN_TTL_SEC = 15 * 60
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000
+/** Allow a same-device retry of a just-rotated refresh token within 60s (dropped response / wake / race). */
+export const REFRESH_ROTATION_GRACE_MS = 60 * 1000
+const MAX_ACTIVE_FAMILY_TOKENS = 3
 const OAUTH_STATE_TTL_SEC = 10 * 60
 const OAUTH_CODE_TTL_MS = 2 * 60 * 1000
 
@@ -557,32 +560,8 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
   }
 
   const now = Date.now()
-  if (row.revoked_at !== null) {
-    // Refresh token reuse detected: revoke the entire token family immediately.
-    await env.DB.prepare(
-      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
-    )
-      .bind(now, row.family_id)
-      .run()
-    return jsonResponse({ error: 'refresh_token_reused' }, 401)
-  }
-
   if (row.expires_at <= now) {
     return jsonResponse({ error: 'refresh_token_expired' }, 401)
-  }
-
-  const revoked = await env.DB.prepare(
-    'UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL',
-  )
-    .bind(now, tokenHash)
-    .run()
-  if ((revoked.meta.changes ?? 0) !== 1) {
-    await env.DB.prepare(
-      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
-    )
-      .bind(now, row.family_id)
-      .run()
-    return jsonResponse({ error: 'refresh_token_reused' }, 401)
   }
 
   const user = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?1')
@@ -598,26 +577,177 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     .first<{ provider: string }>()
 
   const deviceId = body.deviceId ? normalizeDeviceId(body.deviceId) : row.device_id
-  const tokens = await issueSessionTokens(
+  const account = {
+    id: user.id,
+    email: user.email,
+    provider: identity?.provider ?? 'unknown',
+  }
+
+  if (row.revoked_at !== null) {
+    const eligible = await canUseRotationGrace(env.DB, row, body.deviceId, now)
+    if (!eligible) {
+      // Refresh token reuse detected outside grace window or from a different/logged-out session:
+      // revoke the entire token family immediately.
+      await env.DB.prepare(
+        'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
+      )
+        .bind(now, row.family_id)
+        .run()
+      return jsonResponse({ error: 'refresh_token_reused' }, 401)
+    }
+
+    const tokens = await issueSessionTokens(
+      env.DB,
+      env.JWT_SECRET,
+      row.user_id,
+      row.family_id,
+      deviceId,
+      now,
+    )
+    const response: AuthTokenResponse = {
+      accessToken: tokens.accessToken,
+      expiresIn: ACCESS_TOKEN_TTL_SEC,
+      refreshToken: tokens.refreshToken,
+      account,
+    }
+    return jsonResponse(response)
+  }
+
+  const rotated = await rotateSessionTokensAtomically(
     env.DB,
     env.JWT_SECRET,
+    tokenHash,
     row.user_id,
     row.family_id,
     deviceId,
     now,
   )
+  if (!rotated) {
+    // Another request rotated this token concurrently; allow within the same-device grace window.
+    const refreshedRow = await env.DB.prepare(
+      `SELECT token_hash, family_id, user_id, device_id, expires_at, revoked_at
+       FROM refresh_tokens WHERE token_hash = ?1`,
+    )
+      .bind(tokenHash)
+      .first<{
+        token_hash: string
+        family_id: string
+        user_id: string
+        device_id: string
+        expires_at: number
+        revoked_at: number | null
+      }>()
+    const eligible =
+      refreshedRow !== null &&
+      (await canUseRotationGrace(env.DB, refreshedRow, body.deviceId, now))
+    if (!eligible) {
+      await env.DB.prepare(
+        'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
+      )
+        .bind(now, row.family_id)
+        .run()
+      return jsonResponse({ error: 'refresh_token_reused' }, 401)
+    }
+
+    const tokens = await issueSessionTokens(
+      env.DB,
+      env.JWT_SECRET,
+      row.user_id,
+      row.family_id,
+      deviceId,
+      now,
+    )
+    const response: AuthTokenResponse = {
+      accessToken: tokens.accessToken,
+      expiresIn: ACCESS_TOKEN_TTL_SEC,
+      refreshToken: tokens.refreshToken,
+      account,
+    }
+    return jsonResponse(response)
+  }
 
   const response: AuthTokenResponse = {
-    accessToken: tokens.accessToken,
+    accessToken: rotated.accessToken,
     expiresIn: ACCESS_TOKEN_TTL_SEC,
-    refreshToken: tokens.refreshToken,
-    account: {
-      id: user.id,
-      email: user.email,
-      provider: identity?.provider ?? 'unknown',
-    },
+    refreshToken: rotated.refreshToken,
+    account,
   }
   return jsonResponse(response)
+}
+
+async function canUseRotationGrace(
+  db: D1Database,
+  row: {
+    family_id: string
+    device_id: string
+    expires_at: number
+    revoked_at: number | null
+  },
+  rawDeviceId: unknown,
+  now: number,
+): Promise<boolean> {
+  if (row.revoked_at === null || row.expires_at <= now) return false
+  if (typeof rawDeviceId !== 'string' || rawDeviceId.trim().length === 0) return false
+  const callerDeviceId = normalizeDeviceId(rawDeviceId)
+  if (callerDeviceId === 'unknown' || row.device_id === 'unknown') return false
+  if (callerDeviceId !== row.device_id) return false
+  if (now - row.revoked_at > REFRESH_ROTATION_GRACE_MS) return false
+
+  // Family must still have at least one active successor token (proves this wasn't an explicit
+  // logout or prior family revocation) and must stay bounded to prevent unbounded sibling minting.
+  const active = await db
+    .prepare(
+      `SELECT COUNT(*) AS active_count
+       FROM refresh_tokens
+       WHERE family_id = ?1 AND revoked_at IS NULL AND expires_at > ?2`,
+    )
+    .bind(row.family_id, now)
+    .first<{ active_count: number }>()
+  const activeCount = Number(active?.active_count ?? 0)
+  return activeCount >= 1 && activeCount < MAX_ACTIVE_FAMILY_TOKENS
+}
+
+async function rotateSessionTokensAtomically(
+  db: D1Database,
+  jwtSecret: string,
+  previousTokenHash: string,
+  userId: string,
+  familyId: string,
+  deviceId: string,
+  nowMs: number,
+): Promise<{ accessToken: string; refreshToken: string } | null> {
+  const nowSec = Math.floor(nowMs / 1000)
+  const accessToken = await signHs256Jwt(
+    {
+      sub: userId,
+      typ: 'access',
+      iat: nowSec,
+      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
+    },
+    jwtSecret,
+  )
+
+  const refreshToken = `rem_rt_${randomToken(32)}`
+  const tokenHash = await sha256HexString(refreshToken)
+  const [revokeRes, insertRes] = await db.batch([
+    db
+      .prepare('UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL')
+      .bind(nowMs, previousTokenHash),
+    db
+      .prepare(
+        `INSERT INTO refresh_tokens(
+           token_hash, family_id, user_id, device_id, expires_at, revoked_at, created_at
+         )
+         SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+         WHERE changes() = 1`,
+      )
+      .bind(tokenHash, familyId, userId, deviceId, nowMs + REFRESH_TOKEN_TTL_MS, nowMs),
+  ])
+
+  if ((revokeRes.meta.changes ?? 0) !== 1 || (insertRes.meta.changes ?? 0) !== 1) {
+    return null
+  }
+  return { accessToken, refreshToken }
 }
 
 export async function handleLogout(request: Request, env: Env): Promise<Response> {

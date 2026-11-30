@@ -874,6 +874,43 @@ fn prepare_poke_auth_uses_cached_token_and_refreshes_on_expiry_or_force() {
     assert_eq!(*auth_client.refreshes.lock().unwrap(), 2);
 }
 
+#[test]
+fn poke_listener_emits_session_expired_and_stops_when_refresh_returns_unauthorized() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+    let events = Arc::new(Mutex::new(Vec::<PokeEvent>::new()));
+    let events_bg = Arc::clone(&events);
+
+    let handle = spawn_poke_listener(
+        move |_force_refresh| {
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+            Err(SyncError::Unauthorized)
+        },
+        move |event| {
+            events_bg.lock().unwrap().push(event);
+        },
+        PokeListenerConfig {
+            ping_interval: Duration::from_millis(80),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(50),
+        },
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        if events.lock().unwrap().contains(&PokeEvent::SessionExpired) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Give the loop a brief moment to prove it exited rather than retrying.
+    thread::sleep(Duration::from_millis(80));
+    handle.join();
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(*events.lock().unwrap(), vec![PokeEvent::SessionExpired]);
+}
+
 fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
     enc.write_all(raw).unwrap();

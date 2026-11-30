@@ -50,7 +50,9 @@ struct TodayView: View {
             }
             .background(RemColor.groupedBg)
             .refreshable {
-                if appState.isSyncPaused {
+                if appState.needsReauth {
+                    appState.showToast("Session expired · open Settings to sign in again")
+                } else if appState.isSyncPaused {
                     await appState.refreshAccount(triggerSyncIfUnlocked: true)
                 } else {
                     await appState.syncNow(silent: true)
@@ -631,7 +633,7 @@ struct SyncStatusChip: View {
 
     var body: some View {
         Button {
-            if isCloud && !isPaused {
+            if isCloud && !isPaused && !needsReauth {
                 Task { await appState.syncNow(silent: false) }
             } else {
                 appState.selectedTab = .settings
@@ -653,7 +655,11 @@ struct SyncStatusChip: View {
         .buttonStyle(.plain)
         .contentShape(Capsule())
         .hoverEffect(.highlight)
-        .accessibilityHint(isCloud && !isPaused ? "Sync now" : "Open sync settings")
+        .accessibilityHint(
+            needsReauth
+                ? "Open settings to sign in again"
+                : (isCloud && !isPaused ? "Sync now" : "Open sync settings")
+        )
     }
 
     private func statusLabel(font: Font) -> some View {
@@ -673,11 +679,15 @@ struct SyncStatusChip: View {
     }
 
     private var needsAttention: Bool {
-        !appState.isSyncing && isCloud && (isPaused || appState.lastSyncError != nil)
+        !appState.isSyncing && isCloud && (needsReauth || isPaused || appState.lastSyncError != nil)
     }
 
     private var isCloud: Bool {
         appState.syncStatus?.mode == .cloud && appState.syncStatus?.signedIn == true
+    }
+
+    private var needsReauth: Bool {
+        isCloud && appState.needsReauth
     }
 
     private var isPaused: Bool {
@@ -691,6 +701,7 @@ struct SyncStatusChip: View {
     private var labelText: String {
         if appState.isSyncing { return "Syncing…" }
         if !isCloud { return "Local only" }
+        if needsReauth { return "Sign in again" }
         if isPaused { return "Sync paused" }
         if appState.lastSyncError != nil {
             return pendingCount > 0 ? "Offline · \(pendingCount) pending" : "Sync error · Retry"
@@ -703,6 +714,7 @@ struct SyncStatusChip: View {
 
     private var dotColor: Color {
         if !isCloud { return RemColor.faint }
+        if needsReauth { return RemColor.again }
         if isPaused { return RemColor.hard }
         if appState.lastSyncError != nil { return pendingCount > 0 ? RemColor.hard : RemColor.again }
         if pendingCount > 0 { return RemColor.hard }
@@ -711,6 +723,7 @@ struct SyncStatusChip: View {
 
     private var textColor: Color {
         if appState.isSyncing || !isCloud { return RemColor.muted }
+        if needsReauth { return RemColor.again }
         if isPaused { return RemColor.hard }
         if appState.lastSyncError != nil {
             return pendingCount > 0 ? RemColor.hard : RemColor.again
@@ -719,6 +732,7 @@ struct SyncStatusChip: View {
     }
 
     private var bgColor: Color {
+        if needsReauth { return RemColor.againBg }
         if isPaused { return RemColor.hardBg }
         if appState.lastSyncError != nil {
             return pendingCount > 0 ? RemColor.hardBg : RemColor.againBg
@@ -727,6 +741,7 @@ struct SyncStatusChip: View {
     }
 
     private var borderColor: Color {
+        if needsReauth { return RemColor.again.opacity(0.3) }
         if isPaused { return RemColor.hard.opacity(0.3) }
         if appState.lastSyncError != nil {
             return (pendingCount > 0 ? RemColor.hard : RemColor.again).opacity(0.3)

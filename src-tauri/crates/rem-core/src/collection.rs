@@ -22,6 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct Collection {
+    pub(crate) path: PathBuf,
     pub(crate) connection: Mutex<Connection>,
     pub(crate) in_flight_outbox: Mutex<HashSet<String>>,
 }
@@ -134,9 +135,14 @@ impl Collection {
         })?;
 
         Ok(Self {
+            path: path.to_path_buf(),
             connection: Mutex::new(connection),
             in_flight_outbox: Mutex::new(HashSet::new()),
         })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn begin_outbox_push(&self, op_ids: &[String]) {

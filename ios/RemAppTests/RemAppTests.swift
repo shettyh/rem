@@ -2511,6 +2511,29 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(SyncPokeClient.backoffDelayNanoseconds(attempt: 20), 30_000_000_000)
     }
 
+    @MainActor
+    func testSyncPokeClientStopsAndNotifiesOnAuthExpired() async {
+        let client = SyncPokeClient()
+        let exp = expectation(description: "onAuthExpired called")
+        var authCalls = 0
+
+        client.start(
+            authProvider: { _ in
+                authCalls += 1
+                throw RemFfiError.NotAuthenticated(message: "Session expired. Please sign in again.")
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                exp.fulfill()
+            }
+        )
+
+        await fulfillment(of: [exp], timeout: 2.0)
+        XCTAssertFalse(client.isRunning)
+        XCTAssertFalse(client.isConnected)
+        XCTAssertEqual(authCalls, 1)
+    }
+
     func testCardSearchResultMetaAndInDeckRationaleFilter() async throws {
         let (_, store) = try makeTempStore()
 

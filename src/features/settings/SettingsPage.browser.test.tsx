@@ -884,3 +884,44 @@ test('displays daily reminder delivery errors in Settings and clears on preferen
     localStorage.removeItem('rem-daily-reminder-last-sent')
   }
 })
+
+test('shows one-click Reconnect with Apple banner instead of green trial copy when session expired', async () => {
+  const storage = freshStorage()
+  const syncClient = makeMockSyncClient({
+    mode: 'cloud',
+    signedIn: true,
+    activity: 'error',
+    needsReauth: true,
+    serverUrl: 'https://rem-sync.shettyh.fyi',
+    accountId: 'usr_apple_1',
+    email: 'user@privaterelay.appleid.com',
+    provider: 'apple',
+    lastSyncedAt: Date.now() - 8 * 3_600_000,
+    lastError: 'Your cloud session expired. Sign in again to reconnect.',
+    entitlement: {
+      state: 'trialing',
+      syncEnabled: true,
+      provider: 'trial',
+      plan: 'trial_30d',
+      expiresAt: Date.now() + 27 * 86_400_000,
+      cancelAtPeriodEnd: false,
+      canStartTrial: false,
+      trialDays: 30,
+      priceDisplay: '$5/year',
+      canSubscribePolar: true,
+      canManageBilling: false,
+    },
+  })
+
+  await renderSettings(storage, syncClient)
+
+  await expect.element(page.getByText('Sign in required')).toBeVisible()
+  await expect.element(page.getByText('Session expired')).toBeVisible()
+  await expect.element(page.getByText('Free trial active')).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+
+  const reconnectBtn = page.getByRole('button', { name: 'Reconnect with Apple' })
+  await expect.element(reconnectBtn).toBeVisible()
+  await reconnectBtn.click()
+  expect(syncClient.signInOAuth).toHaveBeenCalledWith('https://rem-sync.shettyh.fyi', 'apple')
+})

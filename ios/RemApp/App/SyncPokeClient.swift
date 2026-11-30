@@ -109,7 +109,8 @@ final class SyncPokeClient {
         onPoke: @escaping @MainActor (UInt64) -> Void,
         onConnectionChange: (@MainActor (Bool) -> Void)? = nil,
         onSubscriptionRequired: (@MainActor () -> Void)? = nil,
-        onAccountClosed: (@MainActor () -> Void)? = nil
+        onAccountClosed: (@MainActor () -> Void)? = nil,
+        onAuthExpired: (@MainActor () -> Void)? = nil
     ) {
         stop()
         isRunning = true
@@ -127,9 +128,14 @@ final class SyncPokeClient {
                 } catch {
                     if let ffi = error as? RemFfiError {
                         switch ffi {
-                        case .NotConfigured, .NotAuthenticated:
+                        case .NotConfigured:
                             self.setConnected(false, onConnectionChange: onConnectionChange)
                             self.isRunning = false
+                            return
+                        case .NotAuthenticated:
+                            self.setConnected(false, onConnectionChange: onConnectionChange)
+                            self.isRunning = false
+                            onAuthExpired?()
                             return
                         case .SubscriptionRequired:
                             self.setConnected(false, onConnectionChange: onConnectionChange)
@@ -176,10 +182,10 @@ final class SyncPokeClient {
                     return
                 case .unauthorized:
                     if refreshedAfterUnauthorized {
-                        // Already refreshed once and still 401; back off normally.
-                        let delay = Self.backoffDelayNanoseconds(attempt: attempt)
-                        attempt += 1
-                        try? await Task.sleep(nanoseconds: delay)
+                        // Already forced a refresh once and still 401; stop looping and prompt re-auth.
+                        self.isRunning = false
+                        onAuthExpired?()
+                        return
                     } else {
                         refreshedAfterUnauthorized = true
                         forceRefresh = true

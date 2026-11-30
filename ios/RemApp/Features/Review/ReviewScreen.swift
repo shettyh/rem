@@ -621,6 +621,9 @@ struct ReviewScreen: View {
             if appState.syncStatus?.signedIn != true {
                 return "Saved locally on this device."
             }
+            if appState.needsReauth {
+                return "Saved locally · sign in again to sync."
+            }
             if appState.lastSyncError != nil {
                 return "Saved locally · will sync when online."
             }

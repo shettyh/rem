@@ -26,6 +26,7 @@ pub enum PokeEvent {
     Disconnected,
     Poke { latest_seq: u64 },
     AuthFailed,
+    SessionExpired,
     SubscriptionRequired,
     AccountDeleted,
 }
@@ -164,6 +165,7 @@ fn run_poke_loop<AuthFn, EventFn>(
     let mut backoff = config.initial_backoff.max(Duration::from_millis(50));
     let max_backoff = config.max_backoff.max(backoff);
     let mut force_refresh = false;
+    let mut refreshed_after_401 = false;
 
     while !shutdown.load(Ordering::Acquire) {
         let auth = match auth_provider(force_refresh) {
@@ -173,15 +175,13 @@ fn run_poke_loop<AuthFn, EventFn>(
             }
             Err(SyncError::NotConfigured(_)) | Err(SyncError::NotAuthenticated(_)) => {
                 on_event(PokeEvent::AuthFailed);
-                sleep_interruptible(max_backoff, &shutdown);
-                continue;
+                break;
             }
             Err(SyncError::Unauthorized) => {
-                on_event(PokeEvent::AuthFailed);
-                force_refresh = false;
-                sleep_interruptible(backoff, &shutdown);
-                backoff = (backoff * 2).min(max_backoff);
-                continue;
+                // `auth_provider` already attempted refresh-and-persist; 401 here means the
+                // refresh token itself was rejected. Stop looping so we don't hammer /refresh.
+                on_event(PokeEvent::SessionExpired);
+                break;
             }
             Err(SyncError::SubscriptionRequired { .. }) => {
                 on_event(PokeEvent::SubscriptionRequired);
@@ -229,6 +229,11 @@ fn run_poke_loop<AuthFn, EventFn>(
             Err(WsError::Http(resp)) => {
                 match resp.status().as_u16() {
                     401 => {
+                        if refreshed_after_401 {
+                            on_event(PokeEvent::SessionExpired);
+                            break;
+                        }
+                        refreshed_after_401 = true;
                         force_refresh = true;
                         on_event(PokeEvent::AuthFailed);
                         sleep_interruptible(backoff, &shutdown);
@@ -255,6 +260,7 @@ fn run_poke_loop<AuthFn, EventFn>(
         set_socket_read_timeout(socket.get_ref(), Some(SOCKET_POLL_TIMEOUT));
         connected.store(true, Ordering::Release);
         backoff = config.initial_backoff.max(Duration::from_millis(50));
+        refreshed_after_401 = false;
         on_event(PokeEvent::Connected);
 
         let mut last_ping = Instant::now();

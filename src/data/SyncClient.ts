@@ -43,6 +43,7 @@ export interface SyncStatus {
   pendingOutbox: number
   lastSyncedAt: number | null
   lastError: string | null
+  needsReauth?: boolean
   subscriptionRequired: boolean
   upgradeUrl: string | null
   entitlement: EntitlementInfo | null
@@ -201,6 +202,7 @@ const DEFAULT_LOCAL_STATUS: SyncStatus = {
   pendingOutbox: 0,
   lastSyncedAt: null,
   lastError: null,
+  needsReauth: false,
   subscriptionRequired: false,
   upgradeUrl: null,
   entitlement: null,

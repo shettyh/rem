@@ -379,44 +379,52 @@ export function Sidebar({
               const entState = st.entitlement?.state ?? null
               const isPaused = st.entitlement ? !st.entitlement.syncEnabled : st.subscriptionRequired
               const isPastDue = entState === 'past_due'
-              const needsSettings = !st.signedIn || Boolean(st.lastError) || isPaused || isPastDue
+              const needsReauth = Boolean(st.needsReauth)
+              const needsSettings =
+                !st.signedIn || needsReauth || Boolean(st.lastError) || isPaused || isPastDue
               const dotState =
                 st.activity === 'syncing'
                   ? 'syncing'
-                  : isPaused || isPastDue
-                    ? 'pending'
-                    : st.activity === 'error' || st.lastError
-                      ? 'error'
-                      : !st.signedIn || st.pendingOutbox > 0
-                        ? 'pending'
-                        : 'synced'
+                  : needsReauth
+                    ? 'error'
+                    : isPaused || isPastDue
+                      ? 'pending'
+                      : st.activity === 'error' || st.lastError
+                        ? 'error'
+                        : !st.signedIn || st.pendingOutbox > 0
+                          ? 'pending'
+                          : 'synced'
               const pausedLabel = isPastDue
                 ? 'rem Premium payment issue — open Settings'
                 : 'rem Premium paused — open Settings'
               const ariaLabel =
                 st.activity === 'syncing'
                   ? 'Cloud sync in progress'
-                  : isPaused || isPastDue
-                    ? pausedLabel
-                    : st.activity === 'error' || st.lastError
-                      ? 'Cloud sync error — open Settings'
-                      : !st.signedIn
-                        ? 'Cloud sync signed out — open Settings'
-                        : st.pendingOutbox > 0
-                          ? `Cloud sync: ${st.pendingOutbox} pending — click to sync`
-                          : 'Cloud synced — click to sync now'
+                  : needsReauth
+                    ? 'Cloud session expired — open Settings to reconnect'
+                    : isPaused || isPastDue
+                      ? pausedLabel
+                      : st.activity === 'error' || st.lastError
+                        ? 'Cloud sync error — open Settings'
+                        : !st.signedIn
+                          ? 'Cloud sync signed out — open Settings'
+                          : st.pendingOutbox > 0
+                            ? `Cloud sync: ${st.pendingOutbox} pending — click to sync`
+                            : 'Cloud synced — click to sync now'
               const title =
                 st.activity === 'syncing'
                   ? 'Syncing…'
-                  : isPaused || isPastDue
-                    ? pausedLabel
-                    : st.lastError
-                      ? `Sync error: ${st.lastError}`
-                      : !st.signedIn
-                        ? 'Signed out — open Settings'
-                        : st.pendingOutbox > 0
-                          ? `${st.pendingOutbox} pending change(s) — click to sync`
-                          : 'Synced — click to sync now'
+                  : needsReauth
+                    ? 'Session expired — open Settings to reconnect'
+                    : isPaused || isPastDue
+                      ? pausedLabel
+                      : st.lastError
+                        ? `Sync error: ${st.lastError}`
+                        : !st.signedIn
+                          ? 'Signed out — open Settings'
+                          : st.pendingOutbox > 0
+                            ? `${st.pendingOutbox} pending change(s) — click to sync`
+                            : 'Synced — click to sync now'
 
               return (
                 <button

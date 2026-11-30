@@ -134,7 +134,7 @@ export function SyncProvider({
       } catch {
         // Fall back to existing snapshot on transient startup failure.
       }
-      if (active && !isSyncPaused(current)) {
+      if (active && !isSyncPaused(current) && !current.needsReauth) {
         void triggerSync(true)
       }
     })
@@ -165,7 +165,15 @@ export function SyncProvider({
     const scheduleLocalSync = () => {
       if (skipLocalNotifyRef.current) return
       const current = statusRef.current
-      if (!current || current.mode !== 'cloud' || !current.signedIn || isSyncPaused(current)) return
+      if (
+        !current ||
+        current.mode !== 'cloud' ||
+        !current.signedIn ||
+        current.needsReauth ||
+        isSyncPaused(current)
+      ) {
+        return
+      }
       if (debounceTimer !== null) window.clearTimeout(debounceTimer)
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null
@@ -182,7 +190,7 @@ export function SyncProvider({
         .refreshAccount()
         .then((refreshed) => {
           updateStatus(refreshed)
-          if (!isSyncPaused(refreshed)) {
+          if (!isSyncPaused(refreshed) && !refreshed.needsReauth) {
             void triggerSync(true)
           }
         })
@@ -194,7 +202,7 @@ export function SyncProvider({
 
     const onWake = () => {
       const current = statusRef.current
-      if (!current || current.mode !== 'cloud' || !current.signedIn) return
+      if (!current || current.mode !== 'cloud' || !current.signedIn || current.needsReauth) return
       const now = Date.now()
       if (pendingBillingReturnRef.current) {
         pendingBillingReturnRef.current = false
@@ -240,7 +248,15 @@ export function SyncProvider({
     const intervalMs = periodicSyncIntervalMs(pokeConnected)
     const interval = window.setInterval(() => {
       const current = statusRef.current
-      if (!current || current.mode !== 'cloud' || !current.signedIn || isSyncPaused(current)) return
+      if (
+        !current ||
+        current.mode !== 'cloud' ||
+        !current.signedIn ||
+        current.needsReauth ||
+        isSyncPaused(current)
+      ) {
+        return
+      }
       void triggerSync(true)
     }, intervalMs)
 
