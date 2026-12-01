@@ -94,9 +94,14 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {
-    let prefix_len = bytes.len().min(512);
-    let Ok(head) = std::str::from_utf8(&bytes[..prefix_len]) else {
-        return false;
+    let prefix = &bytes[..bytes.len().min(512)];
+    let head = match std::str::from_utf8(prefix) {
+        Ok(text) => text,
+        // Truncate cleanly if a valid multi-byte UTF-8 sequence straddles the 512-byte prefix cap.
+        Err(err) if err.error_len().is_none() => {
+            std::str::from_utf8(&prefix[..err.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => return false,
     };
     let trimmed = head.trim_start_matches('\u{feff}').trim_start();
     let lower = trimmed.to_ascii_lowercase();

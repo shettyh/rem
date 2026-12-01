@@ -1020,3 +1020,117 @@ fn json_usage_errors_report_exact_command_names_for_media_and_occlusion_subcomma
         assert_eq!(body["error"]["code"], "usage_error");
     }
 }
+
+#[test]
+fn retry_after_allow_duplicate_returns_single_match_or_single_sibling_group() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    seed_deck(&db, "Dupes", 1);
+    let img = write_fixture(&temp, "diagram.png", PNG_A);
+
+    // 1. Plain `card add`: create twice with --allow-duplicate, then retry without --allow-duplicate
+    let first = run(rem(&db).args([
+        "card", "add", "--deck", "Dupes", "--front", "Same", "--back", "Ans", "--output", "json",
+    ]));
+    assert!(first.status.success());
+    let first_id = stdout_json(&first)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let second = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        "Dupes",
+        "--front",
+        "Same",
+        "--back",
+        "Ans",
+        "--allow-duplicate",
+        "--output",
+        "json",
+    ]));
+    assert!(second.status.success());
+
+    let retry = run(rem(&db).args([
+        "card", "add", "--deck", "Dupes", "--front", "Same", "--back", "Ans", "--output", "json",
+    ]));
+    assert!(retry.status.success());
+    assert_eq!(
+        stdout_json(&retry)["data"]["cards"],
+        json!([{ "id": first_id, "status": "duplicate" }])
+    );
+
+    // 2. `card occlude`: create 2-mask occlusion twice with --allow-duplicate, then retry
+    let occ_first = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Dupes",
+        "--image",
+        img.to_str().unwrap(),
+        "--mask",
+        "1:rect:0.1,0.1,0.2,0.2:One",
+        "--mask",
+        "2:rect:0.5,0.1,0.2,0.2:Two",
+        "--output",
+        "json",
+    ]));
+    assert!(occ_first.status.success());
+    let occ_first_json = stdout_json(&occ_first);
+    let group1 = occ_first_json["data"]["siblingGroupId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let occ_c1 = occ_first_json["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let occ_c2 = occ_first_json["data"]["cards"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let occ_second = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Dupes",
+        "--image",
+        img.to_str().unwrap(),
+        "--mask",
+        "1:rect:0.1,0.1,0.2,0.2:One",
+        "--mask",
+        "2:rect:0.5,0.1,0.2,0.2:Two",
+        "--allow-duplicate",
+        "--output",
+        "json",
+    ]));
+    assert!(occ_second.status.success());
+
+    let occ_retry = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Dupes",
+        "--image",
+        img.to_str().unwrap(),
+        "--mask",
+        "1:rect:0.1,0.1,0.2,0.2:One",
+        "--mask",
+        "2:rect:0.5,0.1,0.2,0.2:Two",
+        "--output",
+        "json",
+    ]));
+    assert!(occ_retry.status.success());
+    let occ_retry_json = stdout_json(&occ_retry);
+    assert_eq!(occ_retry_json["data"]["siblingGroupId"], group1);
+    assert_eq!(
+        occ_retry_json["data"]["cards"],
+        json!([
+            { "id": occ_c1, "clozeIndex": 1, "status": "duplicate" },
+            { "id": occ_c2, "clozeIndex": 2, "status": "duplicate" }
+        ])
+    );
+}

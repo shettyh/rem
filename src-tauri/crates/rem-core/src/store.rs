@@ -1180,15 +1180,28 @@ fn find_exact_cards(
     back: &str,
     tags_json: &str,
 ) -> rusqlite::Result<Vec<Card>> {
+    let Some(first) = find_exact_card(connection, deck_id, front, back, tags_json)? else {
+        return Ok(Vec::new());
+    };
+    let Some(ref group_id) = first.sibling_group_id else {
+        return Ok(vec![first]);
+    };
     let sql = format!(
         "SELECT {CARD_COLUMNS}
          FROM cards
-         WHERE deck_id = ?1 AND front = ?2 AND back = ?3 AND tags_json = ?4
+         WHERE deck_id = ?1
+           AND front = ?2
+           AND back = ?3
+           AND tags_json = ?4
+           AND sibling_group_id = ?5
          ORDER BY COALESCE(cloze_index, 0), created_at, rowid"
     );
     let mut statement = connection.prepare(&sql)?;
     let cards = statement
-        .query_map(params![deck_id, front, back, tags_json], card_from_row)?
+        .query_map(
+            params![deck_id, front, back, tags_json, group_id],
+            card_from_row,
+        )?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(cards)
 }

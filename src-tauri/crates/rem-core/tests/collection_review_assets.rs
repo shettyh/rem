@@ -166,6 +166,16 @@ fn asset_summaries_detect_mime_and_respect_cards_drafts_and_outbox_references() 
     assert_eq!(rem_core::detect_media_mime("a.bin", &png), "image/png");
     assert_eq!(rem_core::detect_media_mime("a.bin", svg), "image/svg+xml");
 
+    // Multi-byte UTF-8 character straddling the 512-byte magic-byte prefix boundary still detects SVG
+    let mut wide_svg = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- ");
+    wide_svg.push_str(&"a".repeat(511 - wide_svg.len()));
+    wide_svg.push('日'); // 3-byte UTF-8 char straddling byte 512
+    wide_svg.push_str(" --></svg>");
+    assert_eq!(
+        rem_core::detect_media_mime("a.bin", wide_svg.as_bytes()),
+        "image/svg+xml"
+    );
+
     let a1 = collection.put_asset(&png, "image/png", 110).unwrap();
     let a2 = collection.put_asset(svg, "image/svg+xml", 120).unwrap();
     let a3 = collection.put_asset(&[9, 9], "image/png", 130).unwrap();
