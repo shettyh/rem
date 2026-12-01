@@ -113,11 +113,13 @@ struct StatsView: View {
         isWideLayout ? Self.wideDashboardMeasure : RemLayout.wideContentMeasure
     }
 
+    private var selectedDeck: DeckDto? {
+        guard let selectedDeckId else { return nil }
+        return appState.decks.first(where: { $0.id == selectedDeckId })
+    }
+
     private var selectedDeckName: String {
-        guard let selectedDeckId,
-              let deck = appState.decks.first(where: { $0.id == selectedDeckId })
-        else { return "All decks" }
-        return deck.name
+        selectedDeck?.name ?? "All decks"
     }
 
     private var activityPoints: [ActivityPoint] {
@@ -158,9 +160,7 @@ struct StatsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !isRegularWidth {
-                        controlsRow(isCompactNarrow: containerWidth > 0 && containerWidth < 360)
-                    }
+                    headerControlsRow
 
                     if let stats {
                         let upcomingTotal = forecastPoints.reduce(0) { $0 + $1.count }
@@ -213,91 +213,111 @@ struct StatsView: View {
                             .frame(maxWidth: .infinity, minHeight: 160)
                     }
                 }
-                .padding(.top, isRegularWidth ? 14 : 8)
-                .padding(.bottom, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 28)
                 .remReadableMeasure(activeContentMeasure)
                 .padding(.horizontal, isWideLayout ? 24 : 18)
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if isRegularWidth {
-                    regularStickyControlsBar
-                }
             }
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { width in
                 containerWidth = width
             }
-            .background(RemColor.groupedBg)
+            .background(RemColor.groupedBg.ignoresSafeArea())
             .navigationTitle("Stats")
-            .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-            .remDetailSearchToolbarItem()
+            .modifier(StatsNavigationSubtitleModifier(subtitle: selectedDeck?.name))
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !appState.decks.isEmpty {
+                        Menu {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    selectedDeckId = nil
+                                }
+                            } label: {
+                                if selectedDeckId == nil {
+                                    Label("All decks", systemImage: "checkmark")
+                                } else {
+                                    Text("All decks")
+                                }
+                            }
+                            Divider()
+                            ForEach(appState.decks, id: \.id) { deck in
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        selectedDeckId = deck.id
+                                    }
+                                } label: {
+                                    if selectedDeckId == deck.id {
+                                        Label(deck.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(deck.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(
+                                selectedDeckId == nil ? "Filter by deck" : selectedDeckName,
+                                systemImage: selectedDeckId == nil
+                                    ? "line.3.horizontal.decrease"
+                                    : "line.3.horizontal.decrease.circle.fill"
+                            )
+                        }
+                        .tint(selectedDeckId == nil ? nil : RemColor.accent)
+                        .accessibilityLabel("Filter stats by deck")
+                        .accessibilityValue(selectedDeckName)
+                        .accessibilityIdentifier("stats.deckFilterMenu")
+                    }
+
+                    RemSettingsToolbarButton(appState: appState)
+                }
+            }
             .task(id: "\(rangeDays)-\(selectedDeckId ?? "all")-\(appState.dataVersion)") { await loadStats() }
         }
     }
 
-    private var regularStickyControlsBar: some View {
-        VStack(spacing: 0) {
-            controlsRow(isCompactNarrow: false)
-                .frame(maxWidth: activeContentMeasure)
-                .padding(.horizontal, isWideLayout ? 24 : 18)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
-
-            Divider().overlay(RemColor.border)
-        }
-        .background(RemColor.chrome)
-    }
-
-    private func controlsRow(isCompactNarrow: Bool) -> some View {
-        HStack(spacing: 10) {
-            if !appState.decks.isEmpty {
-                Menu {
+    @ViewBuilder
+    private var headerControlsRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if let deck = selectedDeck {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color(hexString: deck.color))
+                        .frame(width: 7, height: 7)
+                    Text(deck.name)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(RemColor.text)
+                        .lineLimit(1)
                     Button {
-                        selectedDeckId = nil
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            selectedDeckId = nil
+                        }
                     } label: {
-                        if selectedDeckId == nil {
-                            Label("All decks", systemImage: "checkmark")
-                        } else {
-                            Text("All decks")
-                        }
-                    }
-                    Divider()
-                    ForEach(appState.decks, id: \.id) { deck in
-                        Button {
-                            selectedDeckId = deck.id
-                        } label: {
-                            if selectedDeckId == deck.id {
-                                Label(deck.name, systemImage: "checkmark")
-                            } else {
-                                Text(deck.name)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(selectedDeckName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(RemColor.text)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
                             .foregroundStyle(RemColor.muted)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(RemColor.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(RemColor.border, lineWidth: 1)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .buttonStyle(.plain)
                     .hoverEffect(.highlight)
+                    .accessibilityLabel("Clear deck filter")
+                    .accessibilityIdentifier("stats.clearDeckFilterButton")
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RemColor.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(RemColor.border.opacity(0.7), lineWidth: 0.5)
+                )
+            } else if isWideLayout {
+                Text("All decks")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RemColor.muted)
             }
 
-            Spacer(minLength: 8)
+            if isWideLayout || selectedDeck != nil {
+                Spacer(minLength: 8)
+            }
 
             Picker("Range", selection: $rangeDays) {
                 Text("7D").tag(UInt32(7))
@@ -305,9 +325,9 @@ struct StatsView: View {
                 Text("90D").tag(UInt32(90))
             }
             .pickerStyle(.segmented)
-            .frame(width: isCompactNarrow ? 140 : 162)
-            .fixedSize()
+            .frame(maxWidth: isWideLayout ? 210 : (selectedDeck != nil ? 174 : .infinity))
             .hoverEffect(.highlight)
+            .accessibilityIdentifier("stats.rangePicker")
         }
     }
 
@@ -341,7 +361,6 @@ struct StatsView: View {
         }
         .accessibilityIdentifier("stats.emptyHistoryCard")
     }
-
     private func reviewActivityCard(stats: StatsDto, matchRowHeight: Bool) -> some View {
         let points = activityPoints
         let maxCount = points.map(\.count).max() ?? 0
@@ -449,38 +468,46 @@ struct StatsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(RemColor.text)
 
-                ForEach(items, id: \.deckId) { item in
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            selectedDeckId = item.deckId
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.deckId) { idx, item in
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                selectedDeckId = item.deckId
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color(hexString: item.deckColor))
+                                    .frame(width: 7, height: 7)
+                                Text(item.deckName)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(RemColor.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("\(item.reviews)")
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(RemColor.text)
+                                Text(item.recallRatePercent.map { "\($0)%" } ?? "—")
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundStyle(RemColor.muted)
+                                    .frame(width: 40, alignment: .trailing)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(RemColor.faint)
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 8)
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(Color(hexString: item.deckColor))
-                                .frame(width: 7, height: 7)
-                            Text(item.deckName)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(RemColor.text)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(item.reviews)")
-                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(RemColor.text)
-                            Text(item.recallRatePercent.map { "\($0)%" } ?? "—")
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(RemColor.muted)
-                                .frame(width: 40, alignment: .trailing)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(RemColor.faint)
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+
+                        if idx < items.count - 1 {
+                            Divider()
+                                .overlay(RemColor.border.opacity(0.6))
+                                .padding(.leading, 19)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: matchRowHeight ? .infinity : nil, alignment: .topLeading)
@@ -644,6 +671,18 @@ struct StatsView: View {
             self.stats = try await appState.store.getStats(deckId: selectedDeckId, days: rangeDays)
         } catch {
             appState.showToast(error.localizedDescription)
+        }
+    }
+}
+
+private struct StatsNavigationSubtitleModifier: ViewModifier {
+    let subtitle: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let subtitle {
+            content.navigationSubtitle(subtitle)
+        } else {
+            content
         }
     }
 }

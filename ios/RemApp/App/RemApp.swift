@@ -83,16 +83,10 @@ struct RemApp: App {
                 }
                 .keyboardShortcut("3", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
-
-                Button("Settings") {
-                    appState?.triggerKeyboardSelectTab(.settings)
-                }
-                .keyboardShortcut("4", modifiers: .command)
-                .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
-                    appState?.triggerKeyboardSelectTab(.settings)
+                    appState?.openSettings()
                 }
                 .keyboardShortcut(",", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
@@ -310,7 +304,7 @@ struct RootContainerView: View {
         }
         .remToastOverlay(
             appState: appState,
-            enabled: appState.studyLaunch == nil && appState.captureRequest == nil,
+            enabled: appState.studyLaunch == nil && appState.captureRequest == nil && !appState.showSettingsSheet,
             bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 80 : 16
         )
         .onAppear {

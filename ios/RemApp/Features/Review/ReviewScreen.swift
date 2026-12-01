@@ -16,6 +16,8 @@ struct ReviewScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var session: RemStudySession?
     @State private var viewState: StudyViewDto?
     @State private var loadError: String?
@@ -69,50 +71,47 @@ struct ReviewScreen: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
+            ZStack {
+                if let loadError {
+                    ContentUnavailableView {
+                        Label("Could not start session", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
+                        Button("Done") { dismiss() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(RemColor.accent)
+                            .hoverEffect(.highlight)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let viewState {
+                    if let card = viewState.current {
+                        reviewCanvas(card: card, viewState: viewState)
+                    } else {
+                        sessionCompleteView(viewState: viewState)
+                    }
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo, bottomPadding: 12)
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if viewState?.current != nil {
                     progressBar
                 }
-
-                ZStack {
-                    if let loadError {
-                        ContentUnavailableView {
-                            Label("Could not start session", systemImage: "exclamationmark.triangle")
-                        } description: {
-                            Text(loadError)
-                        } actions: {
-                            Button("Done") { dismiss() }
-                                .buttonStyle(.borderedProminent)
-                                .tint(RemColor.accent)
-                                .hoverEffect(.highlight)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if let viewState {
-                        if let card = viewState.current {
-                            reviewCanvas(card: card, viewState: viewState)
-                        } else {
-                            sessionCompleteView(viewState: viewState)
-                        }
-                    } else {
-                        ProgressView()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo)
-
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let viewState, viewState.current != nil {
                     bottomDock(viewState: viewState)
-                        .zIndex(1)
                 }
             }
-            .background(RemColor.bg)
+            .background(RemColor.bg.ignoresSafeArea())
             .background {
                 reviewKeyboardShortcuts
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(RemColor.bg, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
@@ -194,7 +193,11 @@ struct ReviewScreen: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "ellipsis.circle")
+                            if #available(iOS 26.0, *) {
+                                Image(systemName: "ellipsis")
+                            } else {
+                                Image(systemName: "ellipsis.circle")
+                            }
                         }
                         .disabled(isMutating)
                         .hoverEffect(.highlight)
@@ -376,7 +379,7 @@ struct ReviewScreen: View {
                                                     .padding(.vertical, 4)
                                                     .background(RemColor.bgInset)
                                                     .clipShape(Capsule())
-                                                    .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+                                                    .overlay(Capsule().strokeBorder(RemColor.border.opacity(0.8), lineWidth: 0.5))
                                             }
                                         }
                                     }
@@ -395,7 +398,7 @@ struct ReviewScreen: View {
                     .frame(maxWidth: RemLayout.readingMeasure, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.top, viewState.revealed ? 20 : 28)
-                    .padding(.bottom, viewState.revealed ? 32 : 76)
+                    .padding(.bottom, viewState.revealed ? 28 : 48)
                     .frame(
                         maxWidth: .infinity,
                         minHeight: viewport.size.height,
@@ -464,95 +467,99 @@ struct ReviewScreen: View {
     }
 
     private func bottomDock(viewState: StudyViewDto) -> some View {
-        VStack(spacing: 0) {
-            Divider().overlay(RemColor.border)
-            Group {
-                if !viewState.revealed {
-                    Button {
-                        Task { await reveal() }
-                    } label: {
-                        Text("Show answer")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(RemColor.onAccent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 54)
-                            .background(RemColor.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .hoverEffect(.highlight)
-                    .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
-                    .frame(maxWidth: .infinity)
-                    .disabled(!areReviewShortcutsEnabled)
-                    .keyboardShortcut(.space, modifiers: [])
-                    .accessibilityIdentifier("review.showAnswerButton")
-                } else if viewState.preview {
-                    Button {
-                        Task { await advancePreview() }
-                    } label: {
-                        Text("Next card")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(RemColor.onAccent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 54)
-                            .background(RemColor.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .hoverEffect(.highlight)
-                    .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
-                    .frame(maxWidth: .infinity)
-                    .disabled(!areReviewShortcutsEnabled)
-                    .keyboardShortcut(.space, modifiers: [])
-                } else {
-                    let intervals = viewState.intervals
-                    HStack(spacing: 8) {
-                        gradeButton(
-                            .again,
-                            title: "Again",
-                            interval: intervals?.again ?? "",
-                            color: RemColor.again,
-                            bg: RemColor.againBg,
-                            shortcut: "1"
-                        )
-                        gradeButton(
-                            .hard,
-                            title: "Hard",
-                            interval: intervals?.hard ?? "",
-                            color: RemColor.hard,
-                            bg: RemColor.hardBg,
-                            shortcut: "2"
-                        )
-                        gradeButton(
-                            .good,
-                            title: "Good",
-                            interval: intervals?.good ?? "",
-                            color: RemColor.good,
-                            bg: RemColor.goodBg,
-                            emphasized: true,
-                            shortcut: "3"
-                        )
-                        gradeButton(
-                            .easy,
-                            title: "Easy",
-                            interval: intervals?.easy ?? "",
-                            color: RemColor.easy,
-                            bg: RemColor.easyBg,
-                            shortcut: "4"
-                        )
-                    }
-                    .frame(maxWidth: horizontalSizeClass == .regular ? 600 : .infinity)
-                    .frame(maxWidth: .infinity)
+        let isSingleAction = !viewState.revealed || viewState.preview
+        let dockMaxWidth: CGFloat = {
+            if isSingleAction && horizontalSizeClass == .regular {
+                return 380
+            }
+            return RemLayout.readingMeasure
+        }()
+
+        return Group {
+            if !viewState.revealed {
+                Button {
+                    Task { await reveal() }
+                } label: {
+                    Text("Show answer")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(RemColor.onAccent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(RemColor.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .hoverEffect(.highlight)
+                .disabled(!areReviewShortcutsEnabled)
+                .keyboardShortcut(.space, modifiers: [])
+                .accessibilityIdentifier("review.showAnswerButton")
+            } else if viewState.preview {
+                Button {
+                    Task { await advancePreview() }
+                } label: {
+                    Text("Next card")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(RemColor.onAccent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(RemColor.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .hoverEffect(.highlight)
+                .disabled(!areReviewShortcutsEnabled)
+                .keyboardShortcut(.space, modifiers: [])
+            } else {
+                let intervals = viewState.intervals
+                HStack(spacing: 6) {
+                    gradeButton(
+                        .again,
+                        title: "Again",
+                        interval: intervals?.again ?? "",
+                        color: RemColor.again,
+                        bg: RemColor.againBg,
+                        shortcut: "1"
+                    )
+                    gradeButton(
+                        .hard,
+                        title: "Hard",
+                        interval: intervals?.hard ?? "",
+                        color: RemColor.hard,
+                        bg: RemColor.hardBg,
+                        shortcut: "2"
+                    )
+                    gradeButton(
+                        .good,
+                        title: "Good",
+                        interval: intervals?.good ?? "",
+                        color: RemColor.good,
+                        bg: RemColor.goodBg,
+                        emphasized: true,
+                        shortcut: "3"
+                    )
+                    gradeButton(
+                        .easy,
+                        title: "Easy",
+                        interval: intervals?.easy ?? "",
+                        color: RemColor.easy,
+                        bg: RemColor.easyBg,
+                        shortcut: "4"
+                    )
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
-            .remReadableMeasure(RemLayout.readingMeasure)
         }
-        .background(RemColor.bg)
+        .padding(7)
+        .modifier(ReviewDockSurfaceModifier(
+            prefersOpaque: reduceTransparency,
+            colorScheme: colorScheme
+        ))
+        .frame(maxWidth: dockMaxWidth)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
     }
 
     private func gradeButton(
@@ -582,7 +589,7 @@ struct ReviewScreen: View {
             .padding(.horizontal, 4)
         }
         .buttonStyle(RemGradeButtonStyle(tint: color, tintBg: bg, emphasized: emphasized))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .hoverEffect(.highlight)
         .disabled(!areReviewShortcutsEnabled)
         .keyboardShortcut(shortcut, modifiers: [])
@@ -657,25 +664,20 @@ struct ReviewScreen: View {
                                 .multilineTextAlignment(.center)
                         }
 
-                        HStack(spacing: 0) {
-                            sessionStatColumn(
-                                value: "\(viewState.reviewed)",
-                                label: viewState.preview ? "Previewed" : "Reviewed"
-                            )
-                            if !viewState.preview {
+                        RemCardSurface(padding: 14) {
+                            HStack(spacing: 0) {
+                                sessionStatColumn(
+                                    value: "\(viewState.reviewed)",
+                                    label: viewState.preview ? "Previewed" : "Reviewed"
+                                )
+                                if !viewState.preview {
+                                    Divider().frame(height: 32).overlay(RemColor.border)
+                                    sessionStatColumn(value: "\(recallPct)%", label: "Recall")
+                                }
                                 Divider().frame(height: 32).overlay(RemColor.border)
-                                sessionStatColumn(value: "\(recallPct)%", label: "Recall")
+                                sessionStatColumn(value: Self.formatDuration(seconds: elapsedSeconds), label: "Time")
                             }
-                            Divider().frame(height: 32).overlay(RemColor.border)
-                            sessionStatColumn(value: Self.formatDuration(seconds: elapsedSeconds), label: "Time")
                         }
-                        .padding(.vertical, 14)
-                        .background(RemColor.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
-                                .strokeBorder(RemColor.border, lineWidth: 1)
-                        )
                         .padding(.top, 4)
 
                         Button {
@@ -901,3 +903,65 @@ struct ReviewScreen: View {
 }
 
 extension CardDto: Identifiable {}
+
+private struct ReviewDockSurfaceModifier: ViewModifier {
+    let prefersOpaque: Bool
+    let colorScheme: ColorScheme
+
+    private var dockShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+    }
+
+    func body(content: Content) -> some View {
+        if prefersOpaque {
+            content
+                .background(RemColor.surface, in: dockShape)
+                .overlay(
+                    dockShape
+                        .strokeBorder(RemColor.borderStrong, lineWidth: 0.75)
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.10),
+                    radius: 12,
+                    y: 4
+                )
+        } else {
+            glassSurface(content)
+        }
+    }
+
+    @ViewBuilder
+    private func glassSurface(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: dockShape)
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.08),
+                    radius: 14,
+                    y: 5
+                )
+        } else {
+            content
+                .background {
+                    ZStack {
+                        dockShape.fill(.ultraThinMaterial)
+                        dockShape.fill(RemColor.chrome.opacity(colorScheme == .dark ? 0.62 : 0.76))
+                    }
+                }
+                .overlay(
+                    dockShape
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color.white.opacity(0.13)
+                                : RemColor.borderStrong.opacity(0.75),
+                            lineWidth: 0.5
+                        )
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.10),
+                    radius: 16,
+                    y: 6
+                )
+        }
+    }
+}

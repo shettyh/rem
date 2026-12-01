@@ -6,8 +6,11 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Bindable var appState: AppState
+    var showsDoneButton: Bool? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented
 
     @State private var useCustomServer: Bool = false
     @State private var customServerUrl: String = ""
@@ -15,7 +18,7 @@ struct SettingsView: View {
     @State private var showPremiumPaywall: Bool = false
 
     private var primaryActionMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? 360 : .infinity
+        360
     }
 
     private static var deviceSupportsHaptics: Bool {
@@ -36,12 +39,20 @@ struct SettingsView: View {
                 readingAndHabitSection
                 yourDataSection
             }
-            .scrollContentBackground(.hidden)
-            .background(RemColor.groupedBg)
+            .modifier(SettingsGroupedScrollChromeModifier())
             .remReadableListMargins()
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
-            .remDetailSearchToolbarItem()
+            .toolbar {
+                if showsDoneButton ?? isPresented {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            dismiss()
+                        }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("settings.doneButton")
+                    }
+                }
+            }
             .onAppear {
                 if appState.expandCustomServerInSettings {
                     useCustomServer = true
@@ -89,6 +100,7 @@ struct SettingsView: View {
             .sheet(isPresented: $showPremiumPaywall) {
                 PremiumPaywallSheet(appState: appState)
                     .trackChildModalPresentation(in: appState)
+                    .preferredColorScheme(appState.appearance.colorScheme)
             }
         }
     }
@@ -737,13 +749,13 @@ struct SettingsView: View {
         } header: {
             Text("Your Data")
         } footer: {
-            legalFooterContent
+            legalFooter
         }
         .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
-    private var legalFooterContent: some View {
+    private var legalFooter: some View {
         VStack(spacing: 8) {
             HStack(spacing: 12) {
                 Spacer()
@@ -766,8 +778,10 @@ struct SettingsView: View {
                     .foregroundStyle(RemColor.faint)
             }
         }
+        .textCase(nil)
         .frame(maxWidth: .infinity)
-        .padding(.top, 14)
+        .padding(.top, 20)
+        .padding(.bottom, 28)
     }
 
     @ViewBuilder
@@ -939,8 +953,7 @@ struct CloudAccountView: View {
             signOutSection
             deleteAccountSection
         }
-        .scrollContentBackground(.hidden)
-        .background(RemColor.groupedBg)
+        .modifier(SettingsGroupedScrollChromeModifier())
         .remReadableListMargins()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
@@ -1246,6 +1259,24 @@ enum CloudSyncFormatter {
         case "apple": return "App Store"
         case "polar", "web", "stripe": return "Web"
         default: return nil
+        }
+    }
+}
+
+private struct SettingsGroupedScrollChromeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        let styled = content
+            .scrollContentBackground(.hidden)
+            .background(RemColor.groupedBg.ignoresSafeArea())
+            .containerBackground(RemColor.groupedBg, for: .navigation)
+            .toolbarBackground(RemColor.groupedBg, for: .navigationBar)
+
+        if #available(iOS 26.0, *) {
+            styled
+                .scrollEdgeEffectStyle(.hard, for: .top)
+                .scrollEdgeEffectHidden(true, for: .bottom)
+        } else {
+            styled
         }
     }
 }

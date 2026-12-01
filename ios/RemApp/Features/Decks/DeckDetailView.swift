@@ -18,6 +18,7 @@ struct DeckDetailView: View {
     @State private var cardPendingDelete: CardDto?
     @State private var showAddSubdeckAlert: Bool = false
     @State private var newSubdeckName: String = ""
+    @State private var containerWidth: CGFloat = 0
 
     private var allSummaries: [DeckSummaryDto] {
         appState.todaySummary?.decks ?? []
@@ -117,16 +118,35 @@ struct DeckDetailView: View {
         return "\(cardLabel)\(duePart)\(newPart)"
     }
 
-    private var shouldShowListHeaderSection: Bool {
-        if isRegularWidth {
-            return allTags.count > 1
+    private var usesNativeSubtitle: Bool {
+        if #available(iOS 26.0, *) {
+            return true
         }
-        return true
+        return false
+    }
+
+    private var showStudyInToolbar: Bool {
+        !isRegularWidth || containerWidth >= 960
+    }
+
+    private var showStudyInHeader: Bool {
+        !showStudyInToolbar && deckSummary != nil && rolledUpDueCount > 0
+    }
+
+    private var shouldShowListHeaderSection: Bool {
+        if !ancestors.isEmpty || allTags.count > 1 || showStudyInHeader {
+            return true
+        }
+        return !usesNativeSubtitle && deckSummary != nil
+    }
+
+    private var isDeckUnavailable: Bool {
+        deckSummary == nil && appState.todaySummary != nil
     }
 
     var body: some View {
         Group {
-            if deckSummary == nil && appState.todaySummary != nil {
+            if isDeckUnavailable {
                 ContentUnavailableView {
                     Label("Deck unavailable", systemImage: "rectangle.stack")
                 } description: {
@@ -138,10 +158,30 @@ struct DeckDetailView: View {
                 deckListContent
             }
         }
+        .onGeometryChange(for: Int.self) { proxy in
+            Int(proxy.size.width.rounded())
+        } action: { width in
+            let next = CGFloat(width)
+            if containerWidth != next {
+                containerWidth = next
+            }
+        }
         .navigationTitle(leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-        .remDetailSearchToolbarItem()
+        .modifier(DeckNavigationSubtitleModifier(subtitle: deckSummary != nil ? summaryMetadataText : nil))
+        .searchable(text: $searchText, prompt: "Filter cards in deck")
+        .modifier(DeckSearchToolbarBehaviorModifier(minimizeInToolbar: isRegularWidth))
         .toolbar {
+            if showStudyInToolbar, deckSummary != nil, rolledUpDueCount > 0 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    studyToolbarButton
+                }
+            }
+
+            if #available(iOS 26.0, *), showStudyInToolbar, deckSummary != nil, rolledUpDueCount > 0 {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     appState.openQuickCapture(deckId: deckId) {
@@ -151,7 +191,8 @@ struct DeckDetailView: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .accessibilityLabel("New card")
-                .disabled(deckSummary == nil && appState.todaySummary != nil)
+                .accessibilityIdentifier("deckDetail.newCardButton")
+                .disabled(isDeckUnavailable)
 
                 Menu {
                     Button {
@@ -184,10 +225,15 @@ struct DeckDetailView: View {
                         )
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    if #available(iOS 26.0, *) {
+                        Image(systemName: "ellipsis")
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                    }
                 }
                 .accessibilityLabel("Deck actions")
-                .disabled(deckSummary == nil && appState.todaySummary != nil)
+                .accessibilityIdentifier("deckDetail.actionsMenu")
+                .disabled(isDeckUnavailable)
             }
         }
         .alert("New subdeck", isPresented: $showAddSubdeckAlert) {
@@ -287,29 +333,41 @@ struct DeckDetailView: View {
             if shouldShowListHeaderSection {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !isRegularWidth && !ancestors.isEmpty {
-                            breadcrumbBar
-                        }
+                        if showStudyInHeader {
+                            HStack(alignment: .center, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if !ancestors.isEmpty {
+                                        breadcrumbBar
+                                    }
+                                    if deckSummary != nil {
+                                        HStack(alignment: .center, spacing: 8) {
+                                            deckIndicatorIcon
 
-                        if !isRegularWidth {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .center, spacing: 10) {
-                                    compactMetadataRow
-                                        .fixedSize(horizontal: true, vertical: false)
-
-                                    Spacer(minLength: 8)
-
-                                    compactStudyButton(fullWidth: false)
+                                            Text(summaryMetadataText)
+                                                .font(.footnote)
+                                                .foregroundStyle(RemColor.muted)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                 }
 
-                                VStack(alignment: .leading, spacing: 10) {
-                                    compactMetadataRow
-                                    compactStudyButton(fullWidth: true)
-                                }
+                                Spacer(minLength: 8)
+
+                                studyToolbarButton
+                            }
+                        } else {
+                            if !ancestors.isEmpty {
+                                breadcrumbBar
                             }
 
-                            if !cards.isEmpty || !trimmedSearchText.isEmpty {
-                                inlineFilterField(fullWidth: true)
+                            if !usesNativeSubtitle, deckSummary != nil {
+                                HStack(alignment: .center, spacing: 8) {
+                                    deckIndicatorIcon
+
+                                    Text(summaryMetadataText)
+                                        .font(.footnote)
+                                        .foregroundStyle(RemColor.muted)
+                                }
                             }
                         }
 
@@ -329,7 +387,10 @@ struct DeckDetailView: View {
                                                 .background(active ? RemColor.text : RemColor.surface)
                                                 .clipShape(Capsule())
                                                 .overlay(
-                                                    Capsule().strokeBorder(active ? RemColor.text : RemColor.border, lineWidth: 1)
+                                                    Capsule().strokeBorder(
+                                                        active ? RemColor.text : RemColor.border.opacity(0.85),
+                                                        lineWidth: 0.5
+                                                    )
                                                 )
                                                 .contentShape(Capsule())
                                         }
@@ -517,10 +578,29 @@ struct DeckDetailView: View {
         .scrollContentBackground(.hidden)
         .background(RemColor.groupedBg)
         .remReadableListMargins()
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if isRegularWidth, deckSummary != nil {
-                regularStickyHeaderBar
+    }
+
+    @ViewBuilder
+    private var studyToolbarButton: some View {
+        let button = Button {
+            appState.startStudy(deckId: deckId)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "play.fill")
+                    .font(.caption2.weight(.bold))
+                Text("Study (\(rolledUpDueCount))")
+                    .font(.subheadline.weight(.semibold))
             }
+        }
+        .tint(RemColor.accent)
+        .accessibilityIdentifier("deckDetail.studyButton")
+
+        if #available(iOS 26.0, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
         }
     }
 
@@ -560,35 +640,6 @@ struct DeckDetailView: View {
         }
     }
 
-    private var compactMetadataRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            deckIndicatorIcon
-
-            if deckSummary != nil {
-                Text(summaryMetadataText)
-                    .font(.footnote)
-                    .foregroundStyle(RemColor.muted)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func compactStudyButton(fullWidth: Bool) -> some View {
-        if rolledUpDueCount > 0 {
-            Button {
-                appState.startStudy(deckId: deckId)
-            } label: {
-                Text("Study (\(rolledUpDueCount))")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: fullWidth ? .infinity : nil)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(RemColor.accent)
-            .hoverEffect(.lift)
-            .fixedSize(horizontal: !fullWidth, vertical: false)
-        }
-    }
-
     private func navigateToSubdeck(_ sub: DeckSummaryDto, using navigate: (String) -> Void) {
         let ancestorPaths = DeckTreeBuilder.ancestorPaths(sub.name)
         for path in ancestorPaths where appState.collapsedDeckPaths.contains(path) {
@@ -608,94 +659,6 @@ struct DeckDetailView: View {
                 .fill(Color(hexString: colorHex))
                 .frame(width: 9, height: 9)
         }
-    }
-
-    private var regularStickyHeaderBar: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                if !ancestors.isEmpty {
-                    breadcrumbBar
-                }
-
-                HStack(alignment: .center, spacing: 12) {
-                    HStack(alignment: .center, spacing: 8) {
-                        deckIndicatorIcon
-
-                        Text(summaryMetadataText)
-                            .font(.subheadline)
-                            .foregroundStyle(RemColor.muted)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-
-                    Spacer(minLength: 12)
-
-                    if !cards.isEmpty || !trimmedSearchText.isEmpty {
-                        inlineFilterField(fullWidth: false)
-                    }
-
-                    if rolledUpDueCount > 0 {
-                        Button {
-                            appState.startStudy(deckId: deckId)
-                        } label: {
-                            Label("Study (\(rolledUpDueCount))", systemImage: "play.fill")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-                        .tint(RemColor.accent)
-                        .hoverEffect(.lift)
-                    } else if rolledUpTotalCards > 0 {
-                        RemPillBadge(text: "✓ All caught up", tone: .good)
-                    }
-                }
-            }
-            .frame(maxWidth: RemLayout.wideContentMeasure)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-
-            Divider().overlay(RemColor.border)
-        }
-        .background(RemColor.chrome)
-    }
-
-    private func inlineFilterField(fullWidth: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(RemColor.muted)
-                .accessibilityHidden(true)
-
-            TextField("Filter cards in deck", text: $searchText)
-                .font(.subheadline)
-                .foregroundStyle(RemColor.text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .accessibilityIdentifier("deckDetail.inlineFilterField")
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(RemColor.faint)
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("Clear filter")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, fullWidth ? 8 : 6)
-        .frame(minWidth: fullWidth ? nil : 160, maxWidth: fullWidth ? .infinity : 230)
-        .background(RemColor.surface)
-        .clipShape(Capsule())
-        .overlay(
-            Capsule().strokeBorder(RemColor.border, lineWidth: 1)
-        )
     }
 
     private func loadCards() async {
@@ -853,5 +816,29 @@ struct CardBrowserRow: View {
         }
         let days = max(1, Int(round(Double(card.due - nowMs) / 86_400_000.0)))
         return RemPillBadge(text: "\(days)d", tone: .neutral)
+    }
+}
+
+private struct DeckNavigationSubtitleModifier: ViewModifier {
+    let subtitle: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let subtitle {
+            content.navigationSubtitle(subtitle)
+        } else {
+            content
+        }
+    }
+}
+
+private struct DeckSearchToolbarBehaviorModifier: ViewModifier {
+    let minimizeInToolbar: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.searchToolbarBehavior(minimizeInToolbar ? .minimize : .automatic)
+        } else {
+            content
+        }
     }
 }
