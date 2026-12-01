@@ -1,7 +1,10 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use rem_core::{CardPatch, Collection, DeckPatch, DeckSettings, DuplicatePolicy, NewCardInput};
+use rem_core::{
+    validate_deck_color, CardPatch, Collection, CollectionError, DeckPatch, DeckSettings,
+    DuplicatePolicy, NewCardInput, SyncOp,
+};
 use tempfile::tempdir;
 
 fn collection() -> (tempfile::TempDir, Collection) {
@@ -258,4 +261,209 @@ fn concurrent_batch_writers_wait_and_both_commit() {
 
     assert_eq!(collection.list_cards(&deck.id).unwrap().len(), 50);
     assert_eq!(collection.sync_revision().unwrap(), 3);
+}
+
+#[test]
+fn create_deck_with_options_sets_color_reports_ancestors_and_emits_single_sync_op() {
+    let (_temp, collection) = collection();
+    collection
+        .enable_cloud_sync("https://sync.example.com", "acct-1", 50)
+        .unwrap();
+
+    assert_eq!(validate_deck_color(" #2FA86B ").unwrap(), "#2fa86b");
+    assert!(matches!(
+        validate_deck_color("#fff"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        validate_deck_color("2fa86b"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        validate_deck_color("#zzzzzz"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+
+    let created = collection
+        .create_deck_with_options("Medicine :: Cardiology", Some("#2FA86B"), 100)
+        .unwrap();
+
+    assert_eq!(created.deck.name, "Medicine::Cardiology");
+    assert_eq!(created.deck.color, "#2fa86b");
+    assert_eq!(created.created_ancestors.len(), 1);
+    assert_eq!(created.created_ancestors[0].name, "Medicine");
+    assert_eq!(collection.sync_revision().unwrap(), 1);
+
+    let outbox = collection.pending_outbox_ops(10).unwrap();
+    let upserts: Vec<(String, String, String)> = outbox
+        .into_iter()
+        .filter_map(|op| match op.payload {
+            SyncOp::DeckUpsert {
+                id, name, color, ..
+            } => Some((id, name, color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        upserts,
+        vec![
+            (
+                created.created_ancestors[0].id.clone(),
+                "Medicine".to_owned(),
+                created.created_ancestors[0].color.clone(),
+            ),
+            (
+                created.deck.id.clone(),
+                "Medicine::Cardiology".to_owned(),
+                "#2fa86b".to_owned(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn ensure_deck_is_atomic_idempotent_and_update_deck_validates_color() {
+    let (_temp, collection) = collection();
+    let first = match collection
+        .ensure_deck("Systems::Storage", Some("#3BA0E8"), false, 100)
+        .unwrap()
+    {
+        rem_core::EnsureDeckOutcome::Created(res) => res,
+        other => panic!("expected Created, got {other:?}"),
+    };
+    assert_eq!(first.deck.color, "#3ba0e8");
+    assert_eq!(first.created_ancestors.len(), 1);
+
+    let existing = collection
+        .ensure_deck("Systems::Storage", Some("#e8638c"), false, 200)
+        .unwrap();
+    assert_eq!(
+        existing,
+        rem_core::EnsureDeckOutcome::Existing(first.deck.clone())
+    );
+
+    let dup = collection
+        .ensure_deck("Systems::Storage", None, true, 300)
+        .unwrap();
+    assert!(matches!(dup, rem_core::EnsureDeckOutcome::Created(_)));
+
+    let ambiguous = collection
+        .ensure_deck("Systems::Storage", None, false, 400)
+        .unwrap();
+    assert!(matches!(ambiguous, rem_core::EnsureDeckOutcome::Ambiguous(list) if list.len() == 2));
+
+    assert!(matches!(
+        collection.update_deck(
+            &first.deck.id,
+            DeckPatch {
+                color: Some("not-a-color".into()),
+                ..DeckPatch::default()
+            },
+            500,
+        ),
+        Err(CollectionError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn create_cards_expanding_occlusion_preview_siblings_and_leech_duplicate_matching() {
+    let (_temp, collection) = collection();
+    let deck = collection.create_deck("Occlusion", 100).unwrap();
+    let img_bytes = b"\x89PNG\r\n\x1a\nfake-png";
+    let hash = rem_core::sha256_hex(img_bytes);
+    let front = format!(
+        "Diagram\n\n```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash}\",\"mode\":\"hide-all\",\"masks\":[{{\"id\":1,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}},{{\"id\":2,\"type\":\"rect\",\"x\":0.5,\"y\":0.1,\"w\":0.2,\"h\":0.2}}]}}\n```"
+    );
+
+    let preview = collection
+        .preview_cards_expanding_occlusion(
+            &deck.id,
+            vec![NewCardInput {
+                front: front.clone(),
+                back: "Notes".into(),
+                tags: vec!["anatomy".into()],
+            }],
+            200,
+            DuplicatePolicy::Skip,
+        )
+        .unwrap();
+    assert_eq!(preview.len(), 2);
+    assert!(!collection.has_asset(&hash).unwrap());
+
+    let created = collection
+        .create_cards_expanding_occlusion_with_assets(
+            &deck.id,
+            vec![NewCardInput {
+                front: front.clone(),
+                back: "Notes".into(),
+                tags: vec!["anatomy".into()],
+            }],
+            &[rem_core::NewAssetInput {
+                bytes: img_bytes.to_vec(),
+                mime: "image/png".into(),
+            }],
+            200,
+            DuplicatePolicy::Skip,
+        )
+        .unwrap();
+    assert_eq!(created.len(), 2);
+    assert!(collection.has_asset(&hash).unwrap());
+
+    let (card1, card2) = match (&created[0], &created[1]) {
+        (rem_core::CardBatchOutcome::Created(c1), rem_core::CardBatchOutcome::Created(c2)) => {
+            (c1.clone(), c2.clone())
+        }
+        other => panic!("expected two created siblings, got {other:?}"),
+    };
+    let siblings = collection
+        .list_card_siblings(card1.sibling_group_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(siblings.len(), 2);
+
+    // Mark sibling #1 with the system `leech` tag: duplicate detection must still return BOTH siblings
+    collection
+        .update_card(
+            &card1.id,
+            CardPatch {
+                tags: Some(vec!["leech".into(), "anatomy".into()]),
+                ..CardPatch::default()
+            },
+            250,
+        )
+        .unwrap();
+    let dup = collection
+        .create_cards_expanding_occlusion(
+            &deck.id,
+            vec![NewCardInput {
+                front: front.clone(),
+                back: "Notes".into(),
+                tags: vec!["anatomy".into()],
+            }],
+            300,
+            DuplicatePolicy::Skip,
+        )
+        .unwrap();
+    assert_eq!(dup.len(), 2);
+    assert!(matches!(&dup[0], rem_core::CardBatchOutcome::Duplicate(c) if c.id == card1.id));
+    assert!(matches!(&dup[1], rem_core::CardBatchOutcome::Duplicate(c) if c.id == card2.id));
+
+    // preview_update_cloze_note previews keeping #1, dropping unreviewed #2, and adding #3
+    let updated_front = format!(
+        "Diagram\n\n```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash}\",\"mode\":\"hide-one\",\"masks\":[{{\"id\":1,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}},{{\"id\":3,\"type\":\"rect\",\"x\":0.6,\"y\":0.1,\"w\":0.2,\"h\":0.2}}]}}\n```"
+    );
+    let preview_update = collection
+        .preview_update_cloze_note(
+            &card1.id,
+            &updated_front,
+            "Updated",
+            vec!["anatomy".into()],
+            350,
+        )
+        .unwrap();
+    assert_eq!(preview_update.len(), 2);
+    assert_eq!(preview_update[0].id, card1.id);
+    assert_eq!(preview_update[0].cloze_index, Some(1));
+    assert_eq!(preview_update[1].cloze_index, Some(3));
+    // Preview did not write anything
+    assert_eq!(collection.list_cards(&deck.id).unwrap().len(), 2);
 }

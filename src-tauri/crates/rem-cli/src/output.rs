@@ -63,6 +63,12 @@ impl From<CollectionError> for CliError {
                 candidates: vec![],
                 exit_code: EXIT_DECK,
             },
+            CollectionError::NotFound { kind: "card", .. } => Self {
+                code: "card_not_found",
+                message,
+                candidates: vec![],
+                exit_code: EXIT_INPUT,
+            },
             _ => Self {
                 code: "storage_error",
                 message,

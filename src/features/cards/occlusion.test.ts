@@ -147,5 +147,17 @@ describe('image occlusion markdown helpers', () => {
     expect(extractOcclusionDocument(cleared)?.block.alt).toBeUndefined()
     const fencedHeader = composeOcclusionDocument('```ts\nconst x = 1', block)
     expect(parseOcclusionBlocks(fencedHeader)).toHaveLength(1)
+
+    // Bare CR in header and edge-touching mask coordinates stay valid after rounding
+    const crHeader = composeOcclusionDocument('Title\r```', block)
+    expect(parseOcclusionBlocks(crHeader)).toHaveLength(1)
+    const edgeJson = JSON.stringify({
+      v: 1,
+      image: `asset:${HASH}`,
+      masks: [{ id: 1, type: 'rect', x: 0.50005, y: 0, w: 0.49995, h: 1 }],
+    })
+    const parsedEdge = parseOcclusionJson(edgeJson)
+    expect(parsedEdge).not.toBeNull()
+    expect(parsedEdge!.masks[0].x + parsedEdge!.masks[0].w).toBeLessThanOrEqual(1)
   })
 })

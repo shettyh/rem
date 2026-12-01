@@ -14,7 +14,7 @@ use super::html::decode_percent_encoded;
 use super::svg::{parse_svg_shapes, RawSvgShape};
 use super::ParsedMediaAsset;
 
-const MAX_SINGLE_MEDIA_BYTES: usize = 25 * 1024 * 1024;
+const MAX_SINGLE_MEDIA_BYTES: usize = crate::asset_store::MAX_ASSET_BYTES;
 const MAX_TOTAL_MEDIA_BYTES: usize = 512 * 1024 * 1024;
 const MAX_IO_SVG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MEDIA_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
@@ -241,7 +241,7 @@ impl<'a, R: Read + Seek> MediaLoader<'a, R> {
 
         let hash = hex::encode(Sha256::digest(&bytes));
         if !self.loaded_assets.contains_key(&hash) {
-            let mime = detect_media_mime(trimmed, &bytes);
+            let mime = crate::asset_store::detect_media_mime(trimmed, &bytes);
             self.loaded_assets
                 .insert(hash.clone(), ParsedMediaAsset { mime, bytes });
         }
@@ -269,63 +269,4 @@ pub(super) fn read_media_manifest<R: Read + Seek>(
         return Ok(map);
     }
     Ok(parse_media_entries_protobuf(&decoded))
-}
-
-fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return "image/png".into();
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return "image/jpeg".into();
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return "image/gif".into();
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return "image/webp".into();
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        return "audio/wav".into();
-    }
-    // Check ID3 tag or valid MPEG frame header (rejecting UTF-16LE BOM 0xFF 0xFE and reserved bits).
-    let looks_like_mpeg_frame = bytes.len() >= 4
-        && bytes[0] == 0xFF
-        && (bytes[1] & 0xE0) == 0xE0
-        && bytes[1] != 0xFE
-        && (bytes[1] & 0x18) != 0x08
-        && (bytes[1] & 0x06) != 0x00
-        && (bytes[2] & 0xF0) != 0xF0
-        && (bytes[2] & 0x0C) != 0x0C;
-    if bytes.starts_with(b"ID3") || looks_like_mpeg_frame {
-        return "audio/mpeg".into();
-    }
-    if bytes.starts_with(b"OggS") {
-        return "audio/ogg".into();
-    }
-    if bytes.starts_with(b"fLaC") {
-        return "audio/flac".into();
-    }
-
-    let ext = filename
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "aac" => "audio/aac",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        "flac" => "audio/flac",
-        "webm" => "audio/webm",
-        _ => "application/octet-stream",
-    }
-    .to_owned()
 }

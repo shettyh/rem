@@ -678,7 +678,18 @@ enum MarkdownBlockParser {
 
     private static func parseImageSource(_ raw: String) -> MarkdownImageSource? {
         if raw.hasPrefix("asset:") {
-            let hash = String(raw.dropFirst("asset:".count))
+            let afterScheme = raw.dropFirst("asset:".count)
+            let hashPart: Substring
+            if let fragmentIndex = afterScheme.firstIndex(of: "#") {
+                let fragment = afterScheme[afterScheme.index(after: fragmentIndex)...]
+                guard fragment == "left" || fragment == "center" || fragment == "right" else {
+                    return nil
+                }
+                hashPart = afterScheme[..<fragmentIndex]
+            } else {
+                hashPart = afterScheme
+            }
+            let hash = String(hashPart)
             guard hash.count == 64,
                   hash.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) })
             else { return nil }

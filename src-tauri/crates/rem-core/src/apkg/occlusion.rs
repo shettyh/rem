@@ -3,8 +3,8 @@ use std::io::{Read, Seek};
 
 use crate::cloze::parse_cloze_spans;
 use crate::occlusion::{
-    serialize_occlusion_block, OcclusionBlock, OcclusionMask, OcclusionMode, OcclusionShapeType,
-    MAX_OCCLUSION_MASKS,
+    sanitize_header_before_occlusion, serialize_occlusion_block, OcclusionBlock, OcclusionMask,
+    OcclusionMode, OcclusionShapeType, MAX_OCCLUSION_MASKS,
 };
 use crate::CollectionError;
 
@@ -620,35 +620,4 @@ pub(super) fn parse_io_enhanced_svg(
     let q_shapes = parse_svg_shapes(q_svg)?;
     let a_shapes = a_svg.and_then(parse_svg_shapes);
     resolve_io_enhanced_masks(&q_shapes, a_shapes.as_deref())
-}
-
-/// Ensure imported header text placed above ```` ```rem-occlusion ```` cannot leave an unclosed
-/// Markdown fence open (which would swallow the occlusion block).
-fn sanitize_header_before_occlusion(header: &str) -> String {
-    let mut open_fence: Option<(char, usize)> = None;
-    for line in header.lines() {
-        let trimmed = line.trim_start_matches(' ');
-        if line.len() - trimmed.len() <= 3 {
-            let mut chars = trimmed.chars();
-            if let Some(ch) = chars.next().filter(|&c| c == '`' || c == '~') {
-                let count = 1 + chars.take_while(|&c| c == ch).count();
-                if count >= 3 {
-                    let rest = trimmed[count..].trim();
-                    match open_fence {
-                        None if !(ch == '`' && rest.contains('`')) => {
-                            open_fence = Some((ch, count));
-                        }
-                        Some((och, olen)) if ch == och && count >= olen && rest.is_empty() => {
-                            open_fence = None;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-    match open_fence {
-        Some((ch, count)) => format!("{}\n{}", header.trim_end(), ch.to_string().repeat(count)),
-        None => header.to_owned(),
-    }
 }

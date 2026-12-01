@@ -62,20 +62,22 @@ export function sanitizeOcclusionMask(raw: unknown): OcclusionMask | null {
   if (![rawX, rawY, rawW, rawH].every(Number.isFinite)) return null
   if (rawW < MIN_MASK_EXTENT || rawH < MIN_MASK_EXTENT) return null
 
-  const x = clamp(rawX, 0, 1 - MIN_MASK_EXTENT)
-  const y = clamp(rawY, 0, 1 - MIN_MASK_EXTENT)
-  const w = clamp(rawW, MIN_MASK_EXTENT, Math.max(MIN_MASK_EXTENT, 1 - x))
-  const h = clamp(rawH, MIN_MASK_EXTENT, Math.max(MIN_MASK_EXTENT, 1 - y))
+  const x = round4(clamp(rawX, 0, 1 - MIN_MASK_EXTENT))
+  const y = round4(clamp(rawY, 0, 1 - MIN_MASK_EXTENT))
+  const maxW = round4(Math.max(MIN_MASK_EXTENT, 1 - x))
+  const maxH = round4(Math.max(MIN_MASK_EXTENT, 1 - y))
+  const w = clamp(round4(rawW), MIN_MASK_EXTENT, maxW)
+  const h = clamp(round4(rawH), MIN_MASK_EXTENT, maxH)
 
   const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined
 
   const mask: OcclusionMask = {
     id,
     type: shapeType,
-    x: round4(x),
-    y: round4(y),
-    w: round4(w),
-    h: round4(h),
+    x: x === 0 ? 0 : x,
+    y: y === 0 ? 0 : y,
+    w,
+    h,
   }
   if (label) mask.label = label
   return mask
@@ -262,7 +264,8 @@ export function extractOcclusionDocument(
 
 /** Ensure header text placed above ```` ```rem-occlusion ```` cannot leave an unclosed fence open. */
 export function sanitizeHeaderBeforeOcclusion(header: string): string {
-  const lines = header.replace(/\r\n?/g, '\n').split('\n')
+  const normalized = header.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
   let openFence: { ch: string; len: number } | null = null
   for (const line of lines) {
     if (!openFence) {
@@ -272,8 +275,8 @@ export function sanitizeHeaderBeforeOcclusion(header: string): string {
       openFence = null
     }
   }
-  if (!openFence) return header
-  return `${header.trimEnd()}\n${openFence.ch.repeat(openFence.len)}`
+  if (!openFence) return normalized
+  return `${normalized.trimEnd()}\n${openFence.ch.repeat(openFence.len)}`
 }
 
 export function composeOcclusionDocument(

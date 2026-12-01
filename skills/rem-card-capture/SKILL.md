@@ -2,7 +2,7 @@
 name: rem-card-capture
 description: Distills source material, study notes, or completed agent work into a few concise, durable, source-grounded spaced-repetition drafts through the machine-readable rem CLI. Use when the user asks to remember, capture, import an Anki .apkg deck, or turn material into study prompts with rem, or after substantial work when the user has explicitly enabled ambient rem capture.
 license: Apache-2.0
-compatibility: Requires the rem CLI on PATH and an existing target deck.
+compatibility: Requires the rem CLI on PATH.
 ---
 
 # rem card capture
@@ -27,7 +27,10 @@ memorable.
 
    Decks may be nested with `::` (for example `Medicine::Cardiology` or `Systems::Distributed`).
    Honor a deck the user named. If the target is missing or ambiguous, ask instead of silently
-   choosing or inventing one. If no suitable deck exists, ask the user to create or choose one.
+   choosing or inventing one. When the user explicitly asks to create a new deck (or confirms creating
+   a missing target), create it with `rem deck create <name> --output json` (supports `Parent::Child`
+   paths, `--parent <id-or-exact-name>`, `--color <#rrggbb>`, and `--dry-run`; retrying an existing
+   exact name is a safe idempotent `existing` no-op).
 
    When capturing iteratively on an ongoing topic, optionally inspect existing scheduled cards
    (`rem card search <query> --deck <deck-id> --output json`) alongside pending drafts
@@ -74,9 +77,10 @@ memorable.
      without `--dry-run`.
 
 6. Trust a machine result only when the command exits successfully and stdout is a JSON object with
-   `version: 1` and `command: "draft.add"`. `wouldCreate`, `created`, `duplicateDraft`, and
-   `duplicateCard` are normal statuses; duplicate outcomes are successful no-ops. If the command
-   fails or its output is malformed, report that no draft creation was confirmed.
+   `version: 1` and `command: "draft.add"` (or `"draft.occlude"` for `rem draft occlude`).
+   `wouldCreate`, `created`, `duplicateDraft`, and `duplicateCard` are normal statuses; duplicate
+   outcomes are successful no-ops. If the command fails or its output is malformed, report that no
+   draft creation was confirmed.
 
 The result is pending human approval, not a scheduled card. The user can review it from **Drafts**
 in the desktop sidebar or interactively in the terminal with `rem draft review`. Drafts are
@@ -144,16 +148,25 @@ and placeholders for media/occlusion), so keep cards clean and concise:
   terminal viewports.
 - Do not wrap a short front in a `#` heading; the review UI already styles fronts prominently.
 
-**Image Occlusion, images, and audio (Desktop / iPhone / `.apkg` only):**
-`rem` supports interactive Image Occlusion (rectangle/ellipse masks with *Hide All* / *Hide One*
-modes), embedded images, and inline audio in the Desktop and iPhone apps—and preserves them when
-importing Anki `.apkg` / `.colpkg` packages—but the `rem` CLI cannot ingest binary media files into
-`asset:<sha256>` storage.
-- Never fabricate `asset:<sha256>` links, `rem-occlusion` fenced blocks, or edit SQLite directly.
-- If the user wants an Image Occlusion card or an image/audio card from local files, let them know
-  to add images or diagrams in the Desktop or iPhone editor (where masks can be drawn directly),
-  attach audio clips in the Desktop editor, or import an existing Anki `.apkg` / `.colpkg` archive
-  with `rem import`. You can still draft companion text/cloze cards if helpful.
+**Images, audio, and Image Occlusion via CLI:**
+`rem` supports content-addressed images/audio (`asset:<sha256>`, max 25 MB) and Markdown-native
+Image Occlusion (rectangle/ellipse masks with `hide-all` / `hide-one` modes) directly through the
+CLI as well as Desktop, iPhone, and `.apkg` import:
+- Never fabricate `asset:<sha256>` hashes or hand-edit SQLite; ingest real local files through the
+  CLI (which verifies file existence, MIME type, and size, and rejects missing `asset:<sha256>`
+  references).
+- **Attaching images to drafts:** pass `"frontImages"` / `"backImages"` (file paths or
+  `{ "path": "...", "alt": "...", "align": "left"|"center"|"right" }`) in `rem draft add --input-json`
+  (or `--front-image` / `--back-image` flags), or pre-ingest with `rem media add <file> --output json`
+  and embed the returned `markdown` snippet.
+- **Proposing Image Occlusion drafts:** include `"occlusion": { "image": "<path-or-asset-ref>", "mode": "hide-all", "alt": "...", "masks": [{ "id": 1, "type": "rect", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.15, "label": "..." }] }`
+  in `rem draft add --input-json` (or use `rem draft occlude --deck <id> --image <path> --mask ... --dry-run --output json`).
+  Always dry-run first (`--dry-run` validates and hashes images without writing blobs or drafts).
+  Accepting an Image Occlusion draft automatically expands each distinct mask `id` into an
+  independently scheduled sibling card.
+- Only generate occlusion masks when you have reliable normalized (`0.0..=1.0`) bounding boxes for
+  the target regions; if accurate coordinates are unavailable, attach the image normally or let the
+  user draw masks interactively in the Desktop or iPhone editor.
 
 ### Calibration examples
 
@@ -206,7 +219,8 @@ reporting `created` or the successful `duplicate` no-op. Directly created cards 
 immediately and reach the sync server on the next `rem sync` or desktop sync when Cloud sync is
 enabled.
 
-Run `rem --help`, `rem draft add --help`, `rem card add --help`, or `rem import --help` for the
-installed command reference. See the
+Run `rem --help`, `rem deck create --help`, `rem media --help`, `rem draft add --help`,
+`rem draft occlude --help`, `rem card add --help`, `rem card occlude --help`, or `rem import --help`
+for the installed command reference. See the
 [full CLI reference](https://github.com/shettyh/rem/blob/main/docs/cli.md) for schemas, errors, and
 exit codes.

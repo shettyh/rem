@@ -1,7 +1,10 @@
+use std::collections::HashSet;
+
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, Row};
 use uuid::Uuid;
 
+use crate::asset_store::{asset_refs, put_assets_in_tx, sha256_hex};
 use crate::collection::write_transaction;
 use crate::store::{
     bump_sync_revision, deck_exists, extract_sibling_card_indices, find_exact_card,
@@ -10,8 +13,8 @@ use crate::store::{
 use crate::sync_store::{enqueue_new_op, is_cloud_sync_enabled, next_hlc};
 use crate::{
     normalize_user_tags, Card, CardDraft, Collection, CollectionError, DraftDecision,
-    DraftProposalOutcome, DraftResolution, DraftSource, NewDraftInput, ProposalMetadata,
-    ProposalMode, ProposeDraftsResult, SyncOp,
+    DraftProposalOutcome, DraftResolution, DraftSource, NewAssetInput, NewDraftInput,
+    ProposalMetadata, ProposalMode, ProposeDraftsResult, SyncOp,
 };
 
 impl Collection {
@@ -20,6 +23,21 @@ impl Collection {
         deck_id: &str,
         inputs: Vec<NewDraftInput>,
         metadata: ProposalMetadata,
+        now: i64,
+        mode: ProposalMode,
+    ) -> Result<ProposeDraftsResult, CollectionError> {
+        self.propose_drafts_with_assets(deck_id, inputs, metadata, &[], now, mode)
+    }
+
+    /// Propose drafts and persist any referenced `assets` atomically in a single SQLite
+    /// transaction. Assets are only persisted when `mode == ProposalMode::Create` and referenced
+    /// by at least one newly created draft.
+    pub fn propose_drafts_with_assets(
+        &self,
+        deck_id: &str,
+        inputs: Vec<NewDraftInput>,
+        metadata: ProposalMetadata,
+        assets: &[NewAssetInput],
         now: i64,
         mode: ProposalMode,
     ) -> Result<ProposeDraftsResult, CollectionError> {
@@ -38,6 +56,7 @@ impl Collection {
 
         let mut outcomes = Vec::with_capacity(drafts.len());
         let mut planned = Vec::<CardDraft>::new();
+        let mut created_asset_refs = HashSet::<String>::new();
         for draft in drafts {
             let tags_json = serde_json::to_string(&draft.tags)?;
             if let Some(card) =
@@ -62,9 +81,23 @@ impl Collection {
 
             if mode == ProposalMode::Create {
                 insert_draft(&transaction, &draft, &tags_json)?;
+                if !assets.is_empty() {
+                    created_asset_refs.extend(asset_refs(&draft.front));
+                    created_asset_refs.extend(asset_refs(&draft.back));
+                }
             }
             planned.push(draft.clone());
             outcomes.push(DraftProposalOutcome::Created(draft));
+        }
+        if mode == ProposalMode::Create && !created_asset_refs.is_empty() {
+            let needed: Vec<NewAssetInput> = assets
+                .iter()
+                .filter(|asset| created_asset_refs.contains(&sha256_hex(&asset.bytes)))
+                .cloned()
+                .collect();
+            if put_assets_in_tx(&transaction, &needed, now)? {
+                bump_sync_revision(&transaction)?;
+            }
         }
         transaction.commit()?;
         Ok(ProposeDraftsResult { outcomes })

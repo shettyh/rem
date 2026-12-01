@@ -19,6 +19,32 @@ rem deck list --output json
 A deck ID takes precedence over name lookup. Names are case-sensitive and must match exactly. If
 multiple decks have the same name, use an ID reported by `rem deck list`.
 
+Create a flat or nested (`Parent::Child`) deck:
+
+```sh
+rem deck create Rust
+rem deck create "Medicine::Cardiology" --color "#2fa86b"
+rem deck create Arrhythmias --parent "Medicine::Cardiology" --output json
+rem deck create "Systems::Databases" --dry-run --output json
+```
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `<name>` | required | Deck name or `Parent::Child` path. Trims outer/segment whitespace; rejects blank names and empty `::` segments. |
+| `--parent <id-or-exact-name>` | none | Resolve an existing parent deck by ID or exact unique name and prepend `<parent>::` to `<name>`. |
+| `--color <#rrggbb>` | auto palette | Optional 6-digit hex color (stored lowercase). Defaults to the built-in palette. |
+| `--allow-duplicate` | `false` | Intentionally create another deck even if one with the same exact name already exists. |
+| `--dry-run` | `false` | Validate inputs and report `wouldCreate` (including missing `createdAncestors`) or `existing` without writing. |
+| `--output <text\|json>` | `text` | Text mode prints `<status>\t<id>\t<name>` (or `wouldCreate\t<name>` on `--dry-run`). |
+
+Creating a nested deck (`Parent::Child`) automatically materializes any missing ancestor container
+decks in the same transaction. By default (without `--allow-duplicate`), creating a deck whose exact
+normalized name already exists is an idempotent no-op with exit code `0` and status `existing`—it
+returns the existing deck without mutating its existing color or settings. If multiple decks already
+share that exact name, the command fails with exit code `4` (`deck_ambiguous`) and lists their IDs.
+Newly created decks (and materialized ancestors) are enqueued for Cloud sync on the next `rem sync`
+or desktop sync.
+
 ## Terminal study
 
 Study due cards across the collection or in one deck:
@@ -88,8 +114,9 @@ rem draft list --output json
 Drafts have no scheduling state or due date. They do not affect study counts, stats, backup, or cloud
 sync. Review pending proposals in the desktop sidebar (**Drafts**) or interactively in the terminal
 with `rem draft review` to try the front, reveal the proposal, edit its content or target deck, and
-accept or reject it. Creating or rejecting a draft does not change the synchronized collection
-revision; acceptance creates a normal due card.
+accept or reject it. Creating or rejecting a text-only draft does not change the synchronized
+collection revision (ingesting a new binary media asset into `assets` bumps the local revision);
+acceptance creates a normal due card.
 
 ### Terminal draft review
 
@@ -160,14 +187,20 @@ JSON
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `front` | string | yes | Must contain non-whitespace; Markdown is preserved exactly. |
+| `front` | string | conditional | Required unless `frontImages` or `occlusion` is provided. Must resolve to non-whitespace Markdown; used as the optional header above the occlusion block when `occlusion` is present. |
 | `back` | string | no | Defaults to an empty string. |
 | `tags` | string[] | no | Defaults to `[]`; trimmed and deduplicated case-insensitively. System tags such as `leech` are ignored. |
+| `frontImages` | `(string \| { path, alt?, align? })[]` | no | Local image files auto-ingested into `asset:<sha256>` storage and appended to `front`. Cannot be combined with `occlusion`. |
+| `backImages` | `(string \| { path, alt?, align? })[]` | no | Local image files auto-ingested and appended to `back`. |
+| `imageAlign` | `"center" \| "left" \| "right"` | no | Default placement alignment for `frontImages` / `backImages` (omits fragment for `"center"`). |
+| `occlusion` | object | no | Structured Image Occlusion spec `{ image, mode?, alt?, footer?, masks }`. `image` accepts a local image file path or existing `asset:<sha256>`. |
 | `rationale` | string or null | no | Why the proposal is worth remembering. Blank values become null. |
 | `sources` | object[] | no | Defaults to `[]`. Each source requires a non-blank `locator` and may have a `label`. |
 
-`--producer` applies to the complete batch. Unknown fields are rejected. A batch is one transaction:
-if any draft is invalid, none are created.
+`--producer` applies to the complete batch. Unknown fields are rejected. Any `asset:<sha256>`
+referenced in `front` or `back` must already exist in the local collection (or be ingested in the
+same command). A batch is one transaction: if any draft, image, or occlusion mask is invalid, no
+assets or drafts are written.
 
 ### Draft duplicates and dry runs
 
@@ -197,20 +230,105 @@ rem card add --deck <id-or-exact-name> \
   --tag rust --tag ownership
 ```
 
-For multiline Markdown:
+For multiline Markdown or inline image attachments:
 
 ```sh
 rem card add --deck <deck-id> \
   --front-file question.md --back-file answer.md \
+  --front-image diagram.png --image-align left \
   --tag rust
 ```
 
-Card JSON accepts `front`, `back`, and `tags` with the same defaults and normalization as draft
-input. Unknown fields are rejected. Exact duplicates have status `duplicate`; use
-`--allow-duplicate` only when a second scheduled copy is intentional. Card batches are atomic and
-support `--dry-run`.
+`--front-image` and `--back-image` may be repeated (on both `rem card add` and `rem draft add`) and
+automatically ingest local image files (up to 25 MB) into content-addressed `asset:<sha256>`
+storage. Image-only fronts work without `--front`. Card JSON accepts `front`, `back`, `tags`,
+`frontImages`, `backImages`, `imageAlign`, and `occlusion` with the same defaults and normalization
+as draft input. Unknown fields are rejected. When a card item contains an Image Occlusion block,
+`rem card add` automatically expands it into one independently scheduled sibling card per distinct
+mask group ID. Exact duplicates have status `duplicate`; use `--allow-duplicate` only when a second
+scheduled copy is intentional. Card batches are atomic and support `--dry-run` (which validates and
+hashes images in memory without writing blobs or cards).
 
 Directly created cards are due immediately and reach the sync server on the next `rem sync` or desktop sync.
+
+## Media assets
+
+Manage binary images, GIFs, and audio stored in `rem`'s content-addressed `asset:<sha256>` store
+(max 25 MB per file; automatically uploaded before card ops during Cloud sync):
+
+```sh
+# Ingest a local image or audio file (deduplicated by SHA-256; supports --dry-run and --mime)
+rem media add diagram.png --output json
+rem media add pronunciation.mp3 --dry-run --output json
+
+# List stored assets (or only unreferenced orphans)
+rem media list
+rem media list --unused --output json
+
+# Export a stored asset's raw bytes back to disk (accepts <sha256> or asset:<sha256>)
+rem media export asset:<sha256> --to ./diagram.png --force
+
+# Preview or remove orphan assets not referenced by cards, drafts, or pending sync ops
+rem media sweep --dry-run --output json
+rem media sweep --output json
+```
+
+## Image Occlusion, inspecting, and updating cards
+
+Create Image Occlusion cards directly (`rem card occlude`) or propose them as drafts (`rem draft occlude`):
+
+```sh
+# Create sibling Image Occlusion cards (one scheduled card per distinct mask group ID)
+rem card occlude --deck Systems::Networking \
+  --image tcp-header.png \
+  --mode hide-all \
+  --header "TCP Header" \
+  --mask "1:rect:0.05,0.10,0.40,0.15:Source Port" \
+  --mask "1:ellipse:0.55,0.10,0.40,0.15:Dest Port" \
+  --mask "2:0.05,0.35,0.90,0.15:Sequence Number" \
+  --back "RFC 9293" \
+  --tag tcp \
+  --output json
+
+# Propose an Image Occlusion draft (accepting expands mask groups into sibling cards)
+rem draft occlude --deck Biology \
+  --image cell.png \
+  --masks-json masks.json \
+  --header "Animal Cell" \
+  --rationale "Core organelle layout" \
+  --producer claude \
+  --dry-run --output json
+```
+
+- `--image` accepts either a local image file path (auto-ingested) or an existing `asset:<sha256>` reference.
+- `--mask` uses `[id:][rect|ellipse:]x,y,w,h[:label]` with normalized `0.0..=1.0` coordinates (`w, h >= 0.002`, up to 200 masks). Omitted `id` auto-increments (`1, 2, ...`); omitted shape defaults to `rect`. Multiple masks sharing the same `id` form one sibling card.
+- `--masks-json <path|->` reads one mask object or an array of `{ id, type?, x, y, w, h, label? }` from a file or stdin.
+- `--mode` is `hide-all` (default) or `hide-one`.
+
+Inspect or update an existing card (including occlusion masks, images, headers, and siblings):
+
+```sh
+# Inspect card content, referenced assets, parsed occlusion blocks, and sibling cards
+rem card show <card-id>
+rem card show <card-id> --output json
+
+# Update an occlusion note (propagates across siblings; creates new masks, deletes unreviewed
+# removed masks, auto-suspends reviewed removed masks, and reactivates re-added masks)
+rem card update <card-id> \
+  --mode hide-one \
+  --mask "1:rect:0.05,0.10,0.40,0.15:Source Port" \
+  --mask "3:ellipse:0.10,0.60,0.80,0.20:Checksum" \
+  --output json
+
+# Update a plain card's text, images, or tags
+rem card update <card-id> --front "Updated question" --back-image diagram.png --tag updated
+```
+
+Occlusion update flags (`--image`, `--mode`, `--mask`, `--masks-json`, `--header`, `--footer`,
+`--alt`) only apply to existing Image Occlusion cards; applying them to a non-occlusion card exits
+with code `3` (`invalid_input`). Conversely, replacing `--front` or `--front-file` directly on an
+existing Image Occlusion card is rejected with code `3` (`invalid_input`) so sibling cards are not
+accidentally wiped—use the structured occlusion flags instead.
 
 ## Searching cards
 
@@ -295,6 +413,23 @@ Deck list success:
 }
 ```
 
+Deck create success (`status` is `created`, `existing`, or `wouldCreate`; `id` is omitted on
+`wouldCreate`, `color` is omitted on `wouldCreate` unless `--color` was passed, and
+`createdAncestors` lists only newly created or would-be-created `::` ancestor decks):
+
+```json
+{
+  "version": 1,
+  "command": "deck.create",
+  "data": {
+    "status": "created",
+    "dryRun": false,
+    "deck": { "id": "...", "name": "Medicine::Cardiology", "color": "#2fa86b" },
+    "createdAncestors": [{ "id": "...", "name": "Medicine" }]
+  }
+}
+```
+
 Draft-add success:
 
 ```json
@@ -316,7 +451,9 @@ Draft-add success:
 Draft-list success returns full pending draft values under `data.drafts`, including target deck,
 Markdown, tags, rationale, sources, producer, timestamps, and revision.
 
-Card-add success:
+Card-add success (occlusion cards also include `clozeIndex` and `siblingGroupId` on each created or
+duplicate sibling outcome; `siblingGroupId` is omitted on `--dry-run` `wouldCreate` items and both
+fields are omitted on regular cards):
 
 ```json
 {
@@ -335,6 +472,61 @@ Card-add success:
 
 Results follow input order. Dry-run inputs that would be inserted have status `wouldCreate` and no
 `id`.
+
+Media-add success (`status` is `created`, `existing`, or `wouldCreate`; `createdAt` is omitted on
+`wouldCreate`):
+
+```json
+{
+  "version": 1,
+  "command": "media.add",
+  "data": {
+    "dryRun": false,
+    "status": "created",
+    "asset": {
+      "hash": "<64-char-sha256>",
+      "ref": "asset:<64-char-sha256>",
+      "markdown": "![diagram](asset:<64-char-sha256>)",
+      "mime": "image/png",
+      "sizeBytes": 12345,
+      "createdAt": 1700000000000
+    }
+  }
+}
+```
+
+`media.list` returns `{ assets: [{ hash, ref, mime, sizeBytes, createdAt, referenced }], totalCount, totalBytes }`,
+`media.export` returns `{ hash, ref, mime, sizeBytes, path }`, and `media.sweep` returns
+`{ dryRun, removedCount, reclaimedBytes, hashes }`.
+
+Card-occlude success (`draft.occlude` uses the same shape with `draft: { id?, status }` instead of
+`siblingGroupId` / `cards`):
+
+```json
+{
+  "version": 1,
+  "command": "card.occlude",
+  "data": {
+    "deck": { "id": "...", "name": "Systems::Networking" },
+    "dryRun": false,
+    "asset": { "hash": "<64-char-sha256>", "ref": "asset:<64-char-sha256>", "mime": "image/png", "sizeBytes": 12345 },
+    "siblingGroupId": "...",
+    "block": {
+      "v": 1,
+      "image": "asset:<64-char-sha256>",
+      "mode": "hide-all",
+      "alt": "TCP Header",
+      "masks": [{ "id": 1, "type": "rect", "x": 0.05, "y": 0.1, "w": 0.4, "h": 0.15, "label": "Source Port" }]
+    },
+    "cards": [
+      { "id": "...", "clozeIndex": 1, "status": "created" }
+    ]
+  }
+}
+```
+
+`card.show` returns `{ card, deck, assets, occlusionBlocks, siblings }` and `card.update` returns
+`{ dryRun, card, affectedCards, occlusionBlocks }`.
 
 Card-search success:
 
@@ -418,7 +610,7 @@ Stable exit codes:
 | --- | --- |
 | `0` | Success, including duplicate-only requests. |
 | `2` | Invalid command arguments. |
-| `3` | Invalid or unreadable input, including starting study or draft review without an interactive terminal. |
+| `3` | Invalid or unreadable input (including missing card IDs `card_not_found`, missing assets `asset_not_found`, unsupported media types, malformed masks, or starting study/draft review without an interactive terminal). |
 | `4` | Missing or ambiguous deck reference. |
 | `5` | Collection/storage failure. |
 | `6` | Cloud sync authentication, configuration, or network failure. |

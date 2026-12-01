@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::CollectionError;
+
 /// Fenced code block language identifier for Markdown-native Image Occlusion blocks.
 pub const OCCLUSION_FENCE_LANG: &str = "rem-occlusion";
 
@@ -78,7 +80,8 @@ pub struct OcclusionBlockSpan {
     pub block: OcclusionBlock,
 }
 
-fn is_valid_asset_ref(value: &str) -> bool {
+/// Returns true if `value` is a valid lowercase `asset:<64-char-sha256>` reference.
+pub fn is_valid_asset_ref(value: &str) -> bool {
     let Some(hash) = value.strip_prefix("asset:") else {
         return false;
     };
@@ -88,8 +91,160 @@ fn is_valid_asset_ref(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Strictly validate an [`OcclusionBlock`] for user/CLI creation (returning a descriptive
+/// `CollectionError::InvalidInput` instead of silently dropping invalid masks).
+pub fn validate_occlusion_block(block: &OcclusionBlock) -> Result<OcclusionBlock, CollectionError> {
+    if block.v != 1 {
+        return Err(CollectionError::InvalidInput(format!(
+            "unsupported occlusion version: {} (expected 1)",
+            block.v
+        )));
+    }
+    let image = block.image.trim();
+    if !is_valid_asset_ref(image) {
+        return Err(CollectionError::InvalidInput(format!(
+            "invalid occlusion image asset reference: {image}"
+        )));
+    }
+    if block.masks.is_empty() {
+        return Err(CollectionError::InvalidInput(
+            "occlusion block must contain at least one mask".into(),
+        ));
+    }
+    if block.masks.len() > MAX_OCCLUSION_MASKS {
+        return Err(CollectionError::InvalidInput(format!(
+            "occlusion block exceeds maximum of {MAX_OCCLUSION_MASKS} masks (got {})",
+            block.masks.len()
+        )));
+    }
+    let mut sanitized_masks = Vec::with_capacity(block.masks.len());
+    for (index, mask) in block.masks.iter().enumerate() {
+        let pos = index + 1;
+        if mask.id == 0 {
+            return Err(CollectionError::InvalidInput(format!(
+                "mask #{pos} id must be >= 1"
+            )));
+        }
+        if !mask.x.is_finite() || !mask.y.is_finite() || !mask.w.is_finite() || !mask.h.is_finite()
+        {
+            return Err(CollectionError::InvalidInput(format!(
+                "mask #{pos} coordinates must be finite numbers"
+            )));
+        }
+        if mask.x < 0.0 || mask.x > 1.0 || mask.y < 0.0 || mask.y > 1.0 {
+            return Err(CollectionError::InvalidInput(format!(
+                "mask #{pos} x and y must be within 0.0..=1.0 (got x={}, y={})",
+                mask.x, mask.y
+            )));
+        }
+        if mask.w < MIN_MASK_EXTENT || mask.h < MIN_MASK_EXTENT {
+            return Err(CollectionError::InvalidInput(format!(
+                "mask #{pos} w and h must be >= {MIN_MASK_EXTENT} (got w={}, h={})",
+                mask.w, mask.h
+            )));
+        }
+        if mask.x + mask.w > 1.0 + 1e-6 || mask.y + mask.h > 1.0 + 1e-6 {
+            return Err(CollectionError::InvalidInput(format!(
+                "mask #{pos} extends outside normalized 0.0..=1.0 image bounds (x+w={}, y+h={})",
+                mask.x + mask.w,
+                mask.y + mask.h
+            )));
+        }
+        let sanitized = sanitize_mask(mask.clone()).ok_or_else(|| {
+            CollectionError::InvalidInput(format!("mask #{pos} has invalid geometry"))
+        })?;
+        sanitized_masks.push(sanitized);
+    }
+    let alt = block
+        .alt
+        .as_ref()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    Ok(OcclusionBlock {
+        v: 1,
+        image: image.to_owned(),
+        mode: block.mode,
+        alt,
+        masks: sanitized_masks,
+    })
+}
+
+/// Ensure header text placed above ```` ```rem-occlusion ```` cannot leave an unclosed Markdown
+/// code fence open (which would swallow the occlusion block).
+pub fn sanitize_header_before_occlusion(header: &str) -> String {
+    let normalized = header.replace("\r\n", "\n").replace('\r', "\n");
+    let mut open_fence: Option<(u8, usize)> = None;
+    for line in normalized.split('\n') {
+        match open_fence {
+            None => {
+                if let Some((ch, len, _info)) = parse_fence_opener(line) {
+                    open_fence = Some((ch, len));
+                }
+            }
+            Some((ch, len)) => {
+                if is_fence_closer(line, ch, len) {
+                    open_fence = None;
+                }
+            }
+        }
+    }
+    match open_fence {
+        None => normalized,
+        Some((ch, len)) => {
+            let closer = (ch as char).to_string().repeat(len);
+            format!("{}\n{closer}", normalized.trim_end())
+        }
+    }
+}
+
+/// Compose optional header Markdown, a canonical ```` ```rem-occlusion ```` block, and optional
+/// footer Markdown. Explicit `block.alt` is preserved; otherwise `alt` is derived from the first
+/// line of `header` when present.
+pub fn compose_occlusion_document(
+    header: &str,
+    block: &OcclusionBlock,
+    footer: &str,
+) -> Result<String, serde_json::Error> {
+    let sanitized_header = sanitize_header_before_occlusion(header);
+    let trimmed_header = sanitized_header.trim();
+    let trimmed_footer = footer.trim();
+    let explicit_alt = block
+        .alt
+        .as_ref()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let derived_alt = if trimmed_header.is_empty() {
+        None
+    } else {
+        let first_line = trimmed_header.lines().next().unwrap_or("");
+        if parse_fence_opener(first_line).is_some() {
+            None
+        } else {
+            let stripped = first_line.trim_start_matches('#').trim();
+            (!stripped.is_empty()).then(|| stripped.to_owned())
+        }
+    };
+    let mut block_with_alt = block.clone();
+    block_with_alt.alt = explicit_alt.or(derived_alt);
+
+    let mut parts = Vec::new();
+    if !trimmed_header.is_empty() {
+        parts.push(trimmed_header.to_owned());
+    }
+    parts.push(serialize_occlusion_block(&block_with_alt)?);
+    if !trimmed_footer.is_empty() {
+        parts.push(trimmed_footer.to_owned());
+    }
+    Ok(parts.join("\n\n"))
+}
+
 fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round() / 10_000.0
+    let rounded = (v * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
 }
 
 fn sanitize_mask(mut mask: OcclusionMask) -> Option<OcclusionMask> {
@@ -102,18 +257,16 @@ fn sanitize_mask(mut mask: OcclusionMask) -> Option<OcclusionMask> {
     if mask.w < MIN_MASK_EXTENT || mask.h < MIN_MASK_EXTENT {
         return None;
     }
-    let x = mask.x.clamp(0.0, 1.0 - MIN_MASK_EXTENT);
-    let y = mask.y.clamp(0.0, 1.0 - MIN_MASK_EXTENT);
-    let w = mask
-        .w
-        .clamp(MIN_MASK_EXTENT, (1.0 - x).max(MIN_MASK_EXTENT));
-    let h = mask
-        .h
-        .clamp(MIN_MASK_EXTENT, (1.0 - y).max(MIN_MASK_EXTENT));
-    mask.x = round4(x);
-    mask.y = round4(y);
-    mask.w = round4(w);
-    mask.h = round4(h);
+    let x = round4(mask.x.clamp(0.0, 1.0 - MIN_MASK_EXTENT));
+    let y = round4(mask.y.clamp(0.0, 1.0 - MIN_MASK_EXTENT));
+    let max_w = round4((1.0 - x).max(MIN_MASK_EXTENT));
+    let max_h = round4((1.0 - y).max(MIN_MASK_EXTENT));
+    let w = round4(mask.w).clamp(MIN_MASK_EXTENT, max_w);
+    let h = round4(mask.h).clamp(MIN_MASK_EXTENT, max_h);
+    mask.x = x;
+    mask.y = y;
+    mask.w = w;
+    mask.h = h;
     mask.label = mask
         .label
         .map(|s| s.trim().to_owned())
@@ -217,6 +370,24 @@ pub fn serialize_occlusion_block(block: &OcclusionBlock) -> Result<String, serde
     Ok(format!("```{OCCLUSION_FENCE_LANG}\n{json}\n```"))
 }
 
+fn next_line_span(bytes: &[u8], pos: usize) -> (usize, usize) {
+    let len = bytes.len();
+    let mut end = pos;
+    while end < len && bytes[end] != b'\n' && bytes[end] != b'\r' {
+        end += 1;
+    }
+    let next = if end < len {
+        if bytes[end] == b'\r' && end + 1 < len && bytes[end + 1] == b'\n' {
+            end + 2
+        } else {
+            end + 1
+        }
+    } else {
+        len
+    };
+    (end, next)
+}
+
 /// Parse all valid ```` ```rem-occlusion ```` fenced blocks in `markdown`.
 pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
     let mut spans = Vec::new();
@@ -226,12 +397,8 @@ pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
 
     while pos < len {
         let line_start = pos;
-        let line_end = match bytes[pos..].iter().position(|&b| b == b'\n') {
-            Some(rel) => pos + rel,
-            None => len,
-        };
-        let next_pos = if line_end < len { line_end + 1 } else { len };
-        let line = markdown[line_start..line_end].trim_end_matches('\r');
+        let (line_end, next_pos) = next_line_span(bytes, pos);
+        let line = &markdown[line_start..line_end];
 
         if let Some((fence_char, fence_len, info)) = parse_fence_opener(line) {
             let body_start = next_pos;
@@ -241,12 +408,8 @@ pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
 
             while scan < len {
                 let c_start = scan;
-                let c_end = match bytes[scan..].iter().position(|&b| b == b'\n') {
-                    Some(rel) => scan + rel,
-                    None => len,
-                };
-                let c_next = if c_end < len { c_end + 1 } else { len };
-                let c_line = markdown[c_start..c_end].trim_end_matches('\r');
+                let (c_end, c_next) = next_line_span(bytes, scan);
+                let c_line = &markdown[c_start..c_end];
                 if is_fence_closer(c_line, fence_char, fence_len) {
                     close_body_end = Some(c_start);
                     close_block_end = Some(c_next);
@@ -434,5 +597,90 @@ mod tests {
             strip_occlusion_markup(&fenced),
             "[Image occlusion: CPU Pipeline]"
         );
+    }
+
+    #[test]
+    fn validates_occlusion_block_strictly_and_composes_fence_safe_document() {
+        let hash = sample_hash();
+        let valid = OcclusionBlock {
+            v: 1,
+            image: format!("asset:{hash}"),
+            mode: OcclusionMode::HideAll,
+            alt: Some("Explicit Alt".into()),
+            masks: vec![OcclusionMask {
+                id: 1,
+                shape_type: OcclusionShapeType::Rect,
+                x: 0.1,
+                y: 0.2,
+                w: 0.3,
+                h: 0.4,
+                label: Some("Label".into()),
+            }],
+        };
+        assert!(validate_occlusion_block(&valid).is_ok());
+
+        // Rejects empty masks, bad id, out-of-bounds geometry, and invalid image ref
+        let mut empty = valid.clone();
+        empty.masks.clear();
+        assert!(validate_occlusion_block(&empty).is_err());
+
+        let mut oob = valid.clone();
+        oob.masks[0].x = 0.8;
+        oob.masks[0].w = 0.3;
+        assert!(validate_occlusion_block(&oob).is_err());
+
+        let mut bad_ref = valid.clone();
+        bad_ref.image = "https://example.com/a.png".into();
+        assert!(validate_occlusion_block(&bad_ref).is_err());
+
+        // Header with unclosed code fence is closed before ```rem-occlusion and explicit alt wins
+        let composed =
+            compose_occlusion_document("# Header\n```rust\nlet x = 1;", &valid, "Footer").unwrap();
+        let spans = parse_occlusion_blocks(&composed);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].block.alt.as_deref(), Some("Explicit Alt"));
+        assert!(composed.ends_with("Footer"));
+
+        // When explicit alt is absent, alt is derived from header first line without # prefix
+        let mut no_alt = valid;
+        no_alt.alt = None;
+        let composed_derived = compose_occlusion_document("## TCP Header", &no_alt, "").unwrap();
+        let derived_spans = parse_occlusion_blocks(&composed_derived);
+        assert_eq!(derived_spans.len(), 1);
+        assert_eq!(derived_spans[0].block.alt.as_deref(), Some("TCP Header"));
+
+        // Edge-touching mask rounding keeps x+w <= 1.0 so validate_occlusion_block is idempotent
+        let edge_block = OcclusionBlock {
+            v: 1,
+            image: format!("asset:{hash}"),
+            mode: OcclusionMode::HideAll,
+            alt: None,
+            masks: vec![OcclusionMask {
+                id: 1,
+                shape_type: OcclusionShapeType::Rect,
+                x: 0.50005,
+                y: -0.0,
+                w: 0.49995,
+                h: 1.0,
+                label: None,
+            }],
+        };
+        let sanitized = validate_occlusion_block(&edge_block).expect("edge mask valid");
+        assert!(sanitized.masks[0].x + sanitized.masks[0].w <= 1.0);
+        assert!(sanitized.masks[0].y.is_sign_positive());
+        assert!(validate_occlusion_block(&sanitized).is_ok());
+
+        // Bare CR in header does not cause fence differential that swallows rem-occlusion
+        let cr_composed = compose_occlusion_document("Title\r```", &sanitized, "").unwrap();
+        let cr_spans = parse_occlusion_blocks(&cr_composed);
+        assert_eq!(cr_spans.len(), 1);
+        assert_eq!(cr_spans[0].block.masks.len(), 1);
+
+        // Fence-only header does not become alt text
+        let fence_header =
+            compose_occlusion_document("```rust\nlet x = 1;", &sanitized, "").unwrap();
+        let fence_spans = parse_occlusion_blocks(&fence_header);
+        assert_eq!(fence_spans.len(), 1);
+        assert_eq!(fence_spans[0].block.alt, None);
     }
 }

@@ -931,6 +931,22 @@ final class RemAppTests: XCTestCase {
             syncAltFromHeader: true
         )
         XCTAssertNil(ImageOcclusionParser.extractDocument(cleared)?.block.alt)
+
+        // Asset images with desktop/CLI alignment fragments (#left, #center, #right) parse cleanly
+        for align in ["left", "center", "right"] {
+            let alignedBlocks = MarkdownBlockParser.parse("![Diagram](asset:\(hash)#\(align))")
+            XCTAssertEqual(alignedBlocks.count, 1)
+            if case .image(let alt, .asset(let parsedHash)) = alignedBlocks[0] {
+                XCTAssertEqual(alt, "Diagram")
+                XCTAssertEqual(parsedHash, hash)
+            } else {
+                XCTFail("Expected .image(.asset) for #\(align)")
+            }
+        }
+        let invalidFragment = MarkdownBlockParser.parse("![Diagram](asset:\(hash)#bogus)")
+        if case .image = invalidFragment.first {
+            XCTFail("Expected unknown fragment to be rejected")
+        }
     }
 
     func testDeckTreeBuilderDuplicatesSubtreeSummaryAndDeleteTreeLifecycle() async throws {

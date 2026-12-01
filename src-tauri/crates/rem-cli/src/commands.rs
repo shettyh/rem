@@ -1,16 +1,24 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rem_core::{
-    normalize_user_tags, Card, CardDraft, CardSearchHit, Collection, CreateCardsResult,
-    DraftProposalOutcome, DraftSource, DuplicatePolicy, NewCardInput, NewDraftInput,
-    ProposalMetadata, ProposalMode,
+    has_image_occlusion, parse_occlusion_blocks, strip_occlusion_markup, validate_occlusion_block,
+    CardBatchOutcome, CardDraft, CardSearchHit, Collection, DraftProposalOutcome, DraftSource,
+    DuplicatePolicy, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{AddCardArgs, AddDraftArgs, ImportArgs, OutputFormat, SearchCardsArgs};
+use crate::cli::{
+    AddCardArgs, AddDraftArgs, ImageAlign, ImportArgs, OutputFormat, SearchCardsArgs,
+};
+use crate::media_cmd::{
+    default_alt_from_path, image_markdown, read_and_prepare_media, to_new_asset_inputs,
+    validate_referenced_assets, PreparedMedia,
+};
+use crate::occlusion_cmd::{build_occlusion_from_json, JsonOcclusionInput};
 use crate::output::{
     input_error, now_millis, resolve_deck, write_json, CliError, DeckSummary, Success, EXIT_INPUT,
     OUTPUT_VERSION,
@@ -30,6 +38,23 @@ enum OneOrMany<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JsonImageSpec {
+    path: String,
+    #[serde(default)]
+    alt: Option<String>,
+    #[serde(default)]
+    align: Option<ImageAlign>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JsonImageAttachment {
+    Path(String),
+    Spec(JsonImageSpec),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonDraftSource {
     locator: String,
     #[serde(default)]
@@ -37,18 +62,28 @@ struct JsonDraftSource {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonCardInput {
+    #[serde(default)]
     front: String,
     #[serde(default)]
     back: String,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    front_images: Vec<JsonImageAttachment>,
+    #[serde(default)]
+    back_images: Vec<JsonImageAttachment>,
+    #[serde(default)]
+    image_align: ImageAlign,
+    #[serde(default)]
+    occlusion: Option<JsonOcclusionInput>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonDraftInput {
+    #[serde(default)]
     front: String,
     #[serde(default)]
     back: String,
@@ -58,6 +93,14 @@ struct JsonDraftInput {
     rationale: Option<String>,
     #[serde(default)]
     sources: Vec<JsonDraftSource>,
+    #[serde(default)]
+    front_images: Vec<JsonImageAttachment>,
+    #[serde(default)]
+    back_images: Vec<JsonImageAttachment>,
+    #[serde(default)]
+    image_align: ImageAlign,
+    #[serde(default)]
+    occlusion: Option<JsonOcclusionInput>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +108,10 @@ struct JsonDraftInput {
 struct ItemOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cloze_index: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sibling_group_id: Option<String>,
     status: &'static str,
 }
 
@@ -121,35 +168,107 @@ pub fn list_decks(collection: &Collection, output: OutputFormat) -> Result<(), C
 
 pub fn add_card(collection: &Collection, args: AddCardArgs) -> Result<(), CliError> {
     let deck = resolve_deck(collection, &args.deck)?;
+    let mut pending_assets = Vec::new();
+    let mut pending_hashes = HashSet::new();
+
     let inputs = if let Some(path) = args.input_json {
-        read_json_cards(&path)?
+        read_json_cards(collection, &path, &mut pending_assets, &mut pending_hashes)?
     } else {
-        let (front, back) =
+        let (front_base, back_base) =
             resolve_front_back(args.front, args.front_file, args.back, args.back_file)?;
+        let front = append_image_paths(
+            &front_base,
+            &args.front_images,
+            args.image_align,
+            &mut pending_assets,
+            &mut pending_hashes,
+        )?;
+        let back = append_image_paths(
+            &back_base,
+            &args.back_images,
+            args.image_align,
+            &mut pending_assets,
+            &mut pending_hashes,
+        )?;
         vec![NewCardInput {
             front,
             back,
             tags: args.tags,
         }]
     };
-    let outcome_inputs = inputs.clone();
+
+    for input in &inputs {
+        if input.front.trim().is_empty() {
+            return Err(rem_core::CollectionError::InvalidInput(
+                "card front must not be blank".into(),
+            )
+            .into());
+        }
+        for span in parse_occlusion_blocks(&input.front) {
+            validate_occlusion_block(&span.block)?;
+        }
+        validate_referenced_assets(collection, &input.front, &pending_hashes)?;
+        validate_referenced_assets(collection, &input.back, &pending_hashes)?;
+    }
+
     let duplicate_policy = if args.allow_duplicate {
         DuplicatePolicy::Allow
     } else {
         DuplicatePolicy::Skip
     };
-    let result = if args.dry_run {
-        collection.preview_cards(&deck.id, inputs, now_millis(), duplicate_policy)?
+    let now = now_millis();
+    let batch_outcomes = if args.dry_run {
+        collection.preview_cards_expanding_occlusion(&deck.id, inputs, now, duplicate_policy)?
     } else {
-        collection.create_cards(&deck.id, inputs, now_millis(), duplicate_policy)?
+        let asset_inputs = to_new_asset_inputs(&pending_assets);
+        collection.create_cards_expanding_occlusion_with_assets(
+            &deck.id,
+            inputs,
+            &asset_inputs,
+            now,
+            duplicate_policy,
+        )?
     };
-    let cards = ordered_outcomes(collection, &outcome_inputs, result, args.dry_run)?;
+
+    let mut cards = Vec::with_capacity(batch_outcomes.len());
+    let mut is_occlusion_flags = Vec::with_capacity(batch_outcomes.len());
+    for outcome in batch_outcomes {
+        match outcome {
+            CardBatchOutcome::Created(card) => {
+                is_occlusion_flags.push(has_image_occlusion(&card.front));
+                cards.push(ItemOutcome {
+                    id: (!args.dry_run).then_some(card.id),
+                    cloze_index: card.cloze_index,
+                    sibling_group_id: (!args.dry_run).then_some(card.sibling_group_id).flatten(),
+                    status: if args.dry_run {
+                        "wouldCreate"
+                    } else {
+                        "created"
+                    },
+                });
+            }
+            CardBatchOutcome::Duplicate(card) => {
+                is_occlusion_flags.push(has_image_occlusion(&card.front));
+                let is_existing = !args.dry_run || collection.get_card(&card.id)?.is_some();
+                cards.push(ItemOutcome {
+                    id: is_existing.then_some(card.id),
+                    cloze_index: card.cloze_index,
+                    sibling_group_id: is_existing.then_some(card.sibling_group_id).flatten(),
+                    status: "duplicate",
+                });
+            }
+        }
+    }
+
     match args.output {
         OutputFormat::Text => {
-            for card in cards {
-                match card.id {
-                    Some(id) => println!("{}\t{id}", card.status),
-                    None => println!("{}", card.status),
+            for (card, is_occlusion) in cards.into_iter().zip(is_occlusion_flags) {
+                let kind = if is_occlusion { "IO" } else { "Cloze" };
+                match (card.id, card.cloze_index) {
+                    (Some(id), Some(idx)) => println!("{}\t{id}\t{kind} {idx}", card.status),
+                    (None, Some(idx)) => println!("{}\t{kind} {idx}", card.status),
+                    (Some(id), None) => println!("{}\t{id}", card.status),
+                    (None, None) => println!("{}", card.status),
                 }
             }
         }
@@ -179,7 +298,8 @@ pub fn search_cards(collection: &Collection, args: SearchCardsArgs) -> Result<()
         OutputFormat::Text if hits.is_empty() => println!("No matching cards."),
         OutputFormat::Text => {
             for hit in hits {
-                let front = hit.card.front.lines().next().unwrap_or_default();
+                let stripped = strip_occlusion_markup(&hit.card.front);
+                let front = stripped.lines().next().unwrap_or_default();
                 println!("{}\t{}\t{}", hit.card.id, hit.deck_name, front);
             }
         }
@@ -194,11 +314,28 @@ pub fn search_cards(collection: &Collection, args: SearchCardsArgs) -> Result<()
 
 pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliError> {
     let deck = resolve_deck(collection, &args.deck)?;
+    let mut pending_assets = Vec::new();
+    let mut pending_hashes = HashSet::new();
+
     let inputs = if let Some(path) = args.input_json {
-        read_json_drafts(&path)?
+        read_json_drafts(collection, &path, &mut pending_assets, &mut pending_hashes)?
     } else {
-        let (front, back) =
+        let (front_base, back_base) =
             resolve_front_back(args.front, args.front_file, args.back, args.back_file)?;
+        let front = append_image_paths(
+            &front_base,
+            &args.front_images,
+            args.image_align,
+            &mut pending_assets,
+            &mut pending_hashes,
+        )?;
+        let back = append_image_paths(
+            &back_base,
+            &args.back_images,
+            args.image_align,
+            &mut pending_assets,
+            &mut pending_hashes,
+        )?;
         vec![NewDraftInput {
             front,
             back,
@@ -214,31 +351,63 @@ pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliE
                 .collect(),
         }]
     };
+
+    for input in &inputs {
+        if input.front.trim().is_empty() {
+            return Err(rem_core::CollectionError::InvalidInput(
+                "draft front must not be blank".into(),
+            )
+            .into());
+        }
+        for span in parse_occlusion_blocks(&input.front) {
+            validate_occlusion_block(&span.block)?;
+        }
+        for source in &input.sources {
+            if source.locator.trim().is_empty() {
+                return Err(rem_core::CollectionError::InvalidInput(
+                    "draft source locator must not be blank".into(),
+                )
+                .into());
+            }
+        }
+        validate_referenced_assets(collection, &input.front, &pending_hashes)?;
+        validate_referenced_assets(collection, &input.back, &pending_hashes)?;
+    }
+
+    let now = now_millis();
     let mode = if args.dry_run {
         ProposalMode::Preview
     } else {
         ProposalMode::Create
     };
-    let result = collection.propose_drafts(
+    let asset_inputs = if args.dry_run {
+        Vec::new()
+    } else {
+        to_new_asset_inputs(&pending_assets)
+    };
+    let result = collection.propose_drafts_with_assets(
         &deck.id,
         inputs,
         ProposalMetadata {
             proposed_by: args.producer,
         },
-        now_millis(),
+        &asset_inputs,
+        now,
         mode,
     )?;
     let existing_draft_ids = collection
         .list_drafts()?
         .into_iter()
         .map(|draft| draft.id)
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     let drafts = result
         .outcomes
         .into_iter()
         .map(|outcome| match outcome {
             DraftProposalOutcome::Created(draft) => ItemOutcome {
                 id: (!args.dry_run).then_some(draft.id),
+                cloze_index: None,
+                sibling_group_id: None,
                 status: if args.dry_run {
                     "wouldCreate"
                 } else {
@@ -247,10 +416,14 @@ pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliE
             },
             DraftProposalOutcome::DuplicateDraft(draft) => ItemOutcome {
                 id: existing_draft_ids.contains(&draft.id).then_some(draft.id),
+                cloze_index: None,
+                sibling_group_id: None,
                 status: "duplicateDraft",
             },
             DraftProposalOutcome::DuplicateCard(card) => ItemOutcome {
                 id: Some(card.id),
+                cloze_index: None,
+                sibling_group_id: None,
                 status: "duplicateCard",
             },
         })
@@ -286,7 +459,8 @@ pub fn list_drafts(collection: &Collection, output: OutputFormat) -> Result<(), 
         OutputFormat::Text if drafts.is_empty() => println!("No drafts."),
         OutputFormat::Text => {
             for draft in drafts {
-                let front = draft.front.lines().next().unwrap_or_default();
+                let stripped = strip_occlusion_markup(&draft.front);
+                let front = stripped.lines().next().unwrap_or_default();
                 println!("{}\t{}\t{}", draft.id, draft.deck_id, front);
             }
         }
@@ -373,49 +547,6 @@ pub fn import_apkg(collection: &Collection, args: ImportArgs) -> Result<(), CliE
     Ok(())
 }
 
-fn ordered_outcomes(
-    collection: &Collection,
-    inputs: &[NewCardInput],
-    result: CreateCardsResult,
-    dry_run: bool,
-) -> Result<Vec<ItemOutcome>, CliError> {
-    let mut created = result.created.into_iter().map(Some).collect::<Vec<_>>();
-    let mut duplicates = result.duplicates.into_iter().map(Some).collect::<Vec<_>>();
-    let mut outcomes = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let tags = normalize_user_tags(input.tags.clone());
-        if let Some(index) = created.iter().position(|card| {
-            card.as_ref()
-                .is_some_and(|card| matches_input(card, input, &tags))
-        }) {
-            let card = created[index].take().expect("matched created card");
-            outcomes.push(ItemOutcome {
-                id: (!dry_run).then_some(card.id),
-                status: if dry_run { "wouldCreate" } else { "created" },
-            });
-            continue;
-        }
-        let index = duplicates
-            .iter()
-            .position(|card| {
-                card.as_ref()
-                    .is_some_and(|card| matches_input(card, input, &tags))
-            })
-            .expect("core returns one outcome per input");
-        let card = duplicates[index].take().expect("matched duplicate card");
-        let id = if dry_run && collection.get_card(&card.id)?.is_none() {
-            None
-        } else {
-            Some(card.id)
-        };
-        outcomes.push(ItemOutcome {
-            id,
-            status: "duplicate",
-        });
-    }
-    Ok(outcomes)
-}
-
 fn resolve_front_back(
     front: Option<String>,
     front_file: Option<PathBuf>,
@@ -425,19 +556,127 @@ fn resolve_front_back(
     let front = match (front, front_file) {
         (Some(front), None) => front,
         (None, Some(path)) => read_markdown(&path, "front")?,
-        _ => unreachable!("clap enforces exactly one front source"),
+        (None, None) => String::new(),
+        (Some(_), Some(_)) => unreachable!("clap prevents multiple front sources"),
     };
     let back = match (back, back_file) {
         (Some(back), None) => back,
         (None, Some(path)) => read_markdown(&path, "back")?,
         (None, None) => String::new(),
-        _ => unreachable!("clap prevents multiple back sources"),
+        (Some(_), Some(_)) => unreachable!("clap prevents multiple back sources"),
     };
     Ok((front, back))
 }
 
-fn matches_input(card: &Card, input: &NewCardInput, normalized_tags: &[String]) -> bool {
-    card.front == input.front && card.back == input.back && card.tags == normalized_tags
+fn append_image_paths(
+    base: &str,
+    paths: &[PathBuf],
+    align: ImageAlign,
+    pending_assets: &mut Vec<PreparedMedia>,
+    pending_hashes: &mut HashSet<String>,
+) -> Result<String, CliError> {
+    if paths.is_empty() {
+        return Ok(base.to_owned());
+    }
+    let mut parts = Vec::new();
+    if !base.trim().is_empty() {
+        parts.push(base.trim_end().to_owned());
+    }
+    for path in paths {
+        let prepared = read_and_prepare_media(path, None, true)?;
+        let alt = default_alt_from_path(path);
+        let snippet = image_markdown(&prepared.hash, &alt, align);
+        pending_hashes.insert(prepared.hash.clone());
+        pending_assets.push(prepared);
+        parts.push(snippet);
+    }
+    Ok(parts.join("\n\n"))
+}
+
+fn append_json_images(
+    base: &str,
+    images: &[JsonImageAttachment],
+    default_align: ImageAlign,
+    pending_assets: &mut Vec<PreparedMedia>,
+    pending_hashes: &mut HashSet<String>,
+) -> Result<String, CliError> {
+    if images.is_empty() {
+        return Ok(base.to_owned());
+    }
+    let mut parts = Vec::new();
+    if !base.trim().is_empty() {
+        parts.push(base.trim_end().to_owned());
+    }
+    for attachment in images {
+        let (path_str, alt_override, align) = match attachment {
+            JsonImageAttachment::Path(path) => (path.as_str(), None, default_align),
+            JsonImageAttachment::Spec(spec) => (
+                spec.path.as_str(),
+                spec.alt.as_deref(),
+                spec.align.unwrap_or(default_align),
+            ),
+        };
+        let path = Path::new(path_str);
+        let prepared = read_and_prepare_media(path, None, true)?;
+        let alt = alt_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_alt_from_path(path));
+        let snippet = image_markdown(&prepared.hash, &alt, align);
+        pending_hashes.insert(prepared.hash.clone());
+        pending_assets.push(prepared);
+        parts.push(snippet);
+    }
+    Ok(parts.join("\n\n"))
+}
+
+struct JsonContentFields {
+    front: String,
+    back: String,
+    front_images: Vec<JsonImageAttachment>,
+    back_images: Vec<JsonImageAttachment>,
+    image_align: ImageAlign,
+    occlusion: Option<JsonOcclusionInput>,
+}
+
+fn compose_json_front_back(
+    collection: &Collection,
+    content: JsonContentFields,
+    pending_assets: &mut Vec<PreparedMedia>,
+    pending_hashes: &mut HashSet<String>,
+) -> Result<(String, String), CliError> {
+    let front_composed = match content.occlusion {
+        Some(occ) => {
+            if !content.front_images.is_empty() {
+                return Err(input_error(
+                    "invalid_input",
+                    "cannot specify both frontImages and occlusion on the same item".into(),
+                ));
+            }
+            let (composed, _block, _asset) = build_occlusion_from_json(
+                collection,
+                &content.front,
+                occ,
+                pending_assets,
+                pending_hashes,
+            )?;
+            composed
+        }
+        None => append_json_images(
+            &content.front,
+            &content.front_images,
+            content.image_align,
+            pending_assets,
+            pending_hashes,
+        )?,
+    };
+    let back_composed = append_json_images(
+        &content.back,
+        &content.back_images,
+        content.image_align,
+        pending_assets,
+        pending_hashes,
+    )?;
+    Ok((front_composed, back_composed))
 }
 
 fn read_json_items<T: DeserializeOwned>(path: &Path, kind: &str) -> Result<Vec<T>, CliError> {
@@ -479,35 +718,75 @@ fn read_json_source(path: &Path) -> Result<String, CliError> {
     }
 }
 
-fn read_json_cards(path: &Path) -> Result<Vec<NewCardInput>, CliError> {
-    Ok(read_json_items::<JsonCardInput>(path, "card")?
+fn read_json_cards(
+    collection: &Collection,
+    path: &Path,
+    pending_assets: &mut Vec<PreparedMedia>,
+    pending_hashes: &mut HashSet<String>,
+) -> Result<Vec<NewCardInput>, CliError> {
+    read_json_items::<JsonCardInput>(path, "card")?
         .into_iter()
-        .map(|card| NewCardInput {
-            front: card.front,
-            back: card.back,
-            tags: card.tags,
+        .map(|card| {
+            let (front, back) = compose_json_front_back(
+                collection,
+                JsonContentFields {
+                    front: card.front,
+                    back: card.back,
+                    front_images: card.front_images,
+                    back_images: card.back_images,
+                    image_align: card.image_align,
+                    occlusion: card.occlusion,
+                },
+                pending_assets,
+                pending_hashes,
+            )?;
+            Ok(NewCardInput {
+                front,
+                back,
+                tags: card.tags,
+            })
         })
-        .collect())
+        .collect()
 }
 
-fn read_json_drafts(path: &Path) -> Result<Vec<NewDraftInput>, CliError> {
-    Ok(read_json_items::<JsonDraftInput>(path, "draft")?
+fn read_json_drafts(
+    collection: &Collection,
+    path: &Path,
+    pending_assets: &mut Vec<PreparedMedia>,
+    pending_hashes: &mut HashSet<String>,
+) -> Result<Vec<NewDraftInput>, CliError> {
+    read_json_items::<JsonDraftInput>(path, "draft")?
         .into_iter()
-        .map(|draft| NewDraftInput {
-            front: draft.front,
-            back: draft.back,
-            tags: draft.tags,
-            rationale: draft.rationale,
-            sources: draft
-                .sources
-                .into_iter()
-                .map(|source| DraftSource {
-                    locator: source.locator,
-                    label: source.label,
-                })
-                .collect(),
+        .map(|draft| {
+            let (front, back) = compose_json_front_back(
+                collection,
+                JsonContentFields {
+                    front: draft.front,
+                    back: draft.back,
+                    front_images: draft.front_images,
+                    back_images: draft.back_images,
+                    image_align: draft.image_align,
+                    occlusion: draft.occlusion,
+                },
+                pending_assets,
+                pending_hashes,
+            )?;
+            Ok(NewDraftInput {
+                front,
+                back,
+                tags: draft.tags,
+                rationale: draft.rationale,
+                sources: draft
+                    .sources
+                    .into_iter()
+                    .map(|source| DraftSource {
+                        locator: source.locator,
+                        label: source.label,
+                    })
+                    .collect(),
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn read_markdown(path: &Path, field: &str) -> Result<String, CliError> {
