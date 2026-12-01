@@ -27,45 +27,55 @@ final class RemAppUITests: XCTestCase {
         return app.windows.firstMatch.frame.width >= 660
     }
 
-    /// Finds the sidebar list container in regular-width `NavigationSplitView`.
+    /// Finds the sidebar list container in regular-width `.tabViewStyle(.sidebarAdaptable)`.
     private func sidebarContainer(in app: XCUIApplication) -> XCUIElement {
-        for query in [app.collectionViews, app.tables, app.outlines] {
-            let byId = query["sidebar.list"]
-            if byId.exists { return byId }
-        }
-        let byContent = app.collectionViews.containing(
-            NSPredicate(format: "identifier == 'sidebar.today' OR identifier == 'sidebar.searchButton' OR label == 'Today'")
-        ).firstMatch
-        if byContent.exists { return byContent }
         for collection in app.collectionViews.allElementsBoundByIndex {
-            if collection.exists && collection.frame.minX < 30 && collection.frame.width >= 180 && collection.frame.width <= 380 {
+            if collection.exists
+                && collection.frame.minX < 40
+                && collection.frame.width >= 180
+                && collection.frame.width <= 420
+                && collection.frame.height >= 240
+            {
                 return collection
             }
         }
-        return app.otherElements["sidebar.list"]
-    }
-
-    private func sidebarAnchor(in app: XCUIApplication) -> XCUIElement {
-        let searchBtn = app.buttons["sidebar.searchButton"].firstMatch
-        if searchBtn.exists { return searchBtn }
-        let todayById = app.descendants(matching: .any)["sidebar.today"].firstMatch
-        if todayById.exists { return todayById }
-        return app.staticTexts["Today"].firstMatch
+        for outline in app.outlines.allElementsBoundByIndex {
+            if outline.exists
+                && outline.frame.minX < 40
+                && outline.frame.width >= 180
+                && outline.frame.width <= 420
+            {
+                return outline
+            }
+        }
+        return app.collectionViews.firstMatch
     }
 
     private func isSidebarOpen(in app: XCUIApplication) -> Bool {
-        let searchBtn = app.buttons["sidebar.searchButton"].firstMatch
-        if searchBtn.exists && searchBtn.isHittable && searchBtn.frame.maxX > 20 && searchBtn.frame.maxX <= 380 {
+        let newDeckAnchor = app.descendants(matching: .any)["sidebar.newDeckButton"].firstMatch
+        if newDeckAnchor.exists && newDeckAnchor.isHittable && newDeckAnchor.frame.maxX <= 440 {
             return true
         }
-        let todayById = app.descendants(matching: .any)["sidebar.today"].firstMatch
-        if todayById.exists && todayById.isHittable && todayById.frame.maxX > 20 && todayById.frame.maxX <= 380 {
+        let rustDeckAnchor = app.descendants(matching: .any)["sidebar.deck.Rust"].firstMatch
+        if rustDeckAnchor.exists && rustDeckAnchor.isHittable && rustDeckAnchor.frame.maxX <= 440 {
             return true
+        }
+        for collection in app.collectionViews.allElementsBoundByIndex {
+            if collection.exists
+                && collection.isHittable
+                && collection.frame.minX < 40
+                && collection.frame.width >= 180
+                && collection.frame.width <= 420
+                && collection.frame.height >= 240
+                && collection.staticTexts["Decks"].exists
+            {
+                return true
+            }
         }
         return false
     }
 
-    /// Ensures the iPad / regular-width sidebar is visible before interacting with sidebar items.
+    /// Ensures the iPad / regular-width `.sidebarAdaptable` sidebar is visible before interacting with sidebar deck items.
     @discardableResult
     private func ensureSidebarVisible(in app: XCUIApplication) -> XCUIElement {
         if isSidebarOpen(in: app) {
@@ -76,8 +86,9 @@ final class RemAppUITests: XCTestCase {
             app.buttons["Show Sidebar"],
             app.buttons["Toggle Sidebar"],
             app.buttons["ToggleSidebar"],
+            app.buttons["Sidebar"],
             app.buttons.matching(
-                NSPredicate(format: "label CONTAINS[cd] 'sidebar' OR identifier CONTAINS[cd] 'sidebar' OR label == 'rem'")
+                NSPredicate(format: "label CONTAINS[cd] 'sidebar' OR identifier CONTAINS[cd] 'sidebar'")
             ).firstMatch,
         ]
 
@@ -91,7 +102,7 @@ final class RemAppUITests: XCTestCase {
         }
 
         if !toggled {
-            // Fall back to the leading navigation-bar button (system NavigationSplitView sidebar toggle).
+            // Fall back to the leading top-bar button (system `.sidebarAdaptable` sidebar toggle).
             if let leadingNavButton = app.navigationBars.buttons.allElementsBoundByIndex.first(where: {
                 $0.exists && $0.isHittable && $0.frame.minX < 120
             }) {
@@ -100,18 +111,24 @@ final class RemAppUITests: XCTestCase {
             }
         }
 
-        let anchor = sidebarAnchor(in: app)
-        if !toggled || !anchor.waitForExistence(timeout: 3) {
-            // Final fallback: edge-swipe from left to reveal the split view sidebar.
+        let sidebarAnchor = app.descendants(matching: .any)["sidebar.newDeckButton"].firstMatch
+        if !toggled || !sidebarAnchor.waitForExistence(timeout: 3) {
+            // Final fallback: edge-swipe from left to reveal the floating sidebar.
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
 
-        let resolvedAnchor = sidebarAnchor(in: app)
+        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        while Date() < deadline {
+            if isSidebarOpen(in: app) {
+                return sidebarContainer(in: app)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
         XCTAssertTrue(
-            resolvedAnchor.waitForExistence(timeout: Self.uiTimeout),
-            "Sidebar should open and show 'Today' / 'Search'"
+            isSidebarOpen(in: app),
+            "Sidebar should open and expose the sidebar Decks section"
         )
         return sidebarContainer(in: app)
     }
@@ -122,18 +139,15 @@ final class RemAppUITests: XCTestCase {
         fallbackLabel: String
     ) {
         let sidebar = ensureSidebarVisible(in: app)
-        let buttonById = app.buttons[identifier].firstMatch
-        if buttonById.exists && buttonById.isHittable {
-            buttonById.tap()
-            return
-        }
         if sidebar.exists {
             let byId = sidebar.descendants(matching: .any)[identifier].firstMatch
             if byId.exists && byId.isHittable {
                 byId.tap()
                 return
             }
-            let byLabel = sidebar.staticTexts[fallbackLabel].firstMatch
+            let byLabel = sidebar.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
+            ).firstMatch
             if byLabel.exists && byLabel.isHittable {
                 byLabel.tap()
                 return
@@ -146,13 +160,17 @@ final class RemAppUITests: XCTestCase {
             return
         }
 
-        let sidebarLabelMatches = app.staticTexts.matching(identifier: fallbackLabel).allElementsBoundByIndex
-        if let inSidebarColumn = sidebarLabelMatches.first(where: { $0.exists && $0.isHittable && $0.frame.maxX <= 380 }) {
+        let sidebarLabelMatches = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
+        ).allElementsBoundByIndex
+        if let inSidebarColumn = sidebarLabelMatches.first(where: { $0.exists && $0.isHittable && $0.frame.maxX <= 420 }) {
             inSidebarColumn.tap()
             return
         }
 
-        let anyLabel = app.staticTexts[fallbackLabel].firstMatch
+        let anyLabel = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
+        ).firstMatch
         XCTAssertTrue(
             anyLabel.waitForExistence(timeout: Self.uiTimeout),
             "Sidebar item '\(fallbackLabel)' should exist"
@@ -160,26 +178,80 @@ final class RemAppUITests: XCTestCase {
         anyLabel.tap()
     }
 
-    /// Finds a compact-width tab button across both standard iPhone `TabBar` containers
-    /// and folded iPhone Duo's vertical trailing tab pill rail (which exposes `Other` + buttons).
-    private func waitForCompactTabButton(
+    /// Selects a primary tab (`Today`, `Decks`, `Stats`, `Search`) across both compact bottom
+    /// tab bar and regular-width floating top tab bar pill / sidebar.
+    private func tapPrimaryTab(
         in app: XCUIApplication,
-        label: String,
-        timeout: TimeInterval = RemAppUITests.uiTimeout
-    ) -> XCUIElement {
-        let tabBarButton = app.tabBars.buttons[label].firstMatch
-        let fallbackButton = app.buttons[label].firstMatch
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if tabBarButton.exists {
-                return tabBarButton
+        identifier: String,
+        label: String
+    ) {
+        let candidates: [XCUIElement] = [
+            app.tabBars.buttons[label],
+            app.tabBars.buttons[identifier],
+            app.buttons[identifier],
+            app.buttons[label],
+            app.descendants(matching: .any)[identifier].firstMatch,
+        ]
+        for candidate in candidates {
+            if candidate.exists && candidate.isHittable {
+                candidate.tap()
+                return
             }
-            if fallbackButton.exists && fallbackButton.isHittable {
-                return fallbackButton
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        return tabBarButton.exists ? tabBarButton : fallbackButton
+
+        if isRegularLayout(app) {
+            // In iPadOS floating top tab bar pills, tabs may surface as static texts or buttons near the top edge.
+            let topBarMatches = app.buttons.matching(
+                NSPredicate(format: "label ==[cd] %@ OR identifier == %@", label, identifier)
+            ).allElementsBoundByIndex
+            if let topButton = topBarMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
+                topButton.tap()
+                return
+            }
+            let topTextMatches = app.staticTexts.matching(identifier: label).allElementsBoundByIndex
+            if let topText = topTextMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
+                topText.tap()
+                return
+            }
+            // Fallback: select from the `.sidebarAdaptable` sidebar.
+            tapSidebarItem(in: app, identifier: identifier, fallbackLabel: label)
+            return
+        }
+
+        let tabButton = app.tabBars.buttons[label]
+        XCTAssertTrue(
+            tabButton.waitForExistence(timeout: Self.uiTimeout),
+            "Primary tab '\(label)' should exist"
+        )
+        tabButton.tap()
+    }
+
+    private func openSettingsSheet(in app: XCUIApplication) {
+        let byId = app.buttons["toolbar.settingsButton"].firstMatch
+        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+            byId.tap()
+            return
+        }
+        let fallback = app.navigationBars.buttons["Settings"].firstMatch
+        XCTAssertTrue(
+            fallback.waitForExistence(timeout: Self.uiTimeout),
+            "Trailing Settings toolbar button should exist"
+        )
+        fallback.tap()
+    }
+
+    private func dismissSettingsSheet(in app: XCUIApplication) {
+        let doneById = app.buttons["settings.doneButton"].firstMatch
+        if doneById.waitForExistence(timeout: Self.uiTimeout) && doneById.isHittable {
+            doneById.tap()
+            return
+        }
+        let fallback = app.navigationBars.buttons["Done"].firstMatch
+        XCTAssertTrue(
+            fallback.waitForExistence(timeout: Self.uiTimeout),
+            "Settings sheet Done button should exist"
+        )
+        fallback.tap()
     }
 
     private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -290,43 +362,30 @@ final class RemAppUITests: XCTestCase {
     func testSearchFocusAndResults() {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
-        if isRegularLayout(app) {
-            tapSidebarItem(in: app, identifier: "sidebar.searchButton", fallbackLabel: "Search")
-            let searchField = app.searchFields.firstMatch
-            XCTAssertTrue(
-                searchField.waitForExistence(timeout: Self.uiTimeout),
-                "Global search sheet field should appear after tapping sidebar Search button"
-            )
-            XCTAssertTrue(searchField.isHittable, "Global search field should be hittable")
-            if !waitForKeyboardFocus(on: searchField, timeout: 4) {
-                searchField.tap()
-                XCTAssertTrue(
-                    waitForKeyboardFocus(on: searchField, timeout: 4),
-                    "Global search field should acquire focus"
-                )
-            }
-            searchField.typeText("Pin")
-        } else {
-            let searchTab = waitForCompactTabButton(in: app, label: "Search")
-            XCTAssertTrue(
-                searchTab.exists,
-                "Search tab should exist on compact width"
-            )
-            searchTab.tap()
+        tapPrimaryTab(in: app, identifier: "tab.search", label: "Search")
 
-            let searchField = app.searchFields.firstMatch
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(
+            searchField.waitForExistence(timeout: Self.uiTimeout),
+            "Search field should appear immediately after selecting Search tab"
+        )
+        XCTAssertTrue(searchField.isHittable, "Search field should be hittable on Search tab")
+
+        if isRegularLayout(app) {
+            if !waitForKeyboardFocus(on: searchField, timeout: 2) {
+                searchField.tap()
+            }
             XCTAssertTrue(
-                searchField.waitForExistence(timeout: Self.uiTimeout),
-                "Search field should appear immediately after tapping Search tab"
+                waitForKeyboardFocus(on: searchField, timeout: 4),
+                "Search field should acquire focus on regular-width Search tab"
             )
-            XCTAssertTrue(searchField.isHittable, "Search field should be hittable on Search tab")
+        } else {
             XCTAssertTrue(
                 waitForKeyboardFocus(on: searchField, timeout: 4),
                 "Search field should focus automatically on first tap of Search tab without requiring a second tap"
             )
-            // Type without tapping searchField a second time to verify true 1-tap focus.
-            searchField.typeText("Pin")
         }
+        searchField.typeText("Pin")
 
         let matchingResult = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS[cd] 'Pin<P>' OR label CONTAINS[cd] 'Rust'")
@@ -337,13 +396,13 @@ final class RemAppUITests: XCTestCase {
         )
     }
 
-    // MARK: - 3. iPad Split View & DeckDetail No Clipping
+    // MARK: - 3. iPad SidebarAdaptable & DeckDetail No Clipping
 
     func testIPadSplitViewAndDeckDetailNoClipping() throws {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
         guard isRegularLayout(app) else {
-            throw XCTSkip("Split view sidebar + detail clipping check applies to regular-width iPad layouts")
+            throw XCTSkip("SidebarAdaptable sidebar + detail clipping check applies to regular-width iPad layouts")
         }
 
         tapSidebarItem(in: app, identifier: "sidebar.deck.Rust", fallbackLabel: "Rust")
@@ -357,7 +416,7 @@ final class RemAppUITests: XCTestCase {
         XCTAssertGreaterThan(firstCard.frame.width, 200, "Card row should have full readable width")
 
         let sidebar = sidebarContainer(in: app)
-        if sidebar.exists && sidebar.isHittable && sidebar.frame.width >= 180 {
+        if isSidebarOpen(in: app) && sidebar.exists && sidebar.isHittable && sidebar.frame.width >= 180 {
             XCTAssertGreaterThanOrEqual(
                 firstCard.frame.minX,
                 sidebar.frame.maxX - 2,
@@ -365,28 +424,53 @@ final class RemAppUITests: XCTestCase {
             )
         }
 
-        // Regular-width DeckDetailView uses an inline filter TextField rather than a second `.searchable`.
+        // Verify modern DeckDetailView toolbar actions are present.
+        XCTAssertTrue(
+            app.buttons["deckDetail.studyButton"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            "Prominent Study toolbar button should appear in DeckDetailView"
+        )
+        XCTAssertTrue(
+            app.buttons["deckDetail.newCardButton"].firstMatch.exists,
+            "New card toolbar button should appear in DeckDetailView"
+        )
+
+        // Unified native `.searchable` (minimized on iOS 26+ regular width): at most 1 search bar.
         XCTAssertLessThanOrEqual(
             app.searchFields.count,
             1,
-            "Expected at most 1 navigation search bar in split view (found \(app.searchFields.count))"
+            "Expected at most 1 navigation search bar in DeckDetailView (found \(app.searchFields.count))"
         )
 
-        let inlineFilter = app.textFields["deckDetail.inlineFilterField"]
+        var filterField = app.searchFields.firstMatch
+        if !filterField.exists || !filterField.isHittable {
+            let minimizedSearchButton = app.navigationBars.buttons.matching(
+                NSPredicate(format: "label CONTAINS[cd] 'search' OR label CONTAINS[cd] 'filter'")
+            ).firstMatch
+            if minimizedSearchButton.waitForExistence(timeout: 3) && minimizedSearchButton.isHittable {
+                minimizedSearchButton.tap()
+            } else {
+                let anySearchButton = app.buttons.matching(
+                    NSPredicate(format: "label == 'Search' OR label CONTAINS[cd] 'Filter cards'")
+                ).allElementsBoundByIndex.last(where: { $0.exists && $0.isHittable })
+                anySearchButton?.tap()
+            }
+            filterField = app.searchFields.firstMatch
+        }
+
         XCTAssertTrue(
-            inlineFilter.waitForExistence(timeout: Self.uiTimeout),
-            "Inline deck filter TextField should be visible on regular-width DeckDetailView"
+            filterField.waitForExistence(timeout: Self.uiTimeout),
+            "Native DeckDetailView search field should appear when filtering cards"
         )
-        XCTAssertTrue(inlineFilter.isHittable, "Inline deck filter should be hittable")
-        inlineFilter.tap()
-        inlineFilter.typeText("Pin")
+        XCTAssertTrue(filterField.isHittable, "DeckDetailView search field should be hittable")
+        filterField.tap()
+        filterField.typeText("Pin")
 
         let pinCard = app.buttons.matching(
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Pin'")
         ).firstMatch
         XCTAssertTrue(
             pinCard.waitForExistence(timeout: Self.uiTimeout),
-            "Card matching 'Pin' should remain visible after inline filtering"
+            "Card matching 'Pin' should remain visible after filtering"
         )
 
         let sendCard = app.buttons.matching(
@@ -397,7 +481,7 @@ final class RemAppUITests: XCTestCase {
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation], timeout: Self.uiTimeout),
             .completed,
-            "Non-matching card should be filtered out by inline deck filter"
+            "Non-matching card should be filtered out by deck search"
         )
     }
 
@@ -471,29 +555,23 @@ final class RemAppUITests: XCTestCase {
         assertNoErrorToast(in: app)
     }
 
-    // MARK: - 5. Settings & Stats Layout
+    // MARK: - 5. Settings Sheet & Stats Layout
 
     func testSettingsAuthButtonWidthAndStatsRender() {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
-        // Navigate to Settings.
-        if isRegularLayout(app) {
-            tapSidebarItem(in: app, identifier: "sidebar.settings", fallbackLabel: "Settings")
-        } else {
-            let settingsTab = waitForCompactTabButton(in: app, label: "Settings")
-            XCTAssertTrue(settingsTab.exists, "Settings tab should exist on compact width")
-            settingsTab.tap()
-        }
+        // Open Settings sheet from the trailing toolbar gear button.
+        openSettingsSheet(in: app)
 
         let appleButton = app.buttons["settings.signInAppleButton"]
         let googleButton = app.buttons["settings.signInGoogleButton"]
         XCTAssertTrue(
             appleButton.waitForExistence(timeout: Self.uiTimeout),
-            "Continue with Apple button should exist in Settings"
+            "Continue with Apple button should exist in Settings sheet"
         )
         XCTAssertTrue(
             googleButton.waitForExistence(timeout: Self.uiTimeout),
-            "Continue with Google button should exist in Settings"
+            "Continue with Google button should exist in Settings sheet"
         )
 
         if isRegularLayout(app) {
@@ -511,14 +589,19 @@ final class RemAppUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(googleButton.frame.width, 200)
         }
 
-        // Navigate to Stats.
-        if isRegularLayout(app) {
-            tapSidebarItem(in: app, identifier: "sidebar.stats", fallbackLabel: "Stats")
-        } else {
-            let statsTab = waitForCompactTabButton(in: app, label: "Stats")
-            XCTAssertTrue(statsTab.exists, "Stats tab should exist on compact width")
-            statsTab.tap()
-        }
+        // Dismiss Settings sheet via Done button.
+        dismissSettingsSheet(in: app)
+
+        let dismissed = NSPredicate(format: "exists == false")
+        let dismissExpectation = XCTNSPredicateExpectation(predicate: dismissed, object: appleButton)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [dismissExpectation], timeout: Self.uiTimeout),
+            .completed,
+            "Settings sheet should dismiss after tapping Done"
+        )
+
+        // Navigate to Stats via the primary tab bar / floating pill.
+        tapPrimaryTab(in: app, identifier: "tab.stats", label: "Stats")
 
         let emptyHistoryTitle = app.staticTexts["No review history yet"]
         let reviewsLabel = app.staticTexts["Reviews"]
@@ -535,5 +618,10 @@ final class RemAppUITests: XCTestCase {
             XCTAssertTrue(gradeDistLabel.waitForExistence(timeout: Self.uiTimeout), "Grade distribution card should render")
             XCTAssertGreaterThan(activityLabel.frame.width, 40)
         }
+
+        XCTAssertTrue(
+            app.buttons["toolbar.settingsButton"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            "Settings toolbar button should remain accessible from Stats"
+        )
     }
 }

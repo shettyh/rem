@@ -256,7 +256,7 @@ struct DecksView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         Button {
                             appState.showNewDeckSheet = true
@@ -291,6 +291,8 @@ struct DecksView: View {
                         Image(systemName: "plus")
                     }
                     .accessibilityLabel("New deck, card, or import")
+
+                    RemSettingsToolbarButton(appState: appState)
                 }
             }
             .navigationDestination(for: String.self) { deckId in

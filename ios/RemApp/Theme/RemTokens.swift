@@ -386,8 +386,14 @@ struct RemLogoBadge: View {
 }
 
 struct RemCardSurface<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = 16
     @ViewBuilder var content: Content
+
+    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.padding = padding
+        self.content = content()
+    }
 
     var body: some View {
         content
@@ -396,7 +402,15 @@ struct RemCardSurface<Content: View>: View {
             .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
-                    .strokeBorder(RemColor.border, lineWidth: 1)
+                    .strokeBorder(
+                        RemColor.border.opacity(colorScheme == .dark ? 0.72 : 0.65),
+                        lineWidth: 0.5
+                    )
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.035),
+                radius: 6,
+                y: 2
             )
     }
 }
@@ -406,24 +420,43 @@ struct RemGradeButtonStyle: ButtonStyle {
     let tintBg: Color
     var emphasized: Bool = false
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(tint: Color, tintBg: Color, emphasized: Bool = false) {
+        self.tint = tint
+        self.tintBg = tintBg
+        self.emphasized = emphasized
+    }
+
     func makeBody(configuration: Configuration) -> some View {
+        let cornerRadius: CGFloat = 17
+        let fillColor: Color = {
+            if configuration.isPressed {
+                return tint.opacity(0.20)
+            }
+            if emphasized {
+                return tintBg
+            }
+            return reduceTransparency ? RemColor.surface : tintBg.opacity(0.45)
+        }()
+        let borderColor: Color = {
+            if configuration.isPressed {
+                return tint.opacity(0.55)
+            }
+            if emphasized {
+                return tint.opacity(0.36)
+            }
+            return reduceTransparency ? RemColor.border : tint.opacity(0.18)
+        }()
+
         configuration.label
             .frame(maxWidth: .infinity)
             .frame(height: 54)
-            .background(
-                configuration.isPressed
-                    ? tintBg
-                    : (emphasized ? tintBg.opacity(0.62) : RemColor.surface)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(fillColor)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        configuration.isPressed
-                            ? tint.opacity(0.55)
-                            : (emphasized ? tint.opacity(0.35) : RemColor.border),
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: emphasized ? 0.75 : 0.5)
             )
             .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
             .animation(.easeOut(duration: 0.11), value: configuration.isPressed)

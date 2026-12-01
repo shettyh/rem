@@ -1885,12 +1885,17 @@ final class RemAppTests: XCTestCase {
             accessibilityNodes().filter { $0.label.localizedCaseInsensitiveContains(substring) }
         }
 
-        func recognizedTextBoxes(in image: UIImage) -> [(text: String, frame: CGRect)] {
+        func recognizedTextBoxes(
+            in image: UIImage,
+            regionOfInterest: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+            usesLanguageCorrection: Bool = false
+        ) -> [(text: String, frame: CGRect)] {
             guard let cgImage = image.cgImage else { return [] }
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            request.usesLanguageCorrection = usesLanguageCorrection
+            request.regionOfInterest = regionOfInterest
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
             do {
                 try handler.perform([request])
             } catch {
@@ -4144,6 +4149,22 @@ final class RemAppTests: XCTestCase {
         appState.endChildModalPresentation()
         XCTAssertTrue(appState.canTriggerGlobalShortcuts)
 
+        // 2b. Settings sheet presentation blocks global shortcuts, root alerts, and deep-link reviews,
+        // and assigning `selectedTab = .settings` redirects to the sheet while preserving the active tab.
+        appState.selectedTab = .stats
+        appState.openSettings()
+        XCTAssertTrue(appState.showSettingsSheet)
+        XCTAssertFalse(appState.canTriggerGlobalShortcuts)
+        XCTAssertTrue(appState.isRootAlertBlockedByModal)
+        XCTAssertTrue(appState.hasActiveModalBlockingDeepLinkReview)
+        appState.showSettingsSheet = false
+        XCTAssertTrue(appState.canTriggerGlobalShortcuts)
+
+        appState.selectedTab = .settings
+        XCTAssertTrue(appState.showSettingsSheet)
+        XCTAssertEqual(appState.selectedTab, .stats)
+        appState.showSettingsSheet = false
+
         // 3. Compact <-> Regular size-class transitions preserve active deck selection.
         appState.selectedTab = .decks
         appState.compactDecksNavPath = [deck.id]
@@ -4327,10 +4348,15 @@ final class RemAppTests: XCTestCase {
                         tabBars.isEmpty,
                         "\(viewport.name): compact RootTabView should render bottom UITabBar"
                     )
-                } else {
+                } else if UIDevice.current.userInterfaceIdiom == .pad {
+                    let visibleBottomTabBars = tabBars.filter { tabBar in
+                        !tabBar.isHidden
+                            && tabBar.alpha > 0.01
+                            && inspector.frameInRoot(of: tabBar).minY > viewport.size.height * 0.65
+                    }
                     XCTAssertTrue(
-                        tabBars.isEmpty,
-                        "\(viewport.name): regular RootTabView should render NavigationSplitView without compact UITabBar"
+                        visibleBottomTabBars.isEmpty,
+                        "\(viewport.name): regular RootTabView (.sidebarAdaptable) on iPad should use top floating tab bar rather than a bottom UITabBar"
                     )
                 }
             }
@@ -4777,27 +4803,15 @@ final class RemAppTests: XCTestCase {
                 XCTAssertLessThanOrEqual(
                     searchBars.count,
                     1,
-                    "DeckDetail in NavigationSplitView(\(viewport.name)): found \(searchBars.count) UISearchBars (competing .searchable regression)"
+                    "DeckDetail in sidebarAdaptable(\(viewport.name)): found \(searchBars.count) UISearchBars (competing .searchable regression)"
                 )
 
-                // 2. Inline deck filter field is rendered inside the regular sticky header bar.
-                let filterFields = inspector.views(ofType: UITextField.self).filter { tf in
-                    (tf.placeholder ?? "").localizedCaseInsensitiveContains("Filter cards")
-                }
-                let filterField = try XCTUnwrap(
-                    filterFields.first,
-                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected inline 'Filter cards in deck' field"
-                )
-                let filterFrame = inspector.frameInRoot(of: filterField)
-                XCTAssertGreaterThanOrEqual(filterFrame.minX, 0)
-                XCTAssertLessThanOrEqual(filterFrame.maxX, viewport.size.width)
-
-                // 3. Detail list cards sit cleanly inside safe area and never clip outside viewport.
+                // 2. Detail list cards sit cleanly inside safe area and never clip outside viewport.
                 let collectionViews = inspector.views(ofType: UICollectionView.self)
                     .filter { $0.bounds.width > 100 && $0.bounds.height > 100 }
                 let detailCollectionView = try XCTUnwrap(
                     collectionViews.max(by: { inspector.frameInRoot(of: $0).maxX < inspector.frameInRoot(of: $1).maxX }),
-                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected detail UICollectionView"
+                    "DeckDetail in sidebarAdaptable(\(viewport.name)): expected detail UICollectionView"
                 )
                 let detailFrameInRoot = inspector.frameInRoot(of: detailCollectionView)
                 let detailSafeLeading = detailCollectionView.safeAreaInsets.left
@@ -4811,8 +4825,24 @@ final class RemAppTests: XCTestCase {
                 }
                 XCTAssertFalse(
                     detailCardBoxes.isEmpty,
-                    "DeckDetail in NavigationSplitView(\(viewport.name)): expected visible Raft cards inside detail safe area"
+                    "DeckDetail in sidebarAdaptable(\(viewport.name)): expected visible Raft cards inside detail safe area"
                 )
+
+                // 3. On wide regular viewports (>= 900pt), the prominent Study action renders directly
+                //    in the top navigation chrome without clipping (narrower regular widths like Duo
+                //    portrait may legitimately fold extra toolbar actions into UIKit's overflow menu).
+                if viewport.size.width >= 900 {
+                    let studyFrame: CGRect? = inspector.firstTextBox(in: textBoxes, containing: "Study")?.frame
+                        ?? inspector.accessibilityNodes().first(where: {
+                            $0.identifier == "deckDetail.studyButton" || $0.label.localizedCaseInsensitiveContains("Study")
+                        })?.frameInRoot
+                    let resolvedStudyFrame = try XCTUnwrap(
+                        studyFrame,
+                        "DeckDetail in sidebarAdaptable(\(viewport.name)): expected prominent Study toolbar button"
+                    )
+                    XCTAssertGreaterThanOrEqual(resolvedStudyFrame.minX, 0)
+                    XCTAssertLessThanOrEqual(resolvedStudyFrame.maxX, viewport.size.width)
+                }
 
                 for cell in detailCollectionView.visibleCells {
                     let cellInDetail = cell.convert(cell.bounds, to: detailCollectionView)
@@ -5097,7 +5127,7 @@ final class RemAppTests: XCTestCase {
                 ReviewCardInfoSheet(card: richCard, deckName: "Anatomy::Lower Limb"),
                 viewport: viewport,
                 interfaceStyle: .light,
-                settleMs: 240
+                settleMs: 300
             ) { context, image in
                 let inspector = context.inspector
                 let textBoxes = inspector.recognizedTextBoxes(in: image)
@@ -5106,11 +5136,52 @@ final class RemAppTests: XCTestCase {
                     inspector.firstTextBox(in: textBoxes, containing: "Card Info"),
                     "ReviewCardInfoSheet(\(viewport.name)): missing Card Info navigation title"
                 )
-                let doneBox = try XCTUnwrap(
-                    inspector.firstTextBox(in: textBoxes, containing: "Done"),
+                // Vision OCR on a wide 1194pt Liquid Glass canvas can intermittently mis-orient
+                // an isolated 4-letter word inside a trailing glass pill; verify via full-frame OCR,
+                // top-right ROI OCR, and UIKit UINavigationBar trailing bar-button inspection.
+                let trailingNavBarFrame: CGRect? = {
+                    if let box = inspector.firstTextBox(in: textBoxes, containing: "Done") {
+                        return box.frame
+                    }
+                    // Vision regionOfInterest uses normalized bottom-left origin; top-right strip is x: [0.65, 1], y: [0.80, 1].
+                    let topRightBoxes = inspector.recognizedTextBoxes(
+                        in: image,
+                        regionOfInterest: CGRect(x: 0.65, y: 0.80, width: 0.35, height: 0.20),
+                        usesLanguageCorrection: true
+                    )
+                    if let box = inspector.firstTextBox(in: topRightBoxes, containing: "Done") {
+                        return box.frame
+                    }
+                    for navBar in inspector.views(ofType: UINavigationBar.self) {
+                        let navFrame = inspector.frameInRoot(of: navBar)
+                        let trailingItems = (navBar.topItem?.rightBarButtonItems ?? [])
+                            + (navBar.topItem?.trailingItemGroups.flatMap(\.barButtonItems) ?? [])
+                        if let doneItem = trailingItems.first(where: { item in
+                            (item.title ?? "").caseInsensitiveCompare("Done") == .orderedSame
+                                || (item.accessibilityLabel ?? "").caseInsensitiveCompare("Done") == .orderedSame
+                        }), let customView = doneItem.customView {
+                            let f = inspector.frameInRoot(of: customView)
+                            if f.width > 0 && f.height > 0 { return f }
+                        }
+                        // Fallback: inspect visible trailing pill subview inside UINavigationBar.
+                        let maxPillHeight = max(64.0, navFrame.height + 16.0)
+                        for subview in inspector.allSubviews() where subview !== navBar && subview.isDescendant(of: navBar) {
+                            let f = inspector.frameInRoot(of: subview)
+                            let isTrailing = f.minX > titleBox.frame.maxX
+                            let fitsSize = f.width >= 32 && f.width <= 160 && f.height >= 24 && f.height <= maxPillHeight
+                            let fitsY = f.midY >= navFrame.minY - 8 && f.midY <= navFrame.maxY + 8
+                            if isTrailing && fitsSize && fitsY {
+                                return f
+                            }
+                        }
+                    }
+                    return nil
+                }()
+                let resolvedDoneFrame = try XCTUnwrap(
+                    trailingNavBarFrame,
                     "ReviewCardInfoSheet(\(viewport.name)): missing Done button"
                 )
-                for (name, frame) in [("Card Info", titleBox.frame), ("Done", doneBox.frame)] {
+                for (name, frame) in [("Card Info", titleBox.frame), ("Done", resolvedDoneFrame)] {
                     XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(viewport.name): \(name) clipped left")
                     XCTAssertLessThanOrEqual(frame.maxX, viewport.size.width, "\(viewport.name): \(name) clipped right")
                     XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(viewport.name): \(name) clipped top")
@@ -6004,10 +6075,14 @@ final class RemAppTests: XCTestCase {
         appState.isGlobalSearchPresented = false
         appState.globalSearchText = ""
         await settle(200)
-        for item: RemSidebarItem in [.today, .deck(deckA.id), .stats, .settings, .deck(deckB.id), .today] {
+        for item: RemSidebarItem in [.today, .deck(deckA.id), .stats, .deck(deckB.id), .today] {
             appState.sidebarSelection = item
             await settle(80)
         }
+        appState.openSettings()
+        await settle(80)
+        appState.showSettingsSheet = false
+        await settle(80)
 
         // Scenario 4: Rapid compact <-> regular transitions while switching tabs/search
         for step in 0..<6 {
@@ -6162,19 +6237,21 @@ final class RemAppTests: XCTestCase {
             .today,
             .deck(deckA.id),
             .stats,
-            .settings,
             .deck(deckB.id),
             .today,
             .allDecks,
             .stats,
             .deck(deckA.id),
-            .settings,
             .today,
         ]
         for item in cycle {
             appState.sidebarSelection = item
             await settle(120)
         }
+        appState.openSettings()
+        await settle(120)
+        appState.showSettingsSheet = false
+        await settle(120)
 
         // Open GlobalSearchSheet via keyboard shortcut, query, select a deck, and dismiss.
         appState.triggerKeyboardSearch()

@@ -7,15 +7,17 @@ enum RemTab: Hashable {
     case today
     case decks
     case stats
-    case settings
     case search
+    case deck(String)
+    /// Compatibility redirect: assigning `selectedTab = .settings` opens the Settings sheet
+    /// and restores the previous tab so unmigrated callers keep working seamlessly.
+    case settings
 }
 
 enum RemSidebarItem: Hashable {
     case today
     case allDecks
     case stats
-    case settings
     case deck(String)
 }
 
@@ -77,7 +79,13 @@ final class AppState {
     var selectedTab: RemTab = .today {
         didSet {
             guard selectedTab != oldValue else { return }
-            syncSidebarSelectionFromTab(selectedTab)
+            if selectedTab == .settings {
+                let fallback = oldValue == .settings ? .today : oldValue
+                selectedTab = fallback
+                openSettings()
+                return
+            }
+            syncSidebarSelectionFromTab(selectedTab, previousTab: oldValue)
         }
     }
     var sidebarSelection: RemSidebarItem? = .today {
@@ -86,6 +94,7 @@ final class AppState {
             syncTabFromSidebarSelection(sidebarSelection)
         }
     }
+    var showSettingsSheet: Bool = false
     var globalSearchText: String = ""
     var isGlobalSearchPresented: Bool = false
     var searchFocusRequestToken: Int = 0
@@ -94,13 +103,19 @@ final class AppState {
 
     private var isSyncingNavigationSelection: Bool = false
 
-    private func syncSidebarSelectionFromTab(_ tab: RemTab) {
+    func openSettings() {
+        showSettingsSheet = true
+    }
+
+    private func syncSidebarSelectionFromTab(_ tab: RemTab, previousTab: RemTab) {
         guard !isSyncingNavigationSelection else { return }
         isSyncingNavigationSelection = true
         defer { isSyncingNavigationSelection = false }
-
         switch tab {
         case .today:
+            if case .deck = previousTab {
+                activeDeckId = nil
+            }
             if sidebarSelection != .today {
                 sidebarSelection = .today
             }
@@ -111,15 +126,19 @@ final class AppState {
             if sidebarSelection != .today {
                 sidebarSelection = .today
             }
+        case .deck(let deckId):
+            activeDeckId = deckId
+            if sidebarSelection != .deck(deckId) {
+                sidebarSelection = .deck(deckId)
+            }
         case .stats:
+            if case .deck = previousTab {
+                activeDeckId = nil
+            }
             if sidebarSelection != .stats {
                 sidebarSelection = .stats
             }
-        case .settings:
-            if sidebarSelection != .settings {
-                sidebarSelection = .settings
-            }
-        case .search:
+        case .search, .settings:
             break
         }
     }
@@ -140,21 +159,20 @@ final class AppState {
             if selectedTab != .decks { selectedTab = .decks }
         case .deck(let deckId):
             activeDeckId = deckId
-            if selectedTab != .decks { selectedTab = .decks }
+            if selectedTab != .deck(deckId) { selectedTab = .deck(deckId) }
         case .stats:
             activeDeckId = nil
             compactDecksNavPath = []
             if selectedTab != .stats { selectedTab = .stats }
-        case .settings:
-            activeDeckId = nil
-            compactDecksNavPath = []
-            if selectedTab != .settings { selectedTab = .settings }
         }
     }
 
     func selectSidebarDeck(_ deckId: String) {
         activeDeckId = deckId
         sidebarSelection = .deck(deckId)
+        if selectedTab != .deck(deckId) {
+            selectedTab = .deck(deckId)
+        }
     }
 
     func deckExists(_ deckId: String) -> Bool {
@@ -163,7 +181,7 @@ final class AppState {
             || (todaySummary?.decks.contains(where: { $0.id == deckId }) ?? false)
     }
 
-    /// Synchronizes regular-width `NavigationSplitView` sidebar selection when transitioning
+    /// Synchronizes regular-width `.sidebarAdaptable` selection when transitioning
     /// from compact width (e.g. unfolding iPhone Duo or expanding iPad Split View).
     func syncForRegularWidth() {
         switch selectedTab {
@@ -178,6 +196,14 @@ final class AppState {
                 sidebarSelection = .deck(activeDeckId)
             } else if case .deck(let id) = sidebarSelection, deckExists(id) {
                 activeDeckId = id
+                selectedTab = .deck(id)
+            } else {
+                sidebarSelection = .allDecks
+            }
+        case .deck(let deckId):
+            if deckExists(deckId) {
+                activeDeckId = deckId
+                sidebarSelection = .deck(deckId)
             } else {
                 isSyncingNavigationSelection = true
                 sidebarSelection = .today
@@ -186,7 +212,7 @@ final class AppState {
         case .stats:
             sidebarSelection = .stats
         case .settings:
-            sidebarSelection = .settings
+            openSettings()
         case .search:
             if sidebarSelection == nil || sidebarSelection == .allDecks {
                 isSyncingNavigationSelection = true
@@ -211,7 +237,13 @@ final class AppState {
             }
             return
         }
-        if case .deck(let deckId) = sidebarSelection, deckExists(deckId) {
+        if case .deck(let deckId) = selectedTab, deckExists(deckId) {
+            activeDeckId = deckId
+            selectedTab = .decks
+            if compactDecksNavPath.last != deckId {
+                compactDecksNavPath = [deckId]
+            }
+        } else if case .deck(let deckId) = sidebarSelection, deckExists(deckId) {
             activeDeckId = deckId
             if selectedTab != .decks {
                 selectedTab = .decks
@@ -226,8 +258,8 @@ final class AppState {
         }
     }
 
-    /// Restores `selectedTab` from `.search` back to the active sidebar destination when
-    /// regular-width `.searchable` is dismissed (via system Cancel or Done).
+    /// Restores `selectedTab` from `.search` back to the active destination when
+    /// global search is dismissed.
     func restoreTabAfterSearchDismissal() {
         guard !isGlobalSearchPresented,
               globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -238,7 +270,6 @@ final class AppState {
             case .today: selectedTab = .today
             case .allDecks, .deck: selectedTab = .decks
             case .stats: selectedTab = .stats
-            case .settings: selectedTab = .settings
             }
         }
     }
@@ -314,6 +345,7 @@ final class AppState {
             || captureRequest != nil
             || editingDeckRequest != nil
             || showNewDeckSheet
+            || showSettingsSheet
             || activeImportPicker != nil
             || pendingBackupImport != nil
             || pendingAccountSwitch != nil
@@ -323,6 +355,7 @@ final class AppState {
     var hasActiveModalBlockingDeepLinkReview: Bool {
         captureRequest != nil
             || showNewDeckSheet
+            || showSettingsSheet
             || editingDeckRequest != nil
             || activeImportPicker != nil
             || pendingApkgImport != nil
@@ -350,6 +383,7 @@ final class AppState {
             && studyLaunch == nil
             && captureRequest == nil
             && !showNewDeckSheet
+            && !showSettingsSheet
             && editingDeckRequest == nil
             && activeImportPicker == nil
             && pendingApkgImport == nil
@@ -409,9 +443,10 @@ final class AppState {
         case .stats:
             sidebarSelection = .stats
             selectedTab = .stats
+        case .deck(let deckId):
+            selectSidebarDeck(deckId)
         case .settings:
-            sidebarSelection = .settings
-            selectedTab = .settings
+            openSettings()
         case .search:
             triggerKeyboardSearch()
         }
@@ -556,6 +591,10 @@ final class AppState {
             self.todaySummary = summary
             self.decks = fetchedDecks
             let validDeckIds = Set(fetchedDecks.map(\.id))
+            if case .deck(let selectedId) = self.selectedTab,
+               !validDeckIds.contains(selectedId) {
+                self.selectedTab = .decks
+            }
             if case .deck(let selectedId) = self.sidebarSelection,
                !validDeckIds.contains(selectedId) {
                 self.sidebarSelection = .today
@@ -615,6 +654,10 @@ final class AppState {
             self.todaySummary = summary
             self.decks = fetchedDecks
             let validDeckIds = Set(fetchedDecks.map(\.id))
+            if case .deck(let selectedId) = self.selectedTab,
+               !validDeckIds.contains(selectedId) {
+                self.selectedTab = .decks
+            }
             if case .deck(let selectedId) = self.sidebarSelection,
                !validDeckIds.contains(selectedId) {
                 self.sidebarSelection = .today
@@ -1438,9 +1481,10 @@ final class AppState {
 
     func requestDeckImport(_ kind: DeckImportKind, afterDelayMs: UInt64 = 0) {
         guard canRequestDeckImport else { return }
-        if showNewDeckSheet {
+        if showNewDeckSheet || showSettingsSheet {
             deferredImportPicker = kind
             showNewDeckSheet = false
+            showSettingsSheet = false
         } else if afterDelayMs > 0 {
             deferredImportPicker = kind
             presentDeferredImportIfNeeded(delayMs: afterDelayMs)
@@ -1459,6 +1503,7 @@ final class AppState {
                   pendingBackupImport == nil,
                   pendingApkgImport == nil,
                   !showNewDeckSheet,
+                  !showSettingsSheet,
                   studyLaunch == nil,
                   captureRequest == nil,
                   editingDeckRequest == nil else {
@@ -1476,6 +1521,7 @@ final class AppState {
                   self.pendingBackupImport == nil,
                   self.pendingApkgImport == nil,
                   !self.showNewDeckSheet,
+                  !self.showSettingsSheet,
                   self.studyLaunch == nil,
                   self.captureRequest == nil,
                   self.editingDeckRequest == nil else {
@@ -1532,6 +1578,7 @@ final class AppState {
         selectedTab = .decks
 
         let shouldDismissTransientModal = showNewDeckSheet
+            || showSettingsSheet
             || editingDeckRequest != nil
             || activeImportPicker != nil
         deferredImportPicker = nil
@@ -1540,6 +1587,9 @@ final class AppState {
         }
         if showNewDeckSheet {
             showNewDeckSheet = false
+        }
+        if showSettingsSheet {
+            showSettingsSheet = false
         }
         if editingDeckRequest != nil {
             editingDeckRequest = nil
@@ -1950,6 +2000,9 @@ final class AppState {
                 activeDeckId = nil
             }
             compactDecksNavPath.removeAll { $0 == id }
+            if selectedTab == .deck(id) {
+                selectedTab = .decks
+            }
             if sidebarSelection == .deck(id) {
                 sidebarSelection = .today
             }
@@ -1971,6 +2024,9 @@ final class AppState {
                 self.activeDeckId = nil
             }
             compactDecksNavPath.removeAll { deletedSet.contains($0) }
+            if case .deck(let selectedId) = selectedTab, deletedSet.contains(selectedId) {
+                selectedTab = .decks
+            }
             if case .deck(let selectedId) = sidebarSelection, deletedSet.contains(selectedId) {
                 sidebarSelection = .today
             }

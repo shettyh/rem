@@ -61,33 +61,30 @@ struct TodayView: View {
     private var todayScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(formattedDate)
-                            .font(.footnote.weight(.medium))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(RemColor.text)
+                        Text(subtitleText)
+                            .font(.footnote)
                             .foregroundStyle(RemColor.muted)
-                        Spacer()
-                        SyncStatusChip(appState: appState)
                     }
-                    Text(greetingText)
-                        .font(.largeTitle.bold())
-                        .tracking(-0.6)
-                        .foregroundStyle(RemColor.text)
-                    Text(subtitleText)
-                        .font(.subheadline)
-                        .foregroundStyle(RemColor.muted)
+                    Spacer(minLength: 8)
+                    SyncStatusChip(appState: appState)
                 }
+                .padding(.horizontal, 2)
 
                 heroSection
 
                 decksSection
             }
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
             .remReadableMeasure(RemLayout.contentMeasure)
             .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 18)
         }
-        .background(RemColor.groupedBg)
+        .background(RemColor.groupedBg.ignoresSafeArea())
         .refreshable {
             if appState.needsReauth {
                 appState.showToast("Session expired · open Settings to sign in again")
@@ -99,16 +96,48 @@ struct TodayView: View {
             await appState.refreshAll()
         }
         .navigationTitle("Today")
-        .navigationBarTitleDisplayMode(.inline)
-        .remDetailSearchToolbarItem()
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    appState.openQuickCapture()
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        appState.openQuickCapture()
+                    } label: {
+                        Label("New Card", systemImage: "square.and.pencil")
+                    }
+                    .accessibilityIdentifier("today.menu.newCard")
+
+                    Button {
+                        appState.showNewDeckSheet = true
+                    } label: {
+                        Label("New Deck", systemImage: "folder.badge.plus")
+                    }
+                    .accessibilityIdentifier("today.menu.newDeck")
+
+                    Divider()
+
+                    Menu {
+                        Button {
+                            appState.requestDeckImport(.apkg, afterDelayMs: 150)
+                        } label: {
+                            Label("Anki deck (.apkg)", systemImage: "tray.and.arrow.down")
+                        }
+                        Button {
+                            appState.requestDeckImport(.backup, afterDelayMs: 150)
+                        } label: {
+                            Label("rem backup (.json)", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Label("Import Anki / JSON", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(!appState.canRequestDeckImport)
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    Image(systemName: "plus")
                 }
-                .accessibilityLabel("New card")
+                .accessibilityLabel("New card, deck, or import")
+                .accessibilityIdentifier("today.addMenu")
+
+                RemSettingsToolbarButton(appState: appState)
             }
         }
         .alert(
@@ -239,7 +268,7 @@ struct TodayView: View {
                 .frame(maxWidth: .infinity)
             }
         } else if let summary {
-            RemCardSurface(padding: 16) {
+            RemCardSurface(padding: 18) {
                 if isRegular {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .center, spacing: 16) {
@@ -280,9 +309,10 @@ struct TodayView: View {
     private func dueSummaryHeader(summary: TodaySummaryDto, inlineStreak: Bool) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Text("\(summary.totalDue)")
-                .font(.system(size: 40, weight: .bold))
+                .font(.system(size: 40, weight: .bold).monospacedDigit())
                 .tracking(-1.4)
                 .foregroundStyle(RemColor.text)
+                .contentTransition(.numericText())
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(summary.totalDue == 1 ? "card due" : "cards due")
@@ -332,127 +362,124 @@ struct TodayView: View {
         if !treeNodes.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("YOUR DECKS")
-                        .font(.caption2.weight(.bold))
-                        .tracking(0.8)
+                    Text("Your Decks")
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.muted)
                     Spacer()
                     Text("\(deckSummaries.count) \(deckSummaries.count == 1 ? "deck" : "decks")")
-                        .font(.caption)
-                        .foregroundStyle(RemColor.muted)
+                        .font(.footnote)
+                        .foregroundStyle(RemColor.faint)
                 }
-                .padding(.horizontal, 2)
+                .padding(.horizontal, 4)
                 .padding(.top, 4)
 
-                VStack(spacing: 0) {
-                    ForEach(Array(treeNodes.enumerated()), id: \.element.id) { idx, node in
-                        if let deck = node.deck {
-                            let isCollapsed = appState.collapsedDeckPaths.contains(node.path)
-                            let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
-                            HStack(spacing: 4) {
-                                if showTreeGutter {
-                                    if !node.children.isEmpty {
+                RemCardSurface(padding: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(treeNodes.enumerated()), id: \.element.id) { idx, node in
+                            if let deck = node.deck {
+                                let isCollapsed = appState.collapsedDeckPaths.contains(node.path)
+                                let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
+                                HStack(spacing: 4) {
+                                    if showTreeGutter {
+                                        if !node.children.isEmpty {
+                                            Button {
+                                                toggleCollapse(node.path)
+                                            } label: {
+                                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(RemColor.faint)
+                                                    .frame(width: 24, height: 36)
+                                                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .hoverEffect(.highlight)
+                                            .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
+                                        } else {
+                                            Color.clear
+                                                .frame(width: 24, height: 1)
+                                        }
+                                    }
+
+                                    let deckRow = DeckSummaryRow(
+                                        deck: deck,
+                                        displayName: node.label,
+                                        depth: 0,
+                                        hasSubdecks: !node.children.isEmpty,
+                                        subdeckCount: node.subdeckCount,
+                                        dueOverride: node.dueCount,
+                                        newDueOverride: node.newDueCount,
+                                        totalOverride: node.totalCards,
+                                        leadingInset: showTreeGutter ? 0 : 16,
+                                        iconSlotWidth: showTreeGutter ? 16 : nil,
+                                        onStudy: node.dueCount > 0 ? {
+                                            appState.startStudy(deckId: deck.id)
+                                        } : nil
+                                    )
+
+                                    if let onSelectDeck {
                                         Button {
-                                            toggleCollapse(node.path)
+                                            onSelectDeck(deck.id)
                                         } label: {
-                                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(RemColor.faint)
-                                                .frame(width: 24, height: 36)
-                                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            deckRow
                                         }
                                         .buttonStyle(.plain)
                                         .hoverEffect(.highlight)
-                                        .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
                                     } else {
-                                        Color.clear
-                                            .frame(width: 24, height: 1)
+                                        NavigationLink(value: deck.id) {
+                                            deckRow
+                                        }
+                                        .buttonStyle(.plain)
+                                        .hoverEffect(.highlight)
                                     }
                                 }
-
-                                let deckRow = DeckSummaryRow(
-                                    deck: deck,
-                                    displayName: node.label,
-                                    depth: 0,
-                                    hasSubdecks: !node.children.isEmpty,
-                                    subdeckCount: node.subdeckCount,
-                                    dueOverride: node.dueCount,
-                                    newDueOverride: node.newDueCount,
-                                    totalOverride: node.totalCards,
-                                    leadingInset: showTreeGutter ? 0 : 14,
-                                    iconSlotWidth: showTreeGutter ? 16 : nil,
-                                    onStudy: node.dueCount > 0 ? {
-                                        appState.startStudy(deckId: deck.id)
-                                    } : nil
-                                )
-
-                                if let onSelectDeck {
+                                .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
+                                .contextMenu {
+                                    if node.dueCount > 0 {
+                                        Button {
+                                            appState.startStudy(deckId: deck.id)
+                                        } label: {
+                                            Label("Study due cards (\(node.dueCount))", systemImage: "play.fill")
+                                        }
+                                    }
                                     Button {
-                                        onSelectDeck(deck.id)
+                                        appState.openEditDeck(deckId: deck.id)
                                     } label: {
-                                        deckRow
+                                        Label("Edit deck", systemImage: "slider.horizontal.3")
                                     }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-                                } else {
-                                    NavigationLink(value: deck.id) {
-                                        deckRow
-                                    }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-                                }
-                            }
-                            .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
-                            .contextMenu {
-                                if node.dueCount > 0 {
-                                    Button {
-                                        appState.startStudy(deckId: deck.id)
+                                    Button(role: .destructive) {
+                                        pendingDelete = .deck(id: deck.id, copy: deleteCopy)
                                     } label: {
-                                        Label("Study due cards (\(node.dueCount))", systemImage: "play.fill")
+                                        Label(
+                                            node.children.isEmpty ? "Delete deck" : "Delete deck & subdecks",
+                                            systemImage: "trash"
+                                        )
                                     }
                                 }
-                                Button {
-                                    appState.openEditDeck(deckId: deck.id)
-                                } label: {
-                                    Label("Edit deck", systemImage: "slider.horizontal.3")
+                            } else {
+                                let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
+                                VirtualDeckFolderRow(
+                                    node: node,
+                                    isCollapsed: appState.collapsedDeckPaths.contains(node.path)
+                                ) {
+                                    toggleCollapse(node.path)
                                 }
-                                Button(role: .destructive) {
-                                    pendingDelete = .deck(id: deck.id, copy: deleteCopy)
-                                } label: {
-                                    Label(
-                                        node.children.isEmpty ? "Delete deck" : "Delete deck & subdecks",
-                                        systemImage: "trash"
-                                    )
-                                }
-                            }
-                        } else {
-                            let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
-                            VirtualDeckFolderRow(
-                                node: node,
-                                isCollapsed: appState.collapsedDeckPaths.contains(node.path)
-                            ) {
-                                toggleCollapse(node.path)
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    pendingDelete = .tree(path: node.path, copy: deleteCopy)
-                                } label: {
-                                    Label("Delete folder", systemImage: "trash")
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        pendingDelete = .tree(path: node.path, copy: deleteCopy)
+                                    } label: {
+                                        Label("Delete folder", systemImage: "trash")
+                                    }
                                 }
                             }
-                        }
 
-                        if idx < treeNodes.count - 1 {
-                            Divider().overlay(RemColor.border)
+                            if idx < treeNodes.count - 1 {
+                                Divider()
+                                    .overlay(RemColor.border.opacity(0.65))
+                                    .padding(.leading, showTreeGutter ? 46 : 32)
+                            }
                         }
                     }
                 }
-                .background(RemColor.surface)
-                .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
-                        .strokeBorder(RemColor.border, lineWidth: 1)
-                )
             }
         }
     }
@@ -463,29 +490,20 @@ struct TodayView: View {
         }
     }
 
-    private var greetingText: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        switch hour {
-        case 5..<12: return "Good morning."
-        case 12..<17: return "Good afternoon."
-        default: return "Good evening."
-        }
-    }
-
     private var subtitleText: String {
         let deckCount = appState.decks.count
         if deckCount == 0 {
-            return "Ready when you are."
+            return "Ready when you are"
         }
         let due = appState.todaySummary?.totalDue ?? 0
         if due == 0 {
-            return "All caught up across \(deckCount) \(deckCount == 1 ? "deck" : "decks")."
+            return "All caught up across \(deckCount) \(deckCount == 1 ? "deck" : "decks")"
         }
-        return "\(due) \(due == 1 ? "card" : "cards") due across \(deckCount) \(deckCount == 1 ? "deck" : "decks")."
+        return "\(due) \(due == 1 ? "card" : "cards") due across \(deckCount) \(deckCount == 1 ? "deck" : "decks")"
     }
 
     private var formattedDate: String {
-        Date.now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        Date.now.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
     }
 }
 
@@ -673,7 +691,7 @@ struct SyncStatusChip: View {
             if isCloud && !isPaused && !needsReauth {
                 Task { await appState.syncNow(silent: false) }
             } else {
-                appState.selectedTab = .settings
+                appState.openSettings()
             }
         } label: {
             if needsAttention {
@@ -682,7 +700,7 @@ struct SyncStatusChip: View {
                     .padding(.vertical, 3.5)
                     .background(bgColor)
                     .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(borderColor, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.5))
             } else {
                 statusLabel(font: .footnote.weight(.medium))
                     .padding(.vertical, 2)

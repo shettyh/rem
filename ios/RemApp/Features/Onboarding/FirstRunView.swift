@@ -119,7 +119,8 @@ struct FirstRunView: View {
 
             Button {
                 appState.hasDismissedOnboarding = true
-                appState.selectedTab = .settings
+                appState.selectedTab = .today
+                appState.openSettings()
             } label: {
                 Text("Sign in to rem Premium")
                     .fontWeight(.semibold)
