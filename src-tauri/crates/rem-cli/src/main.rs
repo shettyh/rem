@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod deck_cmd;
 mod output;
 mod sync_cmd;
 mod terminal;
@@ -70,6 +71,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::Deck(DeckArgs {
             command: DeckCommand::List(args),
         }) => commands::list_decks(&collection, args.output),
+        Command::Deck(DeckArgs {
+            command: DeckCommand::Create(args),
+        }) => deck_cmd::create_deck(&collection, args),
         Command::Card(CardArgs {
             command: CardCommand::Add(args),
         }) => commands::add_card(&collection, args),

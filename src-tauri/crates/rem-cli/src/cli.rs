@@ -17,7 +17,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Inspect decks in the local collection.
+    /// Inspect and create decks in the local collection.
     Deck(DeckArgs),
     /// Capture cards in the local collection.
     Card(CardArgs),
@@ -37,6 +37,9 @@ impl Command {
             Self::Deck(DeckArgs {
                 command: DeckCommand::List(args),
             }) => ("deck.list", args.output),
+            Self::Deck(DeckArgs {
+                command: DeckCommand::Create(args),
+            }) => ("deck.create", args.output),
             Self::Card(CardArgs {
                 command: CardCommand::Add(args),
             }) => ("card.add", args.output),
@@ -82,6 +85,7 @@ pub fn requested_command(args: &[OsString]) -> &'static str {
         args.get(2).map(|value| value.to_string_lossy()),
     ) {
         (Some(group), Some(command)) if group == "deck" && command == "list" => "deck.list",
+        (Some(group), Some(command)) if group == "deck" && command == "create" => "deck.create",
         (Some(group), Some(command)) if group == "card" && command == "add" => "card.add",
         (Some(group), Some(command)) if group == "card" && command == "search" => "card.search",
         (Some(group), Some(command)) if group == "draft" && command == "add" => "draft.add",
@@ -214,6 +218,8 @@ pub struct DeckArgs {
 pub enum DeckCommand {
     /// List deck IDs and exact names.
     List(ListDecksArgs),
+    /// Create a deck (or nested Parent::Child deck).
+    Create(CreateDeckArgs),
 }
 
 #[derive(Args)]
@@ -341,6 +347,27 @@ pub struct AddDraftArgs {
 
 #[derive(Args)]
 pub struct ListDecksArgs {
+    /// Select human-readable or versioned machine output.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: OutputFormat,
+}
+
+#[derive(Args)]
+pub struct CreateDeckArgs {
+    /// Deck name or nested Parent::Child path.
+    pub name: String,
+    /// Existing parent deck ID or exact unique name; prepends <parent>:: to name.
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// Optional 6-digit hex color (e.g. #7e6cff); defaults to an automatic palette color.
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Intentionally create another deck even if an exact name match already exists.
+    #[arg(long)]
+    pub allow_duplicate: bool,
+    /// Validate and check for existing decks without writing.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Select human-readable or versioned machine output.
     #[arg(long, value_enum, default_value_t)]
     pub output: OutputFormat,

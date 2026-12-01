@@ -2,7 +2,7 @@
 name: rem-card-capture
 description: Distills source material, study notes, or completed agent work into a few concise, durable, source-grounded spaced-repetition drafts through the machine-readable rem CLI. Use when the user asks to remember, capture, import an Anki .apkg deck, or turn material into study prompts with rem, or after substantial work when the user has explicitly enabled ambient rem capture.
 license: Apache-2.0
-compatibility: Requires the rem CLI on PATH and an existing target deck.
+compatibility: Requires the rem CLI on PATH.
 ---
 
 # rem card capture
@@ -27,7 +27,10 @@ memorable.
 
    Decks may be nested with `::` (for example `Medicine::Cardiology` or `Systems::Distributed`).
    Honor a deck the user named. If the target is missing or ambiguous, ask instead of silently
-   choosing or inventing one. If no suitable deck exists, ask the user to create or choose one.
+   choosing or inventing one. When the user explicitly asks to create a new deck (or confirms creating
+   a missing target), create it with `rem deck create <name> --output json` (supports `Parent::Child`
+   paths, `--parent <id-or-exact-name>`, `--color <#rrggbb>`, and `--dry-run`; retrying an existing
+   exact name is a safe idempotent `existing` no-op).
 
    When capturing iteratively on an ongoing topic, optionally inspect existing scheduled cards
    (`rem card search <query> --deck <deck-id> --output json`) alongside pending drafts
@@ -206,7 +209,7 @@ reporting `created` or the successful `duplicate` no-op. Directly created cards 
 immediately and reach the sync server on the next `rem sync` or desktop sync when Cloud sync is
 enabled.
 
-Run `rem --help`, `rem draft add --help`, `rem card add --help`, or `rem import --help` for the
-installed command reference. See the
+Run `rem --help`, `rem deck create --help`, `rem draft add --help`, `rem card add --help`, or
+`rem import --help` for the installed command reference. See the
 [full CLI reference](https://github.com/shettyh/rem/blob/main/docs/cli.md) for schemas, errors, and
 exit codes.

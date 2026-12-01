@@ -35,8 +35,8 @@ pub use deck_tree::{
 pub use hlc::Hlc;
 pub use models::{
     validate_deck_settings, Asset, Card, CardBackup, CardDraft, CardPatch, CardProvenance,
-    CreateCardsResult, DailyField, DailyIncrement, DailyStat, Deck, DeckBackup, DeckPatch,
-    DeckSettings, DraftDecision, DraftProposalOutcome, DraftResolution, DraftSource,
+    CreateCardsResult, CreateDeckResult, DailyField, DailyIncrement, DailyStat, Deck, DeckBackup,
+    DeckPatch, DeckSettings, DraftDecision, DraftProposalOutcome, DraftResolution, DraftSource,
     DuplicatePolicy, FsrsCardState, FsrsState, Grade, Id, ImportResult, InsertionOrder,
     LeechAction, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode, ProposeDraftsResult,
     ReviewBackup, ReviewCommit, ReviewLog, SchedulerKind, SchedulingState, Tombstone,
@@ -61,6 +61,7 @@ pub use stats::{
     CollectionStats, DailyActivity, DailyCount, DeckStatsEntry, DeckTodaySummary, ForecastDay,
     GradeCounts, TodaySummary,
 };
+pub use store::validate_deck_color;
 pub use study::{
     compute_study_next_states, CustomStudyMode, CustomStudyRequest, StudyGradeOutcome,
     StudyNextStates, StudyRequest, StudySession, StudyView,

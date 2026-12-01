@@ -15,12 +15,26 @@ use crate::sync_store::{
 };
 use crate::tags::normalize_card_tags;
 use crate::{
-    normalize_user_tags, Card, CardPatch, Collection, CollectionError, CreateCardsResult, Deck,
-    DeckPatch, DeckSettings, DuplicatePolicy, FsrsState, NewCardInput, SchedulerKind, SyncOp,
-    TombstoneKind,
+    normalize_user_tags, Card, CardPatch, Collection, CollectionError, CreateCardsResult,
+    CreateDeckResult, Deck, DeckPatch, DeckSettings, DuplicatePolicy, FsrsState, NewCardInput,
+    SchedulerKind, SyncOp, TombstoneKind,
 };
 
 const DECK_PALETTE: [&str; 5] = ["#7e6cff", "#e8638c", "#2fa86b", "#e8922e", "#3ba0e8"];
+
+/// Validate and normalize a 6-digit hex deck color (e.g. `#7e6cff`).
+pub fn validate_deck_color(raw: &str) -> Result<String, CollectionError> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#');
+    match hex {
+        Some(digits) if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(format!("#{}", digits.to_ascii_lowercase()))
+        }
+        _ => Err(CollectionError::InvalidInput(format!(
+            "deck color must be a 6-digit hex value like #7e6cff: {raw}"
+        ))),
+    }
+}
 
 /// Extract sorted, deduplicated positive sibling indices (`1, 2, ...`) from either Anki text
 /// cloze deletions (`{{cN::...}}`) or Markdown-native Image Occlusion (`rem-occlusion`) blocks.
@@ -44,14 +58,25 @@ pub(crate) const CARD_COLUMNS_ALIASED: &str = "
 
 impl Collection {
     pub fn create_deck(&self, name: &str, now: i64) -> Result<Deck, CollectionError> {
+        self.create_deck_with_options(name, None, now)
+            .map(|result| result.deck)
+    }
+
+    pub fn create_deck_with_options(
+        &self,
+        name: &str,
+        color: Option<&str>,
+        now: i64,
+    ) -> Result<CreateDeckResult, CollectionError> {
         let name = normalize_deck_name(name)?;
+        let validated_color = color.map(validate_deck_color).transpose()?;
         let id = Uuid::new_v4().to_string();
         let deck = Deck {
             id: id.clone(),
             name,
             created_at: now,
             updated_at: now,
-            color: deck_color(&id),
+            color: validated_color.unwrap_or_else(|| deck_color(&id)),
             scheduler_kind: SchedulerKind::Fsrs,
             settings: DeckSettings::default(),
         };
@@ -62,7 +87,14 @@ impl Collection {
             .map_err(|_| CollectionError::Poisoned)?;
         let transaction = write_transaction(&mut connection)?;
         let cloud_enabled = is_cloud_sync_enabled(&transaction)?;
-        ensure_ancestor_decks_in_tx(&transaction, &deck.name, |_| now, now, cloud_enabled, false)?;
+        let created_ancestors = ensure_ancestor_decks_in_tx(
+            &transaction,
+            &deck.name,
+            |_| now,
+            now,
+            cloud_enabled,
+            false,
+        )?;
         let hlc = if cloud_enabled {
             next_hlc(&transaction, now)?
         } else {
@@ -98,7 +130,10 @@ impl Collection {
         }
         bump_sync_revision(&transaction)?;
         transaction.commit()?;
-        Ok(deck)
+        Ok(CreateDeckResult {
+            deck,
+            created_ancestors,
+        })
     }
 
     pub fn update_deck(&self, id: &str, patch: DeckPatch, now: i64) -> Result<(), CollectionError> {

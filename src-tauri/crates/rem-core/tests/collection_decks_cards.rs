@@ -1,7 +1,10 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use rem_core::{CardPatch, Collection, DeckPatch, DeckSettings, DuplicatePolicy, NewCardInput};
+use rem_core::{
+    validate_deck_color, CardPatch, Collection, CollectionError, DeckPatch, DeckSettings,
+    DuplicatePolicy, NewCardInput, SyncOp,
+};
 use tempfile::tempdir;
 
 fn collection() -> (tempfile::TempDir, Collection) {
@@ -258,4 +261,62 @@ fn concurrent_batch_writers_wait_and_both_commit() {
 
     assert_eq!(collection.list_cards(&deck.id).unwrap().len(), 50);
     assert_eq!(collection.sync_revision().unwrap(), 3);
+}
+
+#[test]
+fn create_deck_with_options_sets_color_reports_ancestors_and_emits_single_sync_op() {
+    let (_temp, collection) = collection();
+    collection
+        .enable_cloud_sync("https://sync.example.com", "acct-1", 50)
+        .unwrap();
+
+    assert_eq!(validate_deck_color(" #2FA86B ").unwrap(), "#2fa86b");
+    assert!(matches!(
+        validate_deck_color("#fff"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        validate_deck_color("2fa86b"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        validate_deck_color("#zzzzzz"),
+        Err(CollectionError::InvalidInput(_))
+    ));
+
+    let created = collection
+        .create_deck_with_options("Medicine :: Cardiology", Some("#2FA86B"), 100)
+        .unwrap();
+
+    assert_eq!(created.deck.name, "Medicine::Cardiology");
+    assert_eq!(created.deck.color, "#2fa86b");
+    assert_eq!(created.created_ancestors.len(), 1);
+    assert_eq!(created.created_ancestors[0].name, "Medicine");
+    assert_eq!(collection.sync_revision().unwrap(), 1);
+
+    let outbox = collection.pending_outbox_ops(10).unwrap();
+    let upserts: Vec<(String, String, String)> = outbox
+        .into_iter()
+        .filter_map(|op| match op.payload {
+            SyncOp::DeckUpsert {
+                id, name, color, ..
+            } => Some((id, name, color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        upserts,
+        vec![
+            (
+                created.created_ancestors[0].id.clone(),
+                "Medicine".to_owned(),
+                created.created_ancestors[0].color.clone(),
+            ),
+            (
+                created.deck.id.clone(),
+                "Medicine::Cardiology".to_owned(),
+                "#2fa86b".to_owned(),
+            ),
+        ]
+    );
 }

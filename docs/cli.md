@@ -19,6 +19,32 @@ rem deck list --output json
 A deck ID takes precedence over name lookup. Names are case-sensitive and must match exactly. If
 multiple decks have the same name, use an ID reported by `rem deck list`.
 
+Create a flat or nested (`Parent::Child`) deck:
+
+```sh
+rem deck create Rust
+rem deck create "Medicine::Cardiology" --color "#2fa86b"
+rem deck create Arrhythmias --parent "Medicine::Cardiology" --output json
+rem deck create "Systems::Databases" --dry-run --output json
+```
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `<name>` | required | Deck name or `Parent::Child` path. Trims outer/segment whitespace; rejects blank names and empty `::` segments. |
+| `--parent <id-or-exact-name>` | none | Resolve an existing parent deck by ID or exact unique name and prepend `<parent>::` to `<name>`. |
+| `--color <#rrggbb>` | auto palette | Optional 6-digit hex color (stored lowercase). Defaults to the built-in palette. |
+| `--allow-duplicate` | `false` | Intentionally create another deck even if one with the same exact name already exists. |
+| `--dry-run` | `false` | Validate inputs and report `wouldCreate` (including missing `createdAncestors`) or `existing` without writing. |
+| `--output <text\|json>` | `text` | Text mode prints `<status>\t<id>\t<name>` (or `wouldCreate\t<name>` on `--dry-run`). |
+
+Creating a nested deck (`Parent::Child`) automatically materializes any missing ancestor container
+decks in the same transaction. By default (without `--allow-duplicate`), creating a deck whose exact
+normalized name already exists is an idempotent no-op with exit code `0` and status `existing`—it
+returns the existing deck without mutating its existing color or settings. If multiple decks already
+share that exact name, the command fails with exit code `4` (`deck_ambiguous`) and lists their IDs.
+Newly created decks (and materialized ancestors) are enqueued for Cloud sync on the next `rem sync`
+or desktop sync.
+
 ## Terminal study
 
 Study due cards across the collection or in one deck:
@@ -291,6 +317,23 @@ Deck list success:
   "command": "deck.list",
   "data": {
     "decks": [{ "id": "...", "name": "Rust" }]
+  }
+}
+```
+
+Deck create success (`status` is `created`, `existing`, or `wouldCreate`; `id` is omitted on
+`wouldCreate`, `color` is omitted on `wouldCreate` unless `--color` was passed, and
+`createdAncestors` lists only newly created or would-be-created `::` ancestor decks):
+
+```json
+{
+  "version": 1,
+  "command": "deck.create",
+  "data": {
+    "status": "created",
+    "dryRun": false,
+    "deck": { "id": "...", "name": "Medicine::Cardiology", "color": "#2fa86b" },
+    "createdAncestors": [{ "id": "...", "name": "Medicine" }]
   }
 }
 ```
