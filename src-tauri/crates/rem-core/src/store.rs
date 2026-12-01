@@ -696,6 +696,114 @@ impl Collection {
         Ok(result)
     }
 
+    /// Create cards in one atomic transaction, expanding any input containing a valid
+    /// ```` ```rem-occlusion ```` block into one sibling card per distinct mask group ID
+    /// (sharing `sibling_group_id` with `cloze_index = Some(mask_id)`).
+    ///
+    /// Returns per-card outcomes in input order (and ascending `cloze_index` within each
+    /// occlusion group).
+    pub fn create_cards_expanding_occlusion(
+        &self,
+        deck_id: &str,
+        inputs: Vec<NewCardInput>,
+        now: i64,
+        duplicate_policy: DuplicatePolicy,
+    ) -> Result<Vec<CardBatchOutcome>, CollectionError> {
+        let planned_groups = prepare_cards_expanding_occlusion(deck_id, inputs, now)?;
+
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let transaction = write_transaction(&mut connection)?;
+        if !deck_exists(&transaction, deck_id)? {
+            return Err(CollectionError::NotFound {
+                kind: "deck",
+                id: deck_id.to_owned(),
+            });
+        }
+
+        let cloud_enabled = is_cloud_sync_enabled(&transaction)?;
+        let mut outcomes = Vec::new();
+        let mut created_any = false;
+        for group in planned_groups {
+            let first = &group[0];
+            let tags_json = serde_json::to_string(&first.tags)?;
+            if duplicate_policy == DuplicatePolicy::Skip {
+                let existing =
+                    find_exact_cards(&transaction, deck_id, &first.front, &first.back, &tags_json)?;
+                if !existing.is_empty() {
+                    for card in existing {
+                        outcomes.push(CardBatchOutcome::Duplicate(card));
+                    }
+                    continue;
+                }
+            }
+            for card in group {
+                persist_new_card_with_sync(&transaction, &card, &tags_json, cloud_enabled, now)?;
+                outcomes.push(CardBatchOutcome::Created(card));
+                created_any = true;
+            }
+        }
+        if created_any {
+            bump_sync_revision(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(outcomes)
+    }
+
+    /// Preview [`Self::create_cards_expanding_occlusion`] without writing to SQLite.
+    pub fn preview_cards_expanding_occlusion(
+        &self,
+        deck_id: &str,
+        inputs: Vec<NewCardInput>,
+        now: i64,
+        duplicate_policy: DuplicatePolicy,
+    ) -> Result<Vec<CardBatchOutcome>, CollectionError> {
+        let planned_groups = prepare_cards_expanding_occlusion(deck_id, inputs, now)?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        if !deck_exists(&connection, deck_id)? {
+            return Err(CollectionError::NotFound {
+                kind: "deck",
+                id: deck_id.to_owned(),
+            });
+        }
+
+        let mut outcomes = Vec::new();
+        let mut planned_groups_created: Vec<Vec<Card>> = Vec::new();
+        for group in planned_groups {
+            let first = &group[0];
+            if duplicate_policy == DuplicatePolicy::Skip {
+                let tags_json = serde_json::to_string(&first.tags)?;
+                let existing =
+                    find_exact_cards(&connection, deck_id, &first.front, &first.back, &tags_json)?;
+                if !existing.is_empty() {
+                    for card in existing {
+                        outcomes.push(CardBatchOutcome::Duplicate(card));
+                    }
+                    continue;
+                }
+                if let Some(in_batch) = planned_groups_created
+                    .iter()
+                    .find(|planned| same_content(&planned[0], first))
+                {
+                    for card in in_batch {
+                        outcomes.push(CardBatchOutcome::Duplicate(card.clone()));
+                    }
+                    continue;
+                }
+            }
+            for card in &group {
+                outcomes.push(CardBatchOutcome::Created(card.clone()));
+            }
+            planned_groups_created.push(group);
+        }
+        Ok(outcomes)
+    }
+
     pub fn update_card(&self, id: &str, patch: CardPatch, now: i64) -> Result<(), CollectionError> {
         let content_changed = patch.front.is_some() || patch.back.is_some() || patch.tags.is_some();
         let suspended_changed = patch.suspended.is_some();
@@ -842,6 +950,24 @@ impl Collection {
         Ok(cards)
     }
 
+    pub fn list_card_siblings(&self, sibling_group_id: &str) -> Result<Vec<Card>, CollectionError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let sql = format!(
+            "SELECT {CARD_COLUMNS}
+             FROM cards
+             WHERE sibling_group_id = ?1
+             ORDER BY COALESCE(cloze_index, 0), created_at, rowid"
+        );
+        let mut statement = connection.prepare(&sql)?;
+        let cards = statement
+            .query_map([sibling_group_id], card_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cards)
+    }
+
     pub fn get_deck(&self, id: &str) -> Result<Option<Deck>, CollectionError> {
         let connection = self
             .connection
@@ -872,6 +998,70 @@ impl Collection {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(decks)
     }
+}
+
+/// Per-card outcome returned in input order by [`Collection::create_cards_expanding_occlusion`]
+/// and [`Collection::preview_cards_expanding_occlusion`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum CardBatchOutcome {
+    Created(Card),
+    Duplicate(Card),
+}
+
+fn prepare_cards_expanding_occlusion(
+    deck_id: &str,
+    inputs: Vec<NewCardInput>,
+    now: i64,
+) -> Result<Vec<Vec<Card>>, CollectionError> {
+    inputs
+        .into_iter()
+        .map(|input| {
+            if input.front.trim().is_empty() {
+                return Err(CollectionError::InvalidInput(
+                    "card front must not be blank".into(),
+                ));
+            }
+            let normalized_tags = normalize_user_tags(input.tags);
+            let occlusion_indices = extract_occlusion_indices(&input.front);
+            if occlusion_indices.is_empty() {
+                Ok(vec![Card {
+                    id: Uuid::new_v4().to_string(),
+                    deck_id: deck_id.to_owned(),
+                    front: input.front,
+                    back: input.back,
+                    created_at: now,
+                    updated_at: now,
+                    tags: normalized_tags,
+                    suspended: false,
+                    last_again_at: None,
+                    scheduling: FsrsState::initial(now),
+                    provenance: crate::CardProvenance::default(),
+                    sibling_group_id: None,
+                    cloze_index: None,
+                }])
+            } else {
+                let sibling_group_id = Uuid::new_v4().to_string();
+                Ok(occlusion_indices
+                    .into_iter()
+                    .map(|idx| Card {
+                        id: Uuid::new_v4().to_string(),
+                        deck_id: deck_id.to_owned(),
+                        front: input.front.clone(),
+                        back: input.back.clone(),
+                        created_at: now,
+                        updated_at: now,
+                        tags: normalized_tags.clone(),
+                        suspended: false,
+                        last_again_at: None,
+                        scheduling: FsrsState::initial(now),
+                        provenance: crate::CardProvenance::default(),
+                        sibling_group_id: Some(sibling_group_id.clone()),
+                        cloze_index: Some(idx),
+                    })
+                    .collect())
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn prepare_cards(
@@ -981,6 +1171,26 @@ pub(crate) fn find_exact_card(
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query(params![deck_id, front, back, tags_json])?;
     rows.next()?.map(card_from_row).transpose()
+}
+
+fn find_exact_cards(
+    connection: &Connection,
+    deck_id: &str,
+    front: &str,
+    back: &str,
+    tags_json: &str,
+) -> rusqlite::Result<Vec<Card>> {
+    let sql = format!(
+        "SELECT {CARD_COLUMNS}
+         FROM cards
+         WHERE deck_id = ?1 AND front = ?2 AND back = ?3 AND tags_json = ?4
+         ORDER BY COALESCE(cloze_index, 0), created_at, rowid"
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let cards = statement
+        .query_map(params![deck_id, front, back, tags_json], card_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(cards)
 }
 
 pub(crate) fn update_card_row(

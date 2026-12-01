@@ -1,6 +1,8 @@
 mod cli;
 mod commands;
 mod deck_cmd;
+mod media_cmd;
+mod occlusion_cmd;
 mod output;
 mod sync_cmd;
 mod terminal;
@@ -13,7 +15,7 @@ use rem_core::Collection;
 
 use crate::cli::{
     requested_command, requests_json, CardArgs, CardCommand, Cli, Command, DeckArgs, DeckCommand,
-    DraftArgs, DraftCommand, OutputFormat, SyncCommand,
+    DraftArgs, DraftCommand, MediaArgs, MediaCommand, OutputFormat, SyncCommand,
 };
 use crate::output::{
     database_path, write_json, CliError, ErrorBody, ErrorEnvelope, OUTPUT_VERSION,
@@ -76,19 +78,43 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }) => deck_cmd::create_deck(&collection, args),
         Command::Card(CardArgs {
             command: CardCommand::Add(args),
-        }) => commands::add_card(&collection, args),
+        }) => commands::add_card(&collection, *args),
         Command::Card(CardArgs {
             command: CardCommand::Search(args),
         }) => commands::search_cards(&collection, args),
+        Command::Card(CardArgs {
+            command: CardCommand::Occlude(args),
+        }) => occlusion_cmd::occlude_card(&collection, *args),
+        Command::Card(CardArgs {
+            command: CardCommand::Show(args),
+        }) => occlusion_cmd::show_card(&collection, args),
+        Command::Card(CardArgs {
+            command: CardCommand::Update(args),
+        }) => occlusion_cmd::update_card(&collection, *args),
         Command::Draft(DraftArgs {
             command: DraftCommand::Add(args),
         }) => commands::add_draft(&collection, *args),
+        Command::Draft(DraftArgs {
+            command: DraftCommand::Occlude(args),
+        }) => occlusion_cmd::occlude_draft(&collection, *args),
         Command::Draft(DraftArgs {
             command: DraftCommand::List(args),
         }) => commands::list_drafts(&collection, args.output),
         Command::Draft(DraftArgs {
             command: DraftCommand::Review(args),
         }) => terminal::review_drafts(&collection, args),
+        Command::Media(MediaArgs {
+            command: MediaCommand::Add(args),
+        }) => media_cmd::add_media(&collection, args),
+        Command::Media(MediaArgs {
+            command: MediaCommand::List(args),
+        }) => media_cmd::list_media(&collection, args),
+        Command::Media(MediaArgs {
+            command: MediaCommand::Export(args),
+        }) => media_cmd::export_media(&collection, args),
+        Command::Media(MediaArgs {
+            command: MediaCommand::Sweep(args),
+        }) => media_cmd::sweep_media(&collection, args),
         Command::Study(args) => terminal::study(&collection, args),
         Command::Import(args) => commands::import_apkg(&collection, args),
         Command::Sync(args) => match args.command {

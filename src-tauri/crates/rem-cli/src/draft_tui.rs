@@ -9,7 +9,8 @@ use ratatui::{
     Frame,
 };
 use rem_core::{
-    CardDraft, Collection, CollectionError, DraftDecision, DraftResolution, NewCardInput,
+    has_image_occlusion, strip_occlusion_markup, CardDraft, Collection, CollectionError,
+    DraftDecision, DraftResolution, NewCardInput,
 };
 
 use crate::editor::{format_draft_for_editor, parse_draft_from_editor};
@@ -497,8 +498,18 @@ fn draft_content_lines(app: &DraftApp) -> Vec<Line<'static>> {
         lines.push(Line::default());
     }
 
-    lines.push(section_label("QUESTION (TRY BEFORE REVEAL)"));
-    lines.extend(markdown_lines(&edit.front));
+    if has_image_occlusion(&edit.front) {
+        lines.push(section_label("IMAGE OCCLUSION DRAFT"));
+        lines.push(Line::from(Span::styled(
+            "Visual Image Occlusion draft — accepting expands each mask group into sibling cards.",
+            Style::default().fg(Color::DarkGray),
+        )));
+        lines.push(Line::default());
+        lines.extend(markdown_lines(&strip_occlusion_markup(&edit.front)));
+    } else {
+        lines.push(section_label("QUESTION (TRY BEFORE REVEAL)"));
+        lines.extend(markdown_lines(&edit.front));
+    }
 
     if app.revealed() {
         lines.push(Line::default());

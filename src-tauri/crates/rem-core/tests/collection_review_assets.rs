@@ -155,3 +155,57 @@ fn assets_are_content_addressed_deduplicated_and_swept_by_card_references() {
     assert_eq!(collection.get_asset(&used.hash).unwrap(), Some(used));
     assert_eq!(collection.get_asset(&orphan.hash).unwrap(), None);
 }
+
+#[test]
+fn asset_summaries_detect_mime_and_respect_cards_drafts_and_outbox_references() {
+    let (_temp, collection) = collection();
+    let deck = collection.create_deck("Media", 100).unwrap();
+
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+    assert_eq!(rem_core::detect_media_mime("a.bin", &png), "image/png");
+    assert_eq!(rem_core::detect_media_mime("a.bin", svg), "image/svg+xml");
+
+    let a1 = collection.put_asset(&png, "image/png", 110).unwrap();
+    let a2 = collection.put_asset(svg, "image/svg+xml", 120).unwrap();
+    let a3 = collection.put_asset(&[9, 9], "image/png", 130).unwrap();
+
+    assert!(collection.has_asset(&a1.hash).unwrap());
+    assert!(!collection.has_asset(&"0".repeat(64)).unwrap());
+
+    collection
+        .create_card(
+            &deck.id,
+            &format!("![](asset:{})", a1.hash),
+            "",
+            vec![],
+            140,
+        )
+        .unwrap();
+    collection
+        .propose_drafts(
+            &deck.id,
+            vec![rem_core::NewDraftInput {
+                front: format!("![](asset:{})", a2.hash),
+                back: String::new(),
+                tags: vec![],
+                rationale: None,
+                sources: vec![],
+            }],
+            rem_core::ProposalMetadata::default(),
+            150,
+            rem_core::ProposalMode::Create,
+        )
+        .unwrap();
+
+    let all = collection.list_assets().unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().find(|a| a.hash == a1.hash).unwrap().referenced);
+    assert!(all.iter().find(|a| a.hash == a2.hash).unwrap().referenced);
+    assert!(!all.iter().find(|a| a.hash == a3.hash).unwrap().referenced);
+
+    let orphans = collection.orphan_asset_summaries().unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].hash, a3.hash);
+    assert_eq!(orphans[0].size_bytes, 2);
+}

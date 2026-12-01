@@ -22,6 +22,7 @@ mod sync_store;
 mod tags;
 
 pub use apkg::{ApkgImportPreview, ApkgImportResult};
+pub use asset_store::{detect_media_mime, sha256_hex, AssetSummary, MAX_ASSET_BYTES};
 pub use backup::{parse_backup_json, BackupPreview};
 pub use cloze::{
     extract_cloze_indices, has_cloze_deletions, render_cloze_answer, render_cloze_question,
@@ -43,9 +44,11 @@ pub use models::{
     TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
 };
 pub use occlusion::{
-    extract_occlusion_indices, has_image_occlusion, parse_occlusion_blocks, parse_occlusion_json,
-    serialize_occlusion_block, strip_occlusion_markup, OcclusionBlock, OcclusionBlockSpan,
-    OcclusionMask, OcclusionMode, OcclusionShapeType, MAX_OCCLUSION_MASKS, OCCLUSION_FENCE_LANG,
+    compose_occlusion_document, extract_occlusion_indices, has_image_occlusion, is_valid_asset_ref,
+    parse_occlusion_blocks, parse_occlusion_json, sanitize_header_before_occlusion,
+    serialize_occlusion_block, strip_occlusion_markup, validate_occlusion_block, OcclusionBlock,
+    OcclusionBlockSpan, OcclusionMask, OcclusionMode, OcclusionShapeType, MAX_OCCLUSION_MASKS,
+    OCCLUSION_FENCE_LANG,
 };
 pub use rem_sync_reduce::{
     CompactedSnapshot, ReduceError, ReducerOpEnvelope, SnapshotCard, SnapshotDeck, SnapshotReducer,
@@ -61,7 +64,7 @@ pub use stats::{
     CollectionStats, DailyActivity, DailyCount, DeckStatsEntry, DeckTodaySummary, ForecastDay,
     GradeCounts, TodaySummary,
 };
-pub use store::validate_deck_color;
+pub use store::{validate_deck_color, CardBatchOutcome};
 pub use study::{
     compute_study_next_states, CustomStudyMode, CustomStudyRequest, StudyGradeOutcome,
     StudyNextStates, StudyRequest, StudySession, StudyView,

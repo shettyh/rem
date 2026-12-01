@@ -1,0 +1,1022 @@
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use ratatui::{backend::TestBackend, Terminal};
+use rem_cli::draft_tui::{draw_draft, DraftApp};
+use rem_core::{
+    has_image_occlusion, parse_occlusion_blocks, sha256_hex, Collection, Deck, DraftDecision,
+    DraftResolution, Grade, NewCardInput, StudyRequest, StudySession,
+};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+const PNG_A: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03,
+];
+const PNG_B: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB, 0xCC,
+];
+const MP3_SAMPLE: &[u8] = b"ID3\x03\x00\x00\x00\x00\x00\x00hello-audio";
+
+fn rem(database: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rem"));
+    command.env("REM_DATABASE_PATH", database);
+    command
+}
+
+fn run(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .output()
+        .expect("rem process should run")
+}
+
+fn run_with_stdin(command: &mut Command, input: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("rem process should start");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().expect("rem process should finish")
+}
+
+fn stdout_json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).expect("stdout should be one JSON object")
+}
+
+fn database(temp: &TempDir) -> std::path::PathBuf {
+    temp.path().join("collection.sqlite3")
+}
+
+fn seed_deck(database: &Path, name: &str, now: i64) -> Deck {
+    Collection::open(database)
+        .unwrap()
+        .create_deck(name, now)
+        .unwrap()
+}
+
+fn write_fixture(temp: &TempDir, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = temp.path().join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn media_add_list_export_and_sweep_lifecycle() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "Media", 1);
+    let png_path = write_fixture(&temp, "tcp_header.png", PNG_A);
+    let audio_path = write_fixture(&temp, "pronunciation.mp3", MP3_SAMPLE);
+    let empty_path = write_fixture(&temp, "empty.png", &[]);
+    let unknown_path = write_fixture(&temp, "notes.bin", b"not an image or audio");
+    let expected_hash = sha256_hex(PNG_A);
+
+    // Dry run validates & hashes without writing to SQLite or bumping sync_revision
+    let rev_before = Collection::open(&db).unwrap().sync_revision().unwrap();
+    let dry = run(rem(&db).args([
+        "media",
+        "add",
+        png_path.to_str().unwrap(),
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_json = stdout_json(&dry);
+    assert_eq!(dry_json["version"], 1);
+    assert_eq!(dry_json["command"], "media.add");
+    assert_eq!(dry_json["data"]["dryRun"], true);
+    assert_eq!(dry_json["data"]["status"], "wouldCreate");
+    assert_eq!(dry_json["data"]["asset"]["hash"], expected_hash);
+    assert_eq!(
+        dry_json["data"]["asset"]["ref"],
+        format!("asset:{expected_hash}")
+    );
+    assert_eq!(
+        dry_json["data"]["asset"]["markdown"],
+        format!("![tcp_header](asset:{expected_hash})")
+    );
+    assert!(dry_json["data"]["asset"].get("createdAt").is_none());
+    let col = Collection::open(&db).unwrap();
+    assert_eq!(col.asset_stats().unwrap(), (0, 0));
+    assert_eq!(col.sync_revision().unwrap(), rev_before);
+
+    // Real add persists asset and reports created
+    let added = run(rem(&db).args([
+        "media",
+        "add",
+        png_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let added_json = stdout_json(&added);
+    assert_eq!(added_json["data"]["status"], "created");
+    assert_eq!(added_json["data"]["asset"]["mime"], "image/png");
+    assert_eq!(added_json["data"]["asset"]["sizeBytes"], PNG_A.len());
+    assert!(added_json["data"]["asset"]["createdAt"].is_number());
+
+    // Duplicate add is idempotent and reports existing
+    let dup = run(rem(&db).args(["media", "add", png_path.to_str().unwrap()]));
+    assert!(dup.status.success());
+    assert_eq!(
+        String::from_utf8(dup.stdout).unwrap(),
+        format!(
+            "existing\tasset:{expected_hash}\timage/png\t{}\n",
+            PNG_A.len()
+        )
+    );
+
+    // Audio add emits [Audio: ...] markdown
+    let audio = run(rem(&db).args([
+        "media",
+        "add",
+        audio_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert!(audio.status.success());
+    let audio_json = stdout_json(&audio);
+    let audio_hash = audio_json["data"]["asset"]["hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(audio_json["data"]["asset"]["mime"], "audio/mpeg");
+    assert_eq!(
+        audio_json["data"]["asset"]["markdown"],
+        format!("[Audio: pronunciation.mp3](asset:{audio_hash})")
+    );
+
+    // Empty and unknown files are rejected with exit 3
+    let empty_err = run(rem(&db).args([
+        "media",
+        "add",
+        empty_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(empty_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&empty_err)["error"]["code"], "invalid_input");
+
+    let unknown_err = run(rem(&db).args([
+        "media",
+        "add",
+        unknown_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(unknown_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&unknown_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    // Reference only the PNG from a card so audio remains unused
+    let card_add = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        &deck.id,
+        "--front",
+        &format!("![TCP](asset:{expected_hash})"),
+        "--back",
+        "Header",
+    ]));
+    assert!(card_add.status.success());
+
+    // media list & media list --unused
+    let list = run(rem(&db).args(["media", "list", "--output", "json"]));
+    assert!(list.status.success());
+    let list_json = stdout_json(&list);
+    assert_eq!(list_json["command"], "media.list");
+    assert_eq!(list_json["data"]["totalCount"], 2);
+    assert_eq!(
+        list_json["data"]["totalBytes"],
+        (PNG_A.len() + MP3_SAMPLE.len()) as u64
+    );
+
+    let unused = run(rem(&db).args(["media", "list", "--unused", "--output", "json"]));
+    assert!(unused.status.success());
+    let unused_json = stdout_json(&unused);
+    assert_eq!(unused_json["data"]["totalCount"], 1);
+    assert_eq!(unused_json["data"]["assets"][0]["hash"], audio_hash);
+    assert_eq!(unused_json["data"]["assets"][0]["referenced"], false);
+
+    // Export asset by asset:<hash>, refuse overwrite without --force, allow with --force
+    let export_path = temp.path().join("exported.png");
+    let exported = run(rem(&db).args([
+        "media",
+        "export",
+        &format!("asset:{expected_hash}"),
+        "--to",
+        export_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert!(exported.status.success());
+    assert_eq!(fs::read(&export_path).unwrap(), PNG_A);
+    assert_eq!(stdout_json(&exported)["command"], "media.export");
+
+    let no_force = run(rem(&db).args([
+        "media",
+        "export",
+        &expected_hash,
+        "--to",
+        export_path.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(no_force.status.code(), Some(3));
+    assert_eq!(stdout_json(&no_force)["error"]["code"], "output_exists");
+
+    let forced = run(rem(&db).args([
+        "media",
+        "export",
+        &expected_hash,
+        "--to",
+        export_path.to_str().unwrap(),
+        "--force",
+    ]));
+    assert!(forced.status.success());
+
+    let missing_export = run(rem(&db).args([
+        "media",
+        "export",
+        &"0".repeat(64),
+        "--to",
+        temp.path().join("missing.png").to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(missing_export.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&missing_export)["error"]["code"],
+        "asset_not_found"
+    );
+
+    // Sweep dry-run previews orphan audio without deleting; real sweep removes only orphan
+    let sweep_dry = run(rem(&db).args(["media", "sweep", "--dry-run", "--output", "json"]));
+    assert!(sweep_dry.status.success());
+    let sweep_dry_json = stdout_json(&sweep_dry);
+    assert_eq!(sweep_dry_json["data"]["dryRun"], true);
+    assert_eq!(sweep_dry_json["data"]["removedCount"], 1);
+    assert_eq!(sweep_dry_json["data"]["hashes"], json!([audio_hash]));
+    assert!(Collection::open(&db)
+        .unwrap()
+        .has_asset(&audio_hash)
+        .unwrap());
+
+    let sweep = run(rem(&db).args(["media", "sweep", "--output", "json"]));
+    assert!(sweep.status.success());
+    let sweep_json = stdout_json(&sweep);
+    assert_eq!(sweep_json["data"]["dryRun"], false);
+    assert_eq!(sweep_json["data"]["removedCount"], 1);
+    let col = Collection::open(&db).unwrap();
+    assert!(col.has_asset(&expected_hash).unwrap());
+    assert!(!col.has_asset(&audio_hash).unwrap());
+}
+
+#[test]
+fn card_add_and_draft_add_support_inline_images_json_images_and_reject_missing_assets() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "Anatomy", 1);
+    let img_a = write_fixture(&temp, "heart.png", PNG_A);
+    let img_b = write_fixture(&temp, "valve.png", PNG_B);
+    let audio = write_fixture(&temp, "clip.mp3", MP3_SAMPLE);
+    let hash_a = sha256_hex(PNG_A);
+    let hash_b = sha256_hex(PNG_B);
+
+    // Dry-run image-only front leaves zero assets and zero cards
+    let dry = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        "Anatomy",
+        "--front-image",
+        img_a.to_str().unwrap(),
+        "--back",
+        "Left atrium",
+        "--image-align",
+        "left",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_json = stdout_json(&dry);
+    assert_eq!(
+        dry_json["data"]["cards"],
+        json!([{ "status": "wouldCreate" }])
+    );
+    let col = Collection::open(&db).unwrap();
+    assert_eq!(col.asset_stats().unwrap(), (0, 0));
+    assert!(col.list_cards(&deck.id).unwrap().is_empty());
+
+    // Real image-only front + back-image persists assets and markdown with #left alignment
+    let created = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        "Anatomy",
+        "--front-image",
+        img_a.to_str().unwrap(),
+        "--back",
+        "Mitral valve",
+        "--back-image",
+        img_b.to_str().unwrap(),
+        "--image-align",
+        "left",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let card_id = stdout_json(&created)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card = Collection::open(&db)
+        .unwrap()
+        .get_card(&card_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.front, format!("![heart](asset:{hash_a}#left)"));
+    assert_eq!(
+        card.back,
+        format!("Mitral valve\n\n![valve](asset:{hash_b}#left)")
+    );
+
+    // Non-image passed to --front-image fails cleanly with exit 3
+    let bad_img = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        "Anatomy",
+        "--front-image",
+        audio.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(bad_img.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&bad_img)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    // Fabricated asset:<sha256> not in collection is rejected with exit 3
+    let fake_hash = "f".repeat(64);
+    let fabricated = run(rem(&db).args([
+        "draft",
+        "add",
+        "--deck",
+        "Anatomy",
+        "--front",
+        &format!("![fake](asset:{fake_hash})"),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(fabricated.status.code(), Some(3));
+    assert_eq!(stdout_json(&fabricated)["error"]["code"], "asset_not_found");
+
+    // Failing JSON batch leaves zero orphan assets from earlier items in the batch
+    let img_c = write_fixture(
+        &temp,
+        "orphan_candidate.png",
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 9, 9],
+    );
+    let hash_c = sha256_hex(&fs::read(&img_c).unwrap());
+    let bad_batch = json!([
+        {
+            "front": "Valid with image",
+            "frontImages": [{ "path": img_c.to_str().unwrap(), "alt": "Diagram", "align": "right" }]
+        },
+        {
+            "front": "   "
+        }
+    ])
+    .to_string();
+    let failed = run_with_stdin(
+        rem(&db).args([
+            "draft",
+            "add",
+            "--deck",
+            "Anatomy",
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &bad_batch,
+    );
+    assert_eq!(failed.status.code(), Some(3));
+    assert!(!Collection::open(&db).unwrap().has_asset(&hash_c).unwrap());
+    assert!(Collection::open(&db)
+        .unwrap()
+        .list_drafts()
+        .unwrap()
+        .is_empty());
+
+    // Valid draft JSON with frontImages object spec succeeds
+    let good_draft = json!({
+        "frontImages": [{ "path": img_c.to_str().unwrap(), "alt": "Custom Alt", "align": "right" }],
+        "back": "Answer",
+        "tags": ["anatomy"]
+    })
+    .to_string();
+    let draft_ok = run_with_stdin(
+        rem(&db).args([
+            "draft",
+            "add",
+            "--deck",
+            "Anatomy",
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &good_draft,
+    );
+    assert!(
+        draft_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&draft_ok.stderr)
+    );
+    let drafts = Collection::open(&db).unwrap().list_drafts().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(
+        drafts[0].front,
+        format!("![Custom Alt](asset:{hash_c}#right)")
+    );
+}
+
+#[test]
+fn card_occlude_and_json_occlusion_expand_siblings_deduplicate_and_enqueue_cloud_sync() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let col = Collection::open(&db).unwrap();
+    let deck = col.create_deck("Systems::Networking", 1).unwrap();
+    col.enable_cloud_sync("https://sync.example.com", "acct-1", 2)
+        .unwrap();
+    let outbox_before = col.pending_outbox_count().unwrap();
+    drop(col);
+
+    let img_path = write_fixture(&temp, "tcp.png", PNG_A);
+    let expected_hash = sha256_hex(PNG_A);
+
+    // Dry run writes zero assets and zero cards, previews 2 sibling cards (grouped mask 1 + mask 2)
+    let dry = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Systems::Networking",
+        "--image",
+        img_path.to_str().unwrap(),
+        "--mode",
+        "hide-one",
+        "--header",
+        "## TCP Header",
+        "--footer",
+        "RFC 9293",
+        "--mask",
+        "1:rect:0.05,0.10,0.40,0.15:Source Port: 16 bits",
+        "--mask",
+        "1:ellipse:0.55,0.10,0.40,0.15:Dest Port",
+        "--mask",
+        "2:0.05,0.35,0.90,0.15:Sequence Number",
+        "--back",
+        "Transport layer header",
+        "--tag",
+        "tcp",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_json = stdout_json(&dry);
+    assert_eq!(dry_json["command"], "card.occlude");
+    assert_eq!(dry_json["data"]["dryRun"], true);
+    assert!(dry_json["data"].get("siblingGroupId").is_none());
+    assert_eq!(dry_json["data"]["block"]["mode"], "hide-one");
+    assert_eq!(dry_json["data"]["block"]["alt"], "TCP Header");
+    assert_eq!(
+        dry_json["data"]["block"]["masks"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        dry_json["data"]["block"]["masks"][0]["label"],
+        "Source Port: 16 bits"
+    );
+    assert_eq!(
+        dry_json["data"]["cards"],
+        json!([
+            { "clozeIndex": 1, "status": "wouldCreate" },
+            { "clozeIndex": 2, "status": "wouldCreate" }
+        ])
+    );
+    let col = Collection::open(&db).unwrap();
+    assert_eq!(col.asset_stats().unwrap(), (0, 0));
+    assert!(col.list_cards(&deck.id).unwrap().is_empty());
+    drop(col);
+
+    // Real creation persists asset, creates 2 sibling cards, and enqueues 2 CardCreate sync ops
+    let created = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Systems::Networking",
+        "--image",
+        img_path.to_str().unwrap(),
+        "--mode",
+        "hide-one",
+        "--header",
+        "## TCP Header",
+        "--footer",
+        "RFC 9293",
+        "--mask",
+        "1:rect:0.05,0.10,0.40,0.15:Source Port: 16 bits",
+        "--mask",
+        "1:ellipse:0.55,0.10,0.40,0.15:Dest Port",
+        "--mask",
+        "2:0.05,0.35,0.90,0.15:Sequence Number",
+        "--back",
+        "Transport layer header",
+        "--tag",
+        "tcp",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let created_json = stdout_json(&created);
+    let group_id = created_json["data"]["siblingGroupId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card1_id = created_json["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card2_id = created_json["data"]["cards"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(created_json["data"]["cards"][0]["clozeIndex"], 1);
+    assert_eq!(created_json["data"]["cards"][1]["clozeIndex"], 2);
+    assert_eq!(created_json["data"]["cards"][0]["status"], "created");
+    assert_eq!(created_json["data"]["cards"][1]["status"], "created");
+
+    let col = Collection::open(&db).unwrap();
+    assert!(col.has_asset(&expected_hash).unwrap());
+    assert_eq!(col.pending_outbox_count().unwrap(), outbox_before + 2);
+    let cards = col.list_cards(&deck.id).unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(
+        cards[0].sibling_group_id.as_deref(),
+        Some(group_id.as_str())
+    );
+    assert_eq!(
+        cards[1].sibling_group_id.as_deref(),
+        Some(group_id.as_str())
+    );
+    drop(col);
+
+    // Retry with exact same content is a safe duplicate no-op returning existing IDs
+    let retry = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Systems::Networking",
+        "--image",
+        &format!("asset:{expected_hash}"),
+        "--mode",
+        "hide-one",
+        "--header",
+        "## TCP Header",
+        "--footer",
+        "RFC 9293",
+        "--mask",
+        "1:rect:0.05,0.10,0.40,0.15:Source Port: 16 bits",
+        "--mask",
+        "1:ellipse:0.55,0.10,0.40,0.15:Dest Port",
+        "--mask",
+        "2:0.05,0.35,0.90,0.15:Sequence Number",
+        "--back",
+        "Transport layer header",
+        "--tag",
+        "tcp",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    let retry_json = stdout_json(&retry);
+    assert_eq!(
+        retry_json["data"]["cards"],
+        json!([
+            { "id": card1_id, "clozeIndex": 1, "status": "duplicate" },
+            { "id": card2_id, "clozeIndex": 2, "status": "duplicate" }
+        ])
+    );
+
+    // Mixed JSON batch on `rem card add` expands occlusion item into siblings alongside regular card
+    let img_b = write_fixture(&temp, "udp.png", PNG_B);
+    let batch = json!([
+        {
+            "front": "What is UDP?",
+            "back": "Connectionless datagram protocol.",
+            "tags": ["udp"]
+        },
+        {
+            "front": "UDP Header",
+            "back": "8-byte fixed header",
+            "tags": ["udp"],
+            "occlusion": {
+                "image": img_b.to_str().unwrap(),
+                "mode": "hide-all",
+                "masks": [
+                    { "id": 1, "type": "rect", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5, "label": "Src Port" },
+                    { "id": 2, "type": "rect", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5, "label": "Dst Port" }
+                ]
+            }
+        }
+    ])
+    .to_string();
+    let batch_out = run_with_stdin(
+        rem(&db).args([
+            "card",
+            "add",
+            "--deck",
+            &deck.id,
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &batch,
+    );
+    assert!(
+        batch_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch_out.stderr)
+    );
+    let batch_json = stdout_json(&batch_out);
+    let outcomes = batch_json["data"]["cards"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes[0].get("clozeIndex").is_none());
+    assert!(outcomes[0].get("siblingGroupId").is_none());
+    assert_eq!(outcomes[1]["clozeIndex"], 1);
+    assert_eq!(outcomes[2]["clozeIndex"], 2);
+    assert_eq!(outcomes[1]["siblingGroupId"], outcomes[2]["siblingGroupId"]);
+}
+
+#[test]
+fn draft_occlude_and_json_occlusion_expand_on_accept_and_render_clean_tui_preview() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "Biology", 1);
+    let img = write_fixture(&temp, "cell.png", PNG_A);
+
+    let masks_json = json!([
+        { "id": 1, "type": "ellipse", "x": 0.2, "y": 0.2, "w": 0.3, "h": 0.3, "label": "Nucleus" },
+        { "id": 2, "type": "rect", "x": 0.6, "y": 0.6, "w": 0.2, "h": 0.2, "label": "Mitochondria" }
+    ])
+    .to_string();
+
+    // Create occlusion draft via `rem draft occlude --masks-json -`
+    let created = run_with_stdin(
+        rem(&db).args([
+            "draft",
+            "occlude",
+            "--deck",
+            "Biology",
+            "--image",
+            img.to_str().unwrap(),
+            "--masks-json",
+            "-",
+            "--header",
+            "Animal Cell",
+            "--alt",
+            "Eukaryotic Cell",
+            "--back",
+            "Organelles",
+            "--tag",
+            "biology",
+            "--rationale",
+            "Core diagram",
+            "--source",
+            "textbook:ch3",
+            "--producer",
+            "agent",
+            "--output",
+            "json",
+        ]),
+        &masks_json,
+    );
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let created_json = stdout_json(&created);
+    assert_eq!(created_json["command"], "draft.occlude");
+    assert_eq!(created_json["data"]["draft"]["status"], "created");
+    assert_eq!(created_json["data"]["block"]["alt"], "Eukaryotic Cell");
+
+    // `rem draft list` text preview never leaks raw JSON fence
+    let list_text = run(rem(&db).args(["draft", "list"]));
+    assert!(list_text.status.success());
+    let text_out = String::from_utf8(list_text.stdout).unwrap();
+    assert!(text_out.contains("Animal Cell"));
+    assert!(!text_out.contains("```rem-occlusion"));
+
+    // Draft TUI renders occlusion placeholder instead of raw JSON
+    let col = Collection::open(&db).unwrap();
+    let app = DraftApp::start(&col, None).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| draw_draft(frame, &app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut rendered = String::new();
+    for y in 0..24 {
+        for x in 0..80 {
+            rendered.push_str(buffer[(x, y)].symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(rendered.contains("IMAGE OCCLUSION DRAFT"), "{rendered}");
+    assert!(
+        rendered.contains("[Image occlusion: Eukaryotic Cell]"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("\"masks\""), "{rendered}");
+
+    // Accepting the draft expands it into 2 sibling occlusion cards
+    let draft = col.list_drafts().unwrap().into_iter().next().unwrap();
+    let resolution = col
+        .resolve_draft(
+            &draft.id,
+            draft.revision,
+            DraftDecision::Accept {
+                deck_id: deck.id.clone(),
+                card: NewCardInput {
+                    front: draft.front.clone(),
+                    back: draft.back.clone(),
+                    tags: draft.tags.clone(),
+                },
+            },
+            100,
+        )
+        .unwrap();
+    assert!(matches!(resolution, DraftResolution::Accepted(_)));
+    let cards = col.list_cards(&deck.id).unwrap();
+    assert_eq!(cards.len(), 2);
+    assert!(has_image_occlusion(&cards[0].front));
+    assert_eq!(cards[0].sibling_group_id, cards[1].sibling_group_id);
+}
+
+#[test]
+fn card_show_search_and_update_handle_occlusion_siblings_and_reject_invalid_conversions() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "CPUs", 1);
+    let img_a = write_fixture(&temp, "pipeline.png", PNG_A);
+    let img_b = write_fixture(&temp, "pipeline_v2.png", PNG_B);
+    let hash_b = sha256_hex(PNG_B);
+
+    // Create a 2-mask occlusion note
+    let occ = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "CPUs",
+        "--image",
+        img_a.to_str().unwrap(),
+        "--mask",
+        "1:rect:0.1,0.1,0.2,0.2:Fetch",
+        "--mask",
+        "2:rect:0.4,0.1,0.2,0.2:Decode",
+        "--header",
+        "RISC Pipeline",
+        "--back",
+        "5 stages",
+        "--tag",
+        "arch",
+        "--output",
+        "json",
+    ]));
+    assert!(occ.status.success());
+    let occ_json = stdout_json(&occ);
+    let card1_id = occ_json["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // `rem card show` returns parsed occlusion block, asset metadata, and siblings
+    let show = run(rem(&db).args(["card", "show", &card1_id, "--output", "json"]));
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let show_json = stdout_json(&show);
+    assert_eq!(show_json["command"], "card.show");
+    assert_eq!(show_json["data"]["deck"]["name"], "CPUs");
+    assert_eq!(show_json["data"]["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        show_json["data"]["occlusionBlocks"][0]["masks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(show_json["data"]["siblings"].as_array().unwrap().len(), 2);
+
+    // Missing card returns exit 3 (`card_not_found`)
+    let missing_show = run(rem(&db).args(["card", "show", "missing-id", "--output", "json"]));
+    assert_eq!(missing_show.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&missing_show)["error"]["code"],
+        "card_not_found"
+    );
+
+    // `rem card search` finds occlusion card by header/label and strips fence in text mode
+    let search = run(rem(&db).args(["card", "search", "RISC"]));
+    assert!(search.status.success());
+    let search_text = String::from_utf8(search.stdout).unwrap();
+    assert!(search_text.contains("RISC Pipeline"));
+    assert!(!search_text.contains("```rem-occlusion"));
+
+    // Grade card #1 so it has review history, then update note to drop #1 & #2 and add #3 + swap image:
+    // #1 (reviewed) is auto-suspended, #2 (unreviewed) is deleted, #3 is created!
+    {
+        let col = Collection::open(&db).unwrap();
+        let review_now = col.get_card(&card1_id).unwrap().unwrap().created_at + 1_000;
+        let mut session = StudySession::start(
+            &col,
+            StudyRequest {
+                deck_id: Some(deck.id.clone()),
+                custom: None,
+            },
+            review_now,
+        )
+        .unwrap();
+        session.reveal(review_now + 10).unwrap();
+        session.grade(&col, Grade::Easy, review_now + 20).unwrap();
+    }
+
+    let updated = run(rem(&db).args([
+        "card",
+        "update",
+        &card1_id,
+        "--image",
+        img_b.to_str().unwrap(),
+        "--mode",
+        "hide-one",
+        "--header",
+        "RISC-V Pipeline",
+        "--mask",
+        "3:ellipse:0.7,0.1,0.2,0.2:Execute",
+        "--back",
+        "Updated stages",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    let updated_json = stdout_json(&updated);
+    assert_eq!(updated_json["command"], "card.update");
+    assert_eq!(
+        updated_json["data"]["occlusionBlocks"][0]["image"],
+        format!("asset:{hash_b}")
+    );
+    assert_eq!(
+        updated_json["data"]["occlusionBlocks"][0]["alt"],
+        "RISC-V Pipeline"
+    );
+
+    let col = Collection::open(&db).unwrap();
+    let cards_after = col.list_cards(&deck.id).unwrap();
+    assert_eq!(cards_after.len(), 2);
+    let c1 = cards_after
+        .iter()
+        .find(|c| c.cloze_index == Some(1))
+        .unwrap();
+    let c3 = cards_after
+        .iter()
+        .find(|c| c.cloze_index == Some(3))
+        .unwrap();
+    assert!(c1.suspended);
+    assert!(!c3.suspended);
+    assert_eq!(
+        parse_occlusion_blocks(&c3.front)[0].block.mode,
+        rem_core::OcclusionMode::HideOne
+    );
+
+    // Non-occlusion card rejects occlusion update flags with exit 3
+    let plain = col
+        .create_card(
+            &deck.id,
+            "Plain front",
+            "Plain back",
+            vec!["plain".into()],
+            2_000,
+        )
+        .unwrap();
+    drop(col);
+
+    let rejected = run(rem(&db).args([
+        "card", "update", &plain.id, "--mode", "hide-one", "--output", "json",
+    ]));
+    assert_eq!(rejected.status.code(), Some(3));
+    assert_eq!(stdout_json(&rejected)["error"]["code"], "invalid_input");
+
+    // Plain card update with --front-image and --clear-tags works cleanly
+    let plain_updated = run(rem(&db).args([
+        "card",
+        "update",
+        &plain.id,
+        "--front-image",
+        img_a.to_str().unwrap(),
+        "--clear-tags",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        plain_updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plain_updated.stderr)
+    );
+    let refreshed = Collection::open(&db)
+        .unwrap()
+        .get_card(&plain.id)
+        .unwrap()
+        .unwrap();
+    assert!(refreshed.front.contains("Plain front"));
+    assert!(refreshed
+        .front
+        .contains(&format!("asset:{}", sha256_hex(PNG_A))));
+    assert!(refreshed.tags.is_empty());
+}
+
+#[test]
+fn json_usage_errors_report_exact_command_names_for_media_and_occlusion_subcommands() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+
+    for (args, expected_cmd) in [
+        (vec!["media", "add", "--output", "json"], "media.add"),
+        (vec!["media", "export", "--output", "json"], "media.export"),
+        (vec!["card", "occlude", "--output", "json"], "card.occlude"),
+        (vec!["card", "show", "--output", "json"], "card.show"),
+        (vec!["card", "update", "--output", "json"], "card.update"),
+        (
+            vec!["draft", "occlude", "--output", "json"],
+            "draft.occlude",
+        ),
+    ] {
+        let out = run(rem(&db).args(&args));
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let body = stdout_json(&out);
+        assert_eq!(body["version"], 1);
+        assert_eq!(body["command"], expected_cmd);
+        assert_eq!(body["error"]["code"], "usage_error");
+    }
+}
