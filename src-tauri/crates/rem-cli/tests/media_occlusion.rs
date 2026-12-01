@@ -1134,3 +1134,250 @@ fn retry_after_allow_duplicate_returns_single_match_or_single_sibling_group() {
         ])
     );
 }
+
+#[test]
+fn adversarial_edge_cases_for_media_export_draft_atomicity_and_occlusion_updates() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "Hardening", 1);
+    let img_a = write_fixture(&temp, "edge.png", PNG_A);
+    let hash_a = sha256_hex(PNG_A);
+
+    // 1. Extensionless "png" and "BM25" text files are rejected by `media add`
+    let extless = write_fixture(&temp, "png", b"definitely not png bytes");
+    let bm_text = write_fixture(&temp, "notes.txt", b"BM25 ranking formula");
+    let extless_err = run(rem(&db).args([
+        "media",
+        "add",
+        extless.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(extless_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&extless_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+    let bm_err = run(rem(&db).args([
+        "media",
+        "add",
+        bm_text.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(bm_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&bm_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    // 2. Non-image/audio --mime override (e.g. text/html) and directories are rejected
+    let html_err = run(rem(&db).args([
+        "media",
+        "add",
+        bm_text.to_str().unwrap(),
+        "--mime",
+        "text/html",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(html_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&html_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+    let dir_err = run(rem(&db).args([
+        "media",
+        "add",
+        temp.path().to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(dir_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&dir_err)["error"]["code"], "invalid_input");
+
+    // 3. `draft occlude` with blank --source leaves ZERO orphan assets and does not bump revision
+    let rev_before = Collection::open(&db).unwrap().sync_revision().unwrap();
+    let bad_source = run(rem(&db).args([
+        "draft",
+        "occlude",
+        "--deck",
+        "Hardening",
+        "--image",
+        img_a.to_str().unwrap(),
+        "--mask",
+        "1:0.1,0.1,0.2,0.2",
+        "--source",
+        "   ",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(bad_source.status.code(), Some(3));
+    let col = Collection::open(&db).unwrap();
+    assert_eq!(col.asset_stats().unwrap(), (0, 0));
+    assert_eq!(col.sync_revision().unwrap(), rev_before);
+    drop(col);
+
+    // 4. Edge-touching mask (x+w=1.0 rounding) + mixed explicit/omitted mask IDs succeed and remain editable
+    let edge = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "Hardening",
+        "--image",
+        img_a.to_str().unwrap(),
+        "--mask",
+        "2:0.50005,0.1,0.49995,0.2:RightEdge",
+        "--mask",
+        "0.1,0.5,0.2,0.2:AutoAssignedId1",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        edge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edge.stderr)
+    );
+    let edge_json = stdout_json(&edge);
+    let cards = edge_json["data"]["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0]["clozeIndex"], 1);
+    assert_eq!(cards[1]["clozeIndex"], 2);
+    let card1_id = cards[0]["id"].as_str().unwrap().to_owned();
+
+    // 5. Updating mode on edge-touching card succeeds (validate_occlusion_block is idempotent)
+    // and --dry-run previews BOTH siblings
+    let dry_upd = run(rem(&db).args([
+        "card",
+        "update",
+        &card1_id,
+        "--mode",
+        "hide-one",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        dry_upd.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_upd.stderr)
+    );
+    assert_eq!(
+        stdout_json(&dry_upd)["data"]["affectedCards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let real_upd = run(rem(&db).args([
+        "card", "update", &card1_id, "--mode", "hide-one", "--output", "json",
+    ]));
+    assert!(
+        real_upd.status.success(),
+        "{}",
+        String::from_utf8_lossy(&real_upd.stderr)
+    );
+
+    // 6. `card update <occ-id> --front` is rejected so siblings are never wiped
+    let clobber_err = run(rem(&db).args([
+        "card",
+        "update",
+        &card1_id,
+        "--front",
+        "Accidental plain title",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(clobber_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&clobber_err)["error"]["code"], "invalid_input");
+    assert_eq!(
+        Collection::open(&db)
+            .unwrap()
+            .list_cards(&deck.id)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 7. `card update <id> --tag leech` is rejected instead of silently wiping tags
+    let leech_tag_err = run(rem(&db).args([
+        "card", "update", &card1_id, "--tag", "leech", "--output", "json",
+    ]));
+    assert_eq!(leech_tag_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&leech_tag_err)["error"]["code"],
+        "invalid_input"
+    );
+
+    // 8. `media export` refuses directories and dangling symlinks without --force
+    let export_dir_err = run(rem(&db).args([
+        "media",
+        "export",
+        &format!("asset:{hash_a}"),
+        "--to",
+        temp.path().to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert_eq!(export_dir_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&export_dir_err)["error"]["code"],
+        "invalid_input"
+    );
+
+    #[cfg(unix)]
+    {
+        let dangling_target = temp.path().join("never_created.png");
+        let dangling_link = temp.path().join("dangling_link.png");
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link).unwrap();
+        let symlink_err = run(rem(&db).args([
+            "media",
+            "export",
+            &hash_a,
+            "--to",
+            dangling_link.to_str().unwrap(),
+            "--output",
+            "json",
+        ]));
+        assert_eq!(symlink_err.status.code(), Some(3));
+        assert_eq!(stdout_json(&symlink_err)["error"]["code"], "output_exists");
+        assert!(!dangling_target.exists());
+    }
+
+    // 9. Trailing backslash in JSON image alt is sanitized so Markdown syntax stays valid
+    let bs_card = json!({
+        "frontImages": [{ "path": img_a.to_str().unwrap(), "alt": "foo\\" }],
+        "back": "ok"
+    })
+    .to_string();
+    let bs_out = run_with_stdin(
+        rem(&db).args([
+            "card",
+            "add",
+            "--deck",
+            &deck.id,
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &bs_card,
+    );
+    assert!(bs_out.status.success());
+    let bs_id = stdout_json(&bs_out)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stored = Collection::open(&db)
+        .unwrap()
+        .get_card(&bs_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.front, format!("![foo](asset:{hash_a})"));
+
+    // 10. `rem study --output json` never emits JSON error envelopes to stdout
+    let study_err = run(rem(&db).args(["study", "--output", "json"]));
+    assert_eq!(study_err.status.code(), Some(2));
+    assert!(study_err.stdout.is_empty());
+}

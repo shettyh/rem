@@ -17,7 +17,7 @@ use crate::cli::{
     UpdateCardArgs,
 };
 use crate::media_cmd::{
-    default_alt_from_path, image_markdown, persist_prepared_assets, read_and_prepare_media,
+    default_alt_from_path, image_markdown, read_and_prepare_media, to_new_asset_inputs,
     validate_referenced_assets, MediaRefSummary, PreparedMedia,
 };
 use crate::output::{
@@ -149,8 +149,18 @@ impl From<CliOcclusionMode> for OcclusionMode {
     }
 }
 
-/// Parse `[id:][rect|ellipse:]x,y,w,h[:label]` into an [`OcclusionMask`].
-pub fn parse_mask_spec(raw: &str, default_id: u32) -> Result<OcclusionMask, CliError> {
+fn validate_no_nested_occlusion(markdown: &str, field: &str) -> Result<(), CliError> {
+    if has_image_occlusion(markdown) {
+        return Err(input_error(
+            "invalid_input",
+            format!("occlusion {field} must not contain a nested rem-occlusion block"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse `[id:][rect|ellipse:]x,y,w,h[:label]` into `(has_explicit_id, OcclusionMask)`.
+fn parse_mask_spec_inner(raw: &str, default_id: u32) -> Result<(bool, OcclusionMask), CliError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(input_error(
@@ -161,6 +171,7 @@ pub fn parse_mask_spec(raw: &str, default_id: u32) -> Result<OcclusionMask, CliE
 
     let mut rest = trimmed;
     let mut id = default_id;
+    let mut has_explicit_id = false;
     let mut shape_type = OcclusionShapeType::Rect;
 
     // 1. Optional leading `<id>:` (segment before first `:` has no `,` and is all ASCII digits).
@@ -183,6 +194,7 @@ pub fn parse_mask_spec(raw: &str, default_id: u32) -> Result<OcclusionMask, CliE
                 ));
             }
             id = parsed_id;
+            has_explicit_id = true;
             rest = after;
         }
     }
@@ -245,15 +257,18 @@ pub fn parse_mask_spec(raw: &str, default_id: u32) -> Result<OcclusionMask, CliE
         Ok(val)
     };
 
-    Ok(OcclusionMask {
-        id,
-        shape_type,
-        x: parse_coord(parts[0], "x")?,
-        y: parse_coord(parts[1], "y")?,
-        w: parse_coord(parts[2], "w")?,
-        h: parse_coord(parts[3], "h")?,
-        label,
-    })
+    Ok((
+        has_explicit_id,
+        OcclusionMask {
+            id,
+            shape_type,
+            x: parse_coord(parts[0], "x")?,
+            y: parse_coord(parts[1], "y")?,
+            w: parse_coord(parts[2], "w")?,
+            h: parse_coord(parts[3], "h")?,
+            label,
+        },
+    ))
 }
 
 pub fn load_masks_from_args(
@@ -300,10 +315,27 @@ pub fn load_masks_from_args(
         ));
     }
 
-    let mut masks = Vec::with_capacity(mask_specs.len());
-    for (idx, spec) in mask_specs.iter().enumerate() {
-        let default_id = (idx + 1) as u32;
-        masks.push(parse_mask_spec(spec, default_id)?);
+    let mut parsed = Vec::with_capacity(mask_specs.len());
+    let mut used_ids = HashSet::new();
+    for spec in mask_specs {
+        let (explicit, mask) = parse_mask_spec_inner(spec, 1)?;
+        if explicit {
+            used_ids.insert(mask.id);
+        }
+        parsed.push((explicit, mask));
+    }
+    let mut next_auto_id: u32 = 1;
+    let mut masks = Vec::with_capacity(parsed.len());
+    for (explicit, mut mask) in parsed {
+        if !explicit {
+            while used_ids.contains(&next_auto_id) {
+                next_auto_id = next_auto_id.saturating_add(1);
+            }
+            mask.id = next_auto_id;
+            used_ids.insert(next_auto_id);
+            next_auto_id = next_auto_id.saturating_add(1);
+        }
+        masks.push(mask);
     }
     Ok(masks)
 }
@@ -331,7 +363,7 @@ pub fn resolve_occlusion_image(
             ));
         }
         let hash = trimmed.strip_prefix("asset:").unwrap();
-        if let Some(existing) = collection.get_asset_summary(hash)? {
+        if let Some(existing) = collection.get_asset_metadata(hash)? {
             if !existing.mime.starts_with("image/") {
                 return Err(input_error(
                     "unsupported_media_type",
@@ -349,6 +381,15 @@ pub fn resolve_occlusion_image(
             });
         }
         if let Some(pending) = pending_assets.iter().find(|asset| asset.hash == hash) {
+            if !pending.mime.starts_with("image/") {
+                return Err(input_error(
+                    "unsupported_media_type",
+                    format!(
+                        "occlusion asset asset:{hash} has MIME '{}', expected image/*",
+                        pending.mime
+                    ),
+                ));
+            }
             return Ok(MediaRefSummary {
                 hash: pending.hash.clone(),
                 asset_ref: format!("asset:{}", pending.hash),
@@ -391,6 +432,8 @@ pub fn build_occlusion_from_json(
     };
     let validated = validate_occlusion_block(&block)?;
     let footer = input.footer.as_deref().unwrap_or("");
+    validate_no_nested_occlusion(header, "header")?;
+    validate_no_nested_occlusion(footer, "footer")?;
     let composed = compose_occlusion_document(header, &validated, footer).map_err(|error| {
         input_error(
             "invalid_input",
@@ -448,6 +491,8 @@ pub fn occlude_card(collection: &Collection, args: OccludeCardArgs) -> Result<()
     let validated = validate_occlusion_block(&raw_block)?;
     let header = args.header.as_deref().unwrap_or("");
     let footer = args.footer.as_deref().unwrap_or("");
+    validate_no_nested_occlusion(header, "header")?;
+    validate_no_nested_occlusion(footer, "footer")?;
     let front = compose_occlusion_document(header, &validated, footer).map_err(|error| {
         input_error(
             "invalid_input",
@@ -483,19 +528,28 @@ pub fn occlude_card(collection: &Collection, args: OccludeCardArgs) -> Result<()
             duplicate_policy,
         )?
     } else {
-        persist_prepared_assets(collection, &pending_assets, now)?;
-        collection.create_cards_expanding_occlusion(&deck.id, vec![input], now, duplicate_policy)?
+        let asset_inputs = to_new_asset_inputs(&pending_assets);
+        collection.create_cards_expanding_occlusion_with_assets(
+            &deck.id,
+            vec![input],
+            &asset_inputs,
+            now,
+            duplicate_policy,
+        )?
     };
 
-    let sibling_group_id = if args.dry_run {
-        None
-    } else {
-        batch_outcomes.first().and_then(|outcome| match outcome {
-            CardBatchOutcome::Created(card) | CardBatchOutcome::Duplicate(card) => {
-                card.sibling_group_id.clone()
-            }
-        })
-    };
+    let sibling_group_id = batch_outcomes.first().and_then(|outcome| match outcome {
+        CardBatchOutcome::Created(card) => (!args.dry_run)
+            .then_some(card.sibling_group_id.clone())
+            .flatten(),
+        CardBatchOutcome::Duplicate(card) => {
+            let is_existing =
+                !args.dry_run || collection.get_card(&card.id).ok().flatten().is_some();
+            is_existing
+                .then_some(card.sibling_group_id.clone())
+                .flatten()
+        }
+    });
 
     let mut cards = Vec::with_capacity(batch_outcomes.len());
     for outcome in batch_outcomes {
@@ -580,6 +634,8 @@ pub fn occlude_draft(collection: &Collection, args: OccludeDraftArgs) -> Result<
     let validated = validate_occlusion_block(&raw_block)?;
     let header = args.header.as_deref().unwrap_or("");
     let footer = args.footer.as_deref().unwrap_or("");
+    validate_no_nested_occlusion(header, "header")?;
+    validate_no_nested_occlusion(footer, "footer")?;
     let front = compose_occlusion_document(header, &validated, footer).map_err(|error| {
         input_error(
             "invalid_input",
@@ -591,6 +647,15 @@ pub fn occlude_draft(collection: &Collection, args: OccludeDraftArgs) -> Result<
         .next()
         .map(|span| span.block)
         .unwrap_or(validated);
+
+    for locator in &args.sources {
+        if locator.trim().is_empty() {
+            return Err(rem_core::CollectionError::InvalidInput(
+                "draft source locator must not be blank".into(),
+            )
+            .into());
+        }
+    }
 
     validate_referenced_assets(collection, &front, &pending_hashes)?;
     validate_referenced_assets(collection, &back, &pending_hashes)?;
@@ -614,23 +679,23 @@ pub fn occlude_draft(collection: &Collection, args: OccludeDraftArgs) -> Result<
     let mode = if args.dry_run {
         ProposalMode::Preview
     } else {
-        persist_prepared_assets(collection, &pending_assets, now)?;
         ProposalMode::Create
     };
-    let result = collection.propose_drafts(
+    let asset_inputs = if args.dry_run {
+        Vec::new()
+    } else {
+        to_new_asset_inputs(&pending_assets)
+    };
+    let result = collection.propose_drafts_with_assets(
         &deck.id,
         vec![input],
         ProposalMetadata {
             proposed_by: args.producer,
         },
+        &asset_inputs,
         now,
         mode,
     )?;
-    let existing_draft_ids = collection
-        .list_drafts()?
-        .into_iter()
-        .map(|draft| draft.id)
-        .collect::<HashSet<_>>();
     let outcome = result
         .outcomes
         .into_iter()
@@ -646,7 +711,7 @@ pub fn occlude_draft(collection: &Collection, args: OccludeDraftArgs) -> Result<
             },
         },
         DraftProposalOutcome::DuplicateDraft(draft) => DraftOutcome {
-            id: existing_draft_ids.contains(&draft.id).then_some(draft.id),
+            id: Some(draft.id),
             status: "duplicateDraft",
         },
         DraftProposalOutcome::DuplicateCard(card) => DraftOutcome {
@@ -698,7 +763,7 @@ pub fn show_card(collection: &Collection, args: ShowCardArgs) -> Result<(), CliE
 
     let mut assets = Vec::new();
     for hash in hashes {
-        if let Some(summary) = collection.get_asset_summary(&hash)? {
+        if let Some(summary) = collection.get_asset_metadata(&hash)? {
             assets.push(MediaRefSummary {
                 hash: summary.hash.clone(),
                 asset_ref: format!("asset:{}", summary.hash),
@@ -923,6 +988,8 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
         }
         let header = args.header.unwrap_or(old_header);
         let footer = args.footer.unwrap_or(old_footer);
+        validate_no_nested_occlusion(&header, "header")?;
+        validate_no_nested_occlusion(&footer, "footer")?;
         let validated = validate_occlusion_block(&block)?;
         compose_occlusion_document(&header, &validated, &footer).map_err(|error| {
             input_error(
@@ -931,6 +998,12 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
             )
         })?
     } else if has_text_front_flags {
+        if is_existing_occlusion_sibling && (args.front.is_some() || args.front_file.is_some()) {
+            return Err(input_error(
+                "invalid_input",
+                "cannot replace --front/--front-file directly on an Image Occlusion card; use --header, --footer, --image, --mode, --mask, --masks-json, or --alt instead".into(),
+            ));
+        }
         let base_front = if args.front.is_some() || args.front_file.is_some() {
             read_optional_markdown(args.front, args.front_file, "front")?
         } else {
@@ -981,7 +1054,14 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
     let new_user_tags = if args.clear_tags {
         Vec::new()
     } else if !args.tags.is_empty() {
-        normalize_user_tags(args.tags)
+        let normalized = normalize_user_tags(args.tags);
+        if normalized.is_empty() {
+            return Err(input_error(
+                "invalid_input",
+                "provided --tag values contain no valid user tags (use --clear-tags to remove all user tags)".into(),
+            ));
+        }
+        normalized
     } else {
         normalize_user_tags(existing.tags.clone())
     };
@@ -994,26 +1074,44 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
         .map(|span| span.block)
         .collect();
 
+    let now = now_millis();
     let (updated_card, affected_cards) = if args.dry_run {
-        let mut preview = existing.clone();
-        preview.front = new_front;
-        preview.back = new_back;
-        let had_leech = existing.tags.iter().any(|t| t == "leech");
-        let mut merged = new_user_tags;
-        if had_leech {
-            merged.insert(0, "leech".into());
-        }
-        preview.tags = merged;
-        (preview.clone(), vec![preview])
-    } else {
-        let now = now_millis();
-        persist_prepared_assets(collection, &pending_assets, now)?;
         if existing.sibling_group_id.is_some() && existing.cloze_index.is_some() {
-            let affected = collection.update_cloze_note(
+            let affected = collection.preview_update_cloze_note(
                 &existing.id,
                 &new_front,
                 &new_back,
                 new_user_tags,
+                now,
+            )?;
+            let primary = affected
+                .iter()
+                .find(|c| c.id == existing.id)
+                .cloned()
+                .or_else(|| affected.first().cloned())
+                .unwrap_or(existing);
+            (primary, affected)
+        } else {
+            let mut preview = existing.clone();
+            preview.front = new_front;
+            preview.back = new_back;
+            let had_leech = existing.tags.iter().any(|t| t == "leech");
+            let mut merged = new_user_tags;
+            if had_leech {
+                merged.insert(0, "leech".into());
+            }
+            preview.tags = merged;
+            (preview.clone(), vec![preview])
+        }
+    } else {
+        let asset_inputs = to_new_asset_inputs(&pending_assets);
+        if existing.sibling_group_id.is_some() && existing.cloze_index.is_some() {
+            let affected = collection.update_cloze_note_with_assets(
+                &existing.id,
+                &new_front,
+                &new_back,
+                new_user_tags,
+                &asset_inputs,
                 now,
             )?;
             let primary = affected
@@ -1029,7 +1127,7 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
             if had_leech {
                 merged.insert(0, "leech".into());
             }
-            collection.update_card(
+            collection.update_card_with_assets(
                 &existing.id,
                 CardPatch {
                     front: Some(new_front),
@@ -1037,6 +1135,7 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
                     tags: Some(merged),
                     ..CardPatch::default()
                 },
+                &asset_inputs,
                 now,
             )?;
             let refreshed = collection.get_card(&existing.id)?.unwrap_or(existing);

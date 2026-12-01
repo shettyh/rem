@@ -219,3 +219,121 @@ fn asset_summaries_detect_mime_and_respect_cards_drafts_and_outbox_references() 
     assert_eq!(orphans[0].hash, a3.hash);
     assert_eq!(orphans[0].size_bytes, 2);
 }
+
+#[test]
+fn detect_media_mime_handles_extensionless_bmp_and_svg_edge_cases() {
+    // Extensionless filenames and dotfiles must not match by basename
+    assert_eq!(
+        rem_core::detect_media_mime("png", b"definitely not a png"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        rem_core::detect_media_mime(".png", b"definitely not a png"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        rem_core::detect_media_mime("mp3", b"not audio"),
+        "application/octet-stream"
+    );
+
+    // 2-byte "BM" plain text must NOT be misclassified as BMP, while a real BMP header is
+    assert_eq!(
+        rem_core::detect_media_mime("notes.txt", b"BM25 scoring formula"),
+        "application/octet-stream"
+    );
+    let mut valid_bmp = vec![0u8; 54];
+    valid_bmp[0..2].copy_from_slice(b"BM");
+    valid_bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+    valid_bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+    valid_bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+    assert_eq!(
+        rem_core::detect_media_mime("a.bin", &valid_bmp),
+        "image/bmp"
+    );
+
+    // SVG detection: leading comments & DOCTYPE work; non-SVG tags and commented <svg> do not
+    assert_eq!(
+        rem_core::detect_media_mime(
+            "a.bin",
+            b"<!-- Inkscape --><svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        ),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        rem_core::detect_media_mime("a.bin", b"<!DOCTYPE   svg PUBLIC \"x\"><svg/>"),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        rem_core::detect_media_mime("a.bin", b"<svgfoo>hello</svgfoo>"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        rem_core::detect_media_mime(
+            "a.xml",
+            b"<?xml version=\"1.0\"?><plist><!-- <svg --></plist>"
+        ),
+        "application/octet-stream"
+    );
+}
+
+#[test]
+fn sweep_orphan_assets_detailed_protects_sync_outbox_and_draft_assets() {
+    let (_temp, collection) = collection();
+    collection
+        .enable_cloud_sync("https://sync.example.com", "acct-1", 50)
+        .unwrap();
+    let deck = collection.create_deck("Media", 100).unwrap();
+
+    let outbox_asset = collection
+        .put_asset(b"outbox-img", "image/png", 110)
+        .unwrap();
+    let draft_asset = collection
+        .put_asset(b"draft-img", "image/png", 120)
+        .unwrap();
+    let orphan_asset = collection
+        .put_asset(b"orphan-img", "image/png", 130)
+        .unwrap();
+
+    // Create card referencing outbox_asset, then delete card while CardCreate is still in sync_outbox
+    let card = collection
+        .create_card(
+            &deck.id,
+            &format!("![](asset:{})", outbox_asset.hash),
+            "",
+            vec![],
+            140,
+        )
+        .unwrap();
+    collection.delete_card(&card.id, 150).unwrap();
+
+    collection
+        .propose_drafts(
+            &deck.id,
+            vec![rem_core::NewDraftInput {
+                front: format!("![](asset:{})", draft_asset.hash),
+                back: String::new(),
+                tags: vec![],
+                rationale: None,
+                sources: vec![],
+            }],
+            rem_core::ProposalMetadata::default(),
+            160,
+            rem_core::ProposalMode::Create,
+        )
+        .unwrap();
+
+    let removed = collection.sweep_orphan_assets_detailed().unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].hash, orphan_asset.hash);
+    assert_eq!(removed[0].size_bytes, b"orphan-img".len() as u64);
+    assert!(collection.has_asset(&outbox_asset.hash).unwrap());
+    assert!(collection.has_asset(&draft_asset.hash).unwrap());
+    assert!(!collection.has_asset(&orphan_asset.hash).unwrap());
+
+    // Oversized assets are rejected directly in rem-core
+    let oversized = vec![0u8; rem_core::MAX_ASSET_BYTES + 1];
+    assert!(matches!(
+        collection.put_asset(&oversized, "image/png", 200),
+        Err(rem_core::CollectionError::InvalidInput(_))
+    ));
+}

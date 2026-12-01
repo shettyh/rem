@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,24 @@ use crate::{Asset, Collection, CollectionError, Id};
 
 /// Maximum single asset size (25 MB), shared across desktop IPC, `.apkg` import, and CLI media commands.
 pub const MAX_ASSET_BYTES: usize = 25 * 1024 * 1024;
+
+/// Binary payload + MIME type passed to transactional write helpers so asset ingestion commits
+/// atomically with card/draft mutations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAssetInput {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+}
+
+/// Lightweight metadata for a stored binary asset (without loading BLOB bytes or scanning references).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetMetadata {
+    pub hash: Id,
+    pub mime: String,
+    pub size_bytes: u64,
+    pub created_at: i64,
+}
 
 /// Metadata summary for a stored binary asset (avoids loading BLOB bytes into memory).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +46,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn looks_like_bmp(bytes: &[u8]) -> bool {
+    if bytes.len() < 26 || &bytes[0..2] != b"BM" || bytes[6..10] != [0, 0, 0, 0] {
+        return false;
+    }
+    let pixel_offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
+    let dib_header_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+    pixel_offset >= 26
+        && pixel_offset <= bytes.len()
+        && matches!(dib_header_size, 12 | 40 | 52 | 56 | 108 | 124)
+}
+
 /// Detect a media asset's MIME type from file magic bytes, falling back to the filename extension.
 pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -41,7 +71,7 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return "image/webp".into();
     }
-    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+    if looks_like_bmp(bytes) {
         return "image/bmp".into();
     }
     if looks_like_svg(bytes) {
@@ -69,9 +99,9 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
         return "audio/flac".into();
     }
 
-    let ext = filename
-        .rsplit('.')
-        .next()
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
@@ -94,24 +124,80 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {
-    let prefix = &bytes[..bytes.len().min(512)];
+    let prefix = &bytes[..bytes.len().min(4096)];
     let head = match std::str::from_utf8(prefix) {
         Ok(text) => text,
-        // Truncate cleanly if a valid multi-byte UTF-8 sequence straddles the 512-byte prefix cap.
+        // Truncate cleanly if a valid multi-byte UTF-8 sequence straddles the prefix cap.
         Err(err) if err.error_len().is_none() => {
             std::str::from_utf8(&prefix[..err.valid_up_to()]).unwrap_or("")
         }
         Err(_) => return false,
     };
-    let trimmed = head.trim_start_matches('\u{feff}').trim_start();
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("<svg")
-        || (lower.starts_with("<?xml") && lower.contains("<svg"))
-        || (lower.starts_with("<!doctype svg"))
+    let mut rest = head.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if let Some(after_pi) = rest.strip_prefix("<?") {
+            let Some(end) = after_pi.find("?>") else {
+                return false;
+            };
+            rest = after_pi[end + 2..].trim_start();
+            continue;
+        }
+        if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some(end) = after_comment.find("-->") else {
+                return false;
+            };
+            rest = after_comment[end + 3..].trim_start();
+            continue;
+        }
+        if rest.len() >= 9 && rest.as_bytes()[..9].eq_ignore_ascii_case(b"<!doctype") {
+            let after_kw = &rest[9..];
+            let has_ws = after_kw
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_whitespace);
+            if has_ws {
+                let trimmed_name = after_kw.trim_start();
+                if trimmed_name.len() >= 3
+                    && trimmed_name.as_bytes()[..3].eq_ignore_ascii_case(b"svg")
+                    && trimmed_name
+                        .as_bytes()
+                        .get(3)
+                        .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'['))
+                {
+                    return true;
+                }
+            }
+            let Some(end) = after_kw.find('>') else {
+                return false;
+            };
+            rest = after_kw[end + 1..].trim_start();
+            continue;
+        }
+        break;
+    }
+
+    rest.len() >= 4
+        && rest.as_bytes()[..4].eq_ignore_ascii_case(b"<svg")
+        && rest
+            .as_bytes()
+            .get(4)
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
 }
 
 impl Collection {
     pub fn put_asset(&self, bytes: &[u8], mime: &str, now: i64) -> Result<Asset, CollectionError> {
+        self.put_asset_with_status(bytes, mime, now)
+            .map(|(asset, _)| asset)
+    }
+
+    /// Store a binary asset by SHA-256 content address, returning `(asset, inserted)` atomically
+    /// (`inserted == false` if an asset with the same SHA-256 already existed).
+    pub fn put_asset_with_status(
+        &self,
+        bytes: &[u8],
+        mime: &str,
+        now: i64,
+    ) -> Result<(Asset, bool), CollectionError> {
         let mut connection = self
             .connection
             .lock()
@@ -122,7 +208,7 @@ impl Collection {
             bump_sync_revision(&transaction)?;
         }
         transaction.commit()?;
-        Ok(asset)
+        Ok((asset, inserted))
     }
 
     pub fn get_asset(&self, hash: &str) -> Result<Option<Asset>, CollectionError> {
@@ -153,12 +239,37 @@ impl Collection {
         Ok(exists)
     }
 
-    pub fn get_asset_summary(&self, hash: &str) -> Result<Option<AssetSummary>, CollectionError> {
+    /// Fetch an asset's metadata (`hash`, `mime`, `size_bytes`, `created_at`) in O(1) without
+    /// loading BLOB bytes or scanning cards/drafts/outbox for references.
+    pub fn get_asset_metadata(&self, hash: &str) -> Result<Option<AssetMetadata>, CollectionError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
         let row = connection
+            .query_row(
+                "SELECT hash, mime, LENGTH(bytes), created_at FROM assets WHERE hash = ?1",
+                [hash],
+                |row| {
+                    Ok(AssetMetadata {
+                        hash: row.get(0)?,
+                        mime: row.get(1)?,
+                        size_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                        created_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn get_asset_summary(&self, hash: &str) -> Result<Option<AssetSummary>, CollectionError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let transaction = connection.transaction()?;
+        let row = transaction
             .query_row(
                 "SELECT hash, mime, LENGTH(bytes), created_at FROM assets WHERE hash = ?1",
                 [hash],
@@ -175,7 +286,7 @@ impl Collection {
         let Some((hash, mime, size_bytes, created_at)) = row else {
             return Ok(None);
         };
-        let referenced = referenced_asset_hashes(&connection)?.contains(&hash);
+        let referenced = referenced_asset_hashes(&transaction)?.contains(&hash);
         Ok(Some(AssetSummary {
             hash,
             mime,
@@ -186,12 +297,13 @@ impl Collection {
     }
 
     pub fn list_assets(&self) -> Result<Vec<AssetSummary>, CollectionError> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
-        let referenced = referenced_asset_hashes(&connection)?;
-        let mut statement = connection.prepare(
+        let transaction = connection.transaction()?;
+        let referenced = referenced_asset_hashes(&transaction)?;
+        let mut statement = transaction.prepare(
             "SELECT hash, mime, LENGTH(bytes), created_at FROM assets ORDER BY created_at, hash",
         )?;
         let assets = statement
@@ -235,31 +347,47 @@ impl Collection {
     }
 
     pub fn sweep_orphan_assets(&self) -> Result<usize, CollectionError> {
+        Ok(self.sweep_orphan_assets_detailed()?.len())
+    }
+
+    /// Atomically identify and delete all orphan assets (not referenced by live cards, pending
+    /// drafts, or pending `sync_outbox` ops) inside one transaction, returning the exact deleted
+    /// asset summaries.
+    pub fn sweep_orphan_assets_detailed(&self) -> Result<Vec<AssetSummary>, CollectionError> {
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
         let transaction = write_transaction(&mut connection)?;
         let referenced = referenced_asset_hashes(&transaction)?;
-        let hashes = {
-            let mut statement = transaction.prepare("SELECT hash FROM assets")?;
-            let hashes = statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            hashes
+        let orphans = {
+            let mut statement = transaction.prepare(
+                "SELECT hash, mime, LENGTH(bytes), created_at FROM assets ORDER BY created_at, hash",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let hash: String = row.get(0)?;
+                if !referenced.contains(&hash) {
+                    out.push(AssetSummary {
+                        hash,
+                        mime: row.get(1)?,
+                        size_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                        created_at: row.get(3)?,
+                        referenced: false,
+                    });
+                }
+            }
+            out
         };
-        let orphans: Vec<String> = hashes
-            .into_iter()
-            .filter(|hash| !referenced.contains(hash))
-            .collect();
-        for hash in &orphans {
-            transaction.execute("DELETE FROM assets WHERE hash = ?1", [hash])?;
+        for asset in &orphans {
+            transaction.execute("DELETE FROM assets WHERE hash = ?1", [&asset.hash])?;
         }
         if !orphans.is_empty() {
             bump_sync_revision(&transaction)?;
         }
         transaction.commit()?;
-        Ok(orphans.len())
+        Ok(orphans)
     }
 }
 
@@ -269,37 +397,32 @@ fn referenced_asset_hashes(connection: &Connection) -> rusqlite::Result<HashSet<
     let mut referenced = HashSet::new();
     {
         let mut statement = connection.prepare("SELECT front, back FROM cards")?;
-        let markdown = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (front, back) in markdown {
-            referenced.extend(asset_refs(&front));
-            referenced.extend(asset_refs(&back));
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let front = row.get_ref(0)?.as_str()?;
+            let back = row.get_ref(1)?.as_str()?;
+            referenced.extend(asset_refs(front));
+            referenced.extend(asset_refs(back));
         }
     }
     {
         let mut statement = connection.prepare("SELECT front, back FROM card_drafts")?;
-        let markdown = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (front, back) in markdown {
-            referenced.extend(asset_refs(&front));
-            referenced.extend(asset_refs(&back));
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let front = row.get_ref(0)?.as_str()?;
+            let back = row.get_ref(1)?.as_str()?;
+            referenced.extend(asset_refs(front));
+            referenced.extend(asset_refs(back));
         }
     }
     {
         // Preserve assets still referenced by pending sync_outbox ops so they can be
         // uploaded before those ops are pushed to the sync server.
         let mut statement = connection.prepare("SELECT payload_json FROM sync_outbox")?;
-        let payloads = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for payload in payloads {
-            referenced.extend(asset_refs(&payload));
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let payload = row.get_ref(0)?.as_str()?;
+            referenced.extend(asset_refs(payload));
         }
     }
     Ok(referenced)
@@ -311,6 +434,11 @@ pub(crate) fn put_asset_in_tx(
     mime: &str,
     now: i64,
 ) -> Result<(Asset, bool), CollectionError> {
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err(CollectionError::InvalidInput(format!(
+            "asset exceeds maximum supported size ({MAX_ASSET_BYTES} bytes)"
+        )));
+    }
     let hash = sha256_hex(bytes);
     transaction.execute(
         "DELETE FROM pending_asset_downloads WHERE hash = ?1",
@@ -330,6 +458,19 @@ pub(crate) fn put_asset_in_tx(
         params![asset.hash, asset.mime, asset.bytes, asset.created_at],
     )?;
     Ok((asset, true))
+}
+
+pub(crate) fn put_assets_in_tx(
+    transaction: &Transaction<'_>,
+    assets: &[NewAssetInput],
+    now: i64,
+) -> Result<bool, CollectionError> {
+    let mut inserted_any = false;
+    for asset in assets {
+        let (_, inserted) = put_asset_in_tx(transaction, &asset.bytes, &asset.mime, now)?;
+        inserted_any |= inserted;
+    }
+    Ok(inserted_any)
 }
 
 fn find_asset(transaction: &Transaction<'_>, hash: &str) -> rusqlite::Result<Option<Asset>> {

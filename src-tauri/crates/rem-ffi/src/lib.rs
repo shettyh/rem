@@ -87,19 +87,14 @@ impl RemClient {
         color: Option<String>,
         now_ms: i64,
     ) -> Result<DeckDto, RemFfiError> {
-        let mut deck = self.collection.create_deck(&name, now_ms)?;
-        if let Some(color) = color.filter(|c| !c.trim().is_empty()) {
-            self.collection.update_deck(
-                &deck.id,
-                DeckPatch {
-                    color: Some(color.clone()),
-                    ..DeckPatch::default()
-                },
-                now_ms,
-            )?;
-            deck.color = color;
-        }
-        Ok(deck_to_dto(deck))
+        let color = color
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let created = self
+            .collection
+            .create_deck_with_options(&name, color, now_ms)?;
+        Ok(deck_to_dto(created.deck))
     }
 
     pub fn update_deck(

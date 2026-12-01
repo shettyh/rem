@@ -365,7 +365,7 @@ pub fn storage_import_apkg(
     handle_import_apkg(&collection, request.headers(), request.body())
 }
 
-const MAX_UPLOAD_ASSET_BYTES: usize = 25 * 1024 * 1024;
+const MAX_UPLOAD_ASSET_BYTES: usize = rem_core::MAX_ASSET_BYTES;
 
 fn handle_put_asset(
     collection: &Collection,

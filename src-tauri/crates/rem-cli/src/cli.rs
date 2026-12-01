@@ -95,43 +95,118 @@ impl Command {
     }
 }
 
+fn takes_value_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--output"
+            | "--deck"
+            | "--parent"
+            | "--color"
+            | "--front"
+            | "--front-file"
+            | "--front-image"
+            | "--back"
+            | "--back-file"
+            | "--back-image"
+            | "--image-align"
+            | "--tag"
+            | "--input-json"
+            | "--rationale"
+            | "--source"
+            | "--producer"
+            | "--image"
+            | "--mask"
+            | "--masks-json"
+            | "--mode"
+            | "--header"
+            | "--footer"
+            | "--alt"
+            | "--mime"
+            | "--to"
+            | "--server"
+            | "--provider"
+            | "--token"
+            | "--limit"
+    )
+}
+
 pub fn requests_json(args: &[OsString]) -> bool {
-    args.iter().enumerate().any(|(index, argument)| {
-        let argument = argument.to_string_lossy();
-        argument == "--output=json"
-            || (argument == "--output"
-                && args
-                    .get(index + 1)
-                    .is_some_and(|value| value.to_string_lossy() == "json"))
-    })
+    if matches!(requested_command(args), "study" | "draft.review") {
+        return false;
+    }
+    let mut index = 1;
+    while index < args.len() {
+        let argument = args[index].to_string_lossy();
+        if argument == "--" {
+            break;
+        }
+        if argument == "--output=json" {
+            return true;
+        }
+        if argument == "--output" {
+            if args
+                .get(index + 1)
+                .is_some_and(|value| value.to_string_lossy() == "json")
+            {
+                return true;
+            }
+            index += 2;
+            continue;
+        }
+        if takes_value_flag(&argument) {
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    false
 }
 
 pub fn requested_command(args: &[OsString]) -> &'static str {
+    let mut positionals: Vec<String> = Vec::with_capacity(2);
+    let mut index = 1;
+    while index < args.len() && positionals.len() < 2 {
+        let argument = args[index].to_string_lossy();
+        if argument == "--" {
+            break;
+        }
+        if takes_value_flag(&argument) {
+            index += 2;
+            continue;
+        }
+        if argument.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        positionals.push(argument.into_owned());
+        index += 1;
+    }
+
     match (
-        args.get(1).map(|value| value.to_string_lossy()),
-        args.get(2).map(|value| value.to_string_lossy()),
+        positionals.first().map(String::as_str),
+        positionals.get(1).map(String::as_str),
     ) {
-        (Some(group), Some(command)) if group == "deck" && command == "list" => "deck.list",
-        (Some(group), Some(command)) if group == "deck" && command == "create" => "deck.create",
-        (Some(group), Some(command)) if group == "card" && command == "add" => "card.add",
-        (Some(group), Some(command)) if group == "card" && command == "search" => "card.search",
-        (Some(group), Some(command)) if group == "card" && command == "occlude" => "card.occlude",
-        (Some(group), Some(command)) if group == "card" && command == "show" => "card.show",
-        (Some(group), Some(command)) if group == "card" && command == "update" => "card.update",
-        (Some(group), Some(command)) if group == "draft" && command == "add" => "draft.add",
-        (Some(group), Some(command)) if group == "draft" && command == "occlude" => "draft.occlude",
-        (Some(group), Some(command)) if group == "draft" && command == "list" => "draft.list",
-        (Some(group), Some(command)) if group == "draft" && command == "review" => "draft.review",
-        (Some(group), Some(command)) if group == "media" && command == "add" => "media.add",
-        (Some(group), Some(command)) if group == "media" && command == "list" => "media.list",
-        (Some(group), Some(command)) if group == "media" && command == "export" => "media.export",
-        (Some(group), Some(command)) if group == "media" && command == "sweep" => "media.sweep",
-        (Some(group), Some(command)) if group == "sync" && command == "status" => "sync.status",
-        (Some(group), Some(command)) if group == "sync" && command == "login" => "sync.login",
-        (Some(group), Some(command)) if group == "sync" && command == "logout" => "sync.logout",
-        (Some(group), _) if group == "sync" => "sync.run",
-        (Some(group), _) if group == "study" => "study",
-        (Some(group), _) if group == "import" => "import",
+        (Some("deck"), Some("list")) => "deck.list",
+        (Some("deck"), Some("create")) => "deck.create",
+        (Some("card"), Some("add")) => "card.add",
+        (Some("card"), Some("search")) => "card.search",
+        (Some("card"), Some("occlude")) => "card.occlude",
+        (Some("card"), Some("show")) => "card.show",
+        (Some("card"), Some("update")) => "card.update",
+        (Some("draft"), Some("add")) => "draft.add",
+        (Some("draft"), Some("occlude")) => "draft.occlude",
+        (Some("draft"), Some("list")) => "draft.list",
+        (Some("draft"), Some("review")) => "draft.review",
+        (Some("media"), Some("add")) => "media.add",
+        (Some("media"), Some("list")) => "media.list",
+        (Some("media"), Some("export")) => "media.export",
+        (Some("media"), Some("sweep")) => "media.sweep",
+        (Some("sync"), Some("status")) => "sync.status",
+        (Some("sync"), Some("login")) => "sync.login",
+        (Some("sync"), Some("logout")) => "sync.logout",
+        (Some("sync"), _) => "sync.run",
+        (Some("study"), _) => "study",
+        (Some("import"), _) => "import",
         _ => "unknown",
     }
 }

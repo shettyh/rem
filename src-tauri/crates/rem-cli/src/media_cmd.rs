@@ -1,11 +1,12 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rem_core::{
     detect_media_mime, extract_asset_refs, is_valid_asset_ref, sha256_hex, Collection,
-    MAX_ASSET_BYTES,
+    NewAssetInput, MAX_ASSET_BYTES,
 };
 use serde::Serialize;
 
@@ -109,12 +110,20 @@ pub fn parse_asset_hash(raw: &str) -> Result<String, CliError> {
     Ok(candidate.to_owned())
 }
 
+const MAX_MIME_LEN: usize = 128;
+
 pub fn validate_mime(raw: &str) -> Result<String, CliError> {
     let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.len() > MAX_MIME_LEN {
+        return Err(input_error(
+            "invalid_mime",
+            format!("MIME type exceeds maximum length ({MAX_MIME_LEN} bytes)"),
+        ));
+    }
     let Some((major, minor)) = normalized.split_once('/') else {
         return Err(input_error(
             "invalid_mime",
-            format!("invalid MIME type '{raw}'; expected type/subtype (e.g. image/png)"),
+            format!("invalid MIME type '{raw}'; expected image/* or audio/* (e.g. image/png)"),
         ));
     };
     let valid_part = |s: &str| {
@@ -125,7 +134,13 @@ pub fn validate_mime(raw: &str) -> Result<String, CliError> {
     if !valid_part(major) || !valid_part(minor) {
         return Err(input_error(
             "invalid_mime",
-            format!("invalid MIME type '{raw}'; expected type/subtype (e.g. image/png)"),
+            format!("invalid MIME type '{raw}'; expected image/* or audio/* (e.g. image/png)"),
+        ));
+    }
+    if !matches!(major, "image" | "audio") {
+        return Err(input_error(
+            "unsupported_media_type",
+            format!("unsupported MIME type '{normalized}'; only image/* and audio/* are supported"),
         ));
     }
     Ok(normalized)
@@ -136,13 +151,34 @@ pub fn read_and_prepare_media(
     mime_override: Option<&str>,
     require_image: bool,
 ) -> Result<PreparedMedia, CliError> {
+    let meta = fs::metadata(path).map_err(|error| {
+        input_error(
+            "input_read_failed",
+            format!("could not read media file {}: {error}", path.display()),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(input_error(
+            "invalid_input",
+            format!("media path is not a regular file: {}", path.display()),
+        ));
+    }
+    if meta.len() > MAX_ASSET_BYTES as u64 {
+        return Err(input_error(
+            "asset_too_large",
+            format!(
+                "media file {} exceeds the maximum supported size (25 MB)",
+                path.display()
+            ),
+        ));
+    }
     let file = File::open(path).map_err(|error| {
         input_error(
             "input_read_failed",
             format!("could not read media file {}: {error}", path.display()),
         )
     })?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_ASSET_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| {
@@ -219,7 +255,7 @@ pub fn default_alt_from_path(path: &Path) -> String {
 pub fn sanitize_markdown_label(raw: &str) -> String {
     raw.chars()
         .map(|c| match c {
-            '[' | ']' | '(' | ')' | '\r' | '\n' => ' ',
+            '[' | ']' | '(' | ')' | '\\' | '\r' | '\n' => ' ',
             other => other,
         })
         .collect::<String>()
@@ -278,46 +314,48 @@ pub fn validate_referenced_assets(
     Ok(())
 }
 
-pub fn persist_prepared_assets(
-    collection: &Collection,
-    assets: &[PreparedMedia],
-    now: i64,
-) -> Result<(), CliError> {
+pub fn to_new_asset_inputs(assets: &[PreparedMedia]) -> Vec<NewAssetInput> {
     let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for asset in assets {
         if seen.insert(asset.hash.as_str()) {
-            collection.put_asset(&asset.bytes, &asset.mime, now)?;
+            out.push(NewAssetInput {
+                bytes: asset.bytes.clone(),
+                mime: asset.mime.clone(),
+            });
         }
     }
-    Ok(())
+    out
 }
 
 pub fn add_media(collection: &Collection, args: MediaAddArgs) -> Result<(), CliError> {
     let prepared = read_and_prepare_media(&args.file, args.mime.as_deref(), false)?;
-    let (status, mime, size_bytes, created_at) =
-        if let Some(existing) = collection.get_asset_summary(&prepared.hash)? {
+    let (status, mime, size_bytes, created_at) = if args.dry_run {
+        if let Some(existing) = collection.get_asset_metadata(&prepared.hash)? {
             (
                 "existing",
                 existing.mime,
                 existing.size_bytes,
                 Some(existing.created_at),
             )
-        } else if args.dry_run {
+        } else {
             (
                 "wouldCreate",
                 prepared.mime.clone(),
                 prepared.size_bytes,
                 None,
             )
-        } else {
-            let stored = collection.put_asset(&prepared.bytes, &prepared.mime, now_millis())?;
-            (
-                "created",
-                stored.mime,
-                stored.bytes.len() as u64,
-                Some(stored.created_at),
-            )
-        };
+        }
+    } else {
+        let (stored, inserted) =
+            collection.put_asset_with_status(&prepared.bytes, &prepared.mime, now_millis())?;
+        (
+            if inserted { "created" } else { "existing" },
+            stored.mime,
+            stored.bytes.len() as u64,
+            Some(stored.created_at),
+        )
+    };
 
     let asset_ref = format!("asset:{}", prepared.hash);
     let markdown = media_markdown(&prepared.hash, &mime, &prepared.filename);
@@ -401,26 +439,104 @@ pub fn list_media(collection: &Collection, args: MediaListArgs) -> Result<(), Cl
     Ok(())
 }
 
+static TEMP_EXPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_sibling_temp_path(dest: &Path) -> PathBuf {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
+    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    let pid = std::process::id();
+    let seq = TEMP_EXPORT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.rem-tmp-{pid}-{seq}");
+    match parent {
+        Some(dir) => dir.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    }
+}
+
 pub fn export_media(collection: &Collection, args: MediaExportArgs) -> Result<(), CliError> {
     let hash = parse_asset_hash(&args.asset)?;
     let asset = collection
         .get_asset(&hash)?
         .ok_or_else(|| input_error("asset_not_found", format!("asset not found: asset:{hash}")))?;
-    if args.to.exists() && !args.force {
-        return Err(input_error(
-            "output_exists",
-            format!(
-                "output path already exists (pass --force to overwrite): {}",
-                args.to.display()
-            ),
-        ));
+
+    match fs::symlink_metadata(&args.to) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(input_error(
+                "invalid_input",
+                format!("output path is a directory: {}", args.to.display()),
+            ));
+        }
+        Ok(_) if !args.force => {
+            return Err(input_error(
+                "output_exists",
+                format!(
+                    "output path already exists (pass --force to overwrite): {}",
+                    args.to.display()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(input_error(
+                "output_write_failed",
+                format!(
+                    "could not inspect output path {}: {error}",
+                    args.to.display()
+                ),
+            ));
+        }
     }
-    fs::write(&args.to, &asset.bytes).map_err(|error| {
-        input_error(
-            "output_write_failed",
-            format!("could not write asset to {}: {error}", args.to.display()),
-        )
-    })?;
+
+    if !args.force {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&args.to)
+            .map_err(|error| {
+                if error.kind() == ErrorKind::AlreadyExists {
+                    input_error(
+                        "output_exists",
+                        format!(
+                            "output path already exists (pass --force to overwrite): {}",
+                            args.to.display()
+                        ),
+                    )
+                } else {
+                    input_error(
+                        "output_write_failed",
+                        format!("could not write asset to {}: {error}", args.to.display()),
+                    )
+                }
+            })?;
+        if let Err(error) = file.write_all(&asset.bytes) {
+            let _ = fs::remove_file(&args.to);
+            return Err(input_error(
+                "output_write_failed",
+                format!("could not write asset to {}: {error}", args.to.display()),
+            ));
+        }
+    } else {
+        let tmp_path = unique_sibling_temp_path(&args.to);
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(&asset.bytes)?;
+            file.flush()?;
+            drop(file);
+            fs::rename(&tmp_path, &args.to)?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(input_error(
+                "output_write_failed",
+                format!("could not write asset to {}: {error}", args.to.display()),
+            ));
+        }
+    }
 
     let size_bytes = asset.bytes.len() as u64;
     let asset_ref = format!("asset:{}", asset.hash);
@@ -445,16 +561,17 @@ pub fn export_media(collection: &Collection, args: MediaExportArgs) -> Result<()
 }
 
 pub fn sweep_media(collection: &Collection, args: MediaSweepArgs) -> Result<(), CliError> {
-    let orphans = collection.orphan_asset_summaries()?;
+    let orphans = if args.dry_run {
+        collection.orphan_asset_summaries()?
+    } else {
+        collection.sweep_orphan_assets_detailed()?
+    };
     let removed_count = orphans.len();
     let reclaimed_bytes: u64 = orphans.iter().map(|asset| asset.size_bytes).sum();
     let hashes = orphans
         .into_iter()
         .map(|asset| asset.hash)
         .collect::<Vec<_>>();
-    if !args.dry_run && removed_count > 0 {
-        collection.sweep_orphan_assets()?;
-    }
 
     match args.output {
         OutputFormat::Text => {

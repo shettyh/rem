@@ -22,7 +22,9 @@ mod sync_store;
 mod tags;
 
 pub use apkg::{ApkgImportPreview, ApkgImportResult};
-pub use asset_store::{detect_media_mime, sha256_hex, AssetSummary, MAX_ASSET_BYTES};
+pub use asset_store::{
+    detect_media_mime, sha256_hex, AssetMetadata, AssetSummary, NewAssetInput, MAX_ASSET_BYTES,
+};
 pub use backup::{parse_backup_json, BackupPreview};
 pub use cloze::{
     extract_cloze_indices, has_cloze_deletions, render_cloze_answer, render_cloze_question,
@@ -38,10 +40,10 @@ pub use models::{
     validate_deck_settings, Asset, Card, CardBackup, CardDraft, CardPatch, CardProvenance,
     CreateCardsResult, CreateDeckResult, DailyField, DailyIncrement, DailyStat, Deck, DeckBackup,
     DeckPatch, DeckSettings, DraftDecision, DraftProposalOutcome, DraftResolution, DraftSource,
-    DuplicatePolicy, FsrsCardState, FsrsState, Grade, Id, ImportResult, InsertionOrder,
-    LeechAction, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode, ProposeDraftsResult,
-    ReviewBackup, ReviewCommit, ReviewLog, SchedulerKind, SchedulingState, Tombstone,
-    TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
+    DuplicatePolicy, EnsureDeckOutcome, FsrsCardState, FsrsState, Grade, Id, ImportResult,
+    InsertionOrder, LeechAction, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode,
+    ProposeDraftsResult, ReviewBackup, ReviewCommit, ReviewLog, SchedulerKind, SchedulingState,
+    Tombstone, TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
 };
 pub use occlusion::{
     compose_occlusion_document, extract_occlusion_indices, has_image_occlusion, is_valid_asset_ref,

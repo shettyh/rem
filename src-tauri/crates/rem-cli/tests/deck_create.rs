@@ -522,3 +522,26 @@ fn deck_create_enqueues_single_cloud_sync_op_with_custom_color() {
         (leaf_id, "Systems::Databases".into(), "#e8638c".into())
     );
 }
+
+#[test]
+fn deck_create_rejects_colon_boundary_nesting_and_reports_command_when_flags_precede_subcommand() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    seed_deck(&db, "Foo:", 1);
+
+    // Nesting under a parent ending in `:` would produce `Foo:::Bar` and a phantom `Foo` ancestor.
+    let bad_nest = run(rem(&db).args([
+        "deck", "create", "Bar", "--parent", "Foo:", "--output", "json",
+    ]));
+    assert_eq!(bad_nest.status.code(), Some(3));
+    assert_eq!(stdout_json(&bad_nest)["error"]["code"], "invalid_input");
+    assert_eq!(
+        Collection::open(&db).unwrap().list_decks().unwrap().len(),
+        1
+    );
+
+    // Flags preceding the subcommand still report the exact dotted command name in JSON errors.
+    let flag_first = run(rem(&db).args(["--output", "json", "deck", "create"]));
+    assert_eq!(flag_first.status.code(), Some(2));
+    assert_eq!(stdout_json(&flag_first)["command"], "deck.create");
+}

@@ -55,6 +55,13 @@ pub struct CreateDeckResult {
     pub created_ancestors: Vec<Deck>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnsureDeckOutcome {
+    Created(CreateDeckResult),
+    Existing(Deck),
+    Ambiguous(Vec<Deck>),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {

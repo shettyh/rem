@@ -114,8 +114,9 @@ rem draft list --output json
 Drafts have no scheduling state or due date. They do not affect study counts, stats, backup, or cloud
 sync. Review pending proposals in the desktop sidebar (**Drafts**) or interactively in the terminal
 with `rem draft review` to try the front, reveal the proposal, edit its content or target deck, and
-accept or reject it. Creating or rejecting a draft does not change the synchronized collection
-revision; acceptance creates a normal due card.
+accept or reject it. Creating or rejecting a text-only draft does not change the synchronized
+collection revision (ingesting a new binary media asset into `assets` bumps the local revision);
+acceptance creates a normal due card.
 
 ### Terminal draft review
 
@@ -325,7 +326,9 @@ rem card update <card-id> --front "Updated question" --back-image diagram.png --
 
 Occlusion update flags (`--image`, `--mode`, `--mask`, `--masks-json`, `--header`, `--footer`,
 `--alt`) only apply to existing Image Occlusion cards; applying them to a non-occlusion card exits
-with code `3` (`invalid_input`).
+with code `3` (`invalid_input`). Conversely, replacing `--front` or `--front-file` directly on an
+existing Image Occlusion card is rejected with code `3` (`invalid_input`) so sibling cards are not
+accidentally wiped—use the structured occlusion flags instead.
 
 ## Searching cards
 
@@ -449,7 +452,8 @@ Draft-list success returns full pending draft values under `data.drafts`, includ
 Markdown, tags, rationale, sources, producer, timestamps, and revision.
 
 Card-add success (occlusion cards also include `clozeIndex` and `siblingGroupId` on each created or
-duplicate sibling outcome; those fields are omitted on regular cards):
+duplicate sibling outcome; `siblingGroupId` is omitted on `--dry-run` `wouldCreate` items and both
+fields are omitted on regular cards):
 
 ```json
 {

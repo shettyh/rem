@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::asset_store::{asset_refs, put_assets_in_tx, sha256_hex};
 use crate::cloze::extract_cloze_indices;
 use crate::collection::write_transaction;
 use crate::deck_tree::{deck_ancestor_paths, normalize_deck_name};
@@ -16,8 +17,8 @@ use crate::sync_store::{
 use crate::tags::normalize_card_tags;
 use crate::{
     normalize_user_tags, Card, CardPatch, Collection, CollectionError, CreateCardsResult,
-    CreateDeckResult, Deck, DeckPatch, DeckSettings, DuplicatePolicy, FsrsState, NewCardInput,
-    SchedulerKind, SyncOp, TombstoneKind,
+    CreateDeckResult, Deck, DeckPatch, DeckSettings, DuplicatePolicy, EnsureDeckOutcome, FsrsState,
+    NewAssetInput, NewCardInput, SchedulerKind, SyncOp, TombstoneKind,
 };
 
 const DECK_PALETTE: [&str; 5] = ["#7e6cff", "#e8638c", "#2fa86b", "#e8922e", "#3ba0e8"];
@@ -68,8 +69,55 @@ impl Collection {
         color: Option<&str>,
         now: i64,
     ) -> Result<CreateDeckResult, CollectionError> {
+        match self.ensure_deck(name, color, true, now)? {
+            EnsureDeckOutcome::Created(created) => Ok(created),
+            EnsureDeckOutcome::Existing(_) | EnsureDeckOutcome::Ambiguous(_) => {
+                unreachable!("allow_duplicate = true always creates a deck")
+            }
+        }
+    }
+
+    /// Atomically look up or create a deck inside one write transaction.
+    ///
+    /// When `allow_duplicate` is `false`:
+    /// - an exact unique existing deck returns [`EnsureDeckOutcome::Existing`] without mutating it;
+    /// - multiple exact matches return [`EnsureDeckOutcome::Ambiguous`];
+    /// - zero matches materialize missing `::` ancestors and insert the deck atomically.
+    pub fn ensure_deck(
+        &self,
+        name: &str,
+        color: Option<&str>,
+        allow_duplicate: bool,
+        now: i64,
+    ) -> Result<EnsureDeckOutcome, CollectionError> {
         let name = normalize_deck_name(name)?;
         let validated_color = color.map(validate_deck_color).transpose()?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let transaction = write_transaction(&mut connection)?;
+        if !allow_duplicate {
+            let mut stmt = transaction.prepare(
+                "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
+                 FROM decks
+                 WHERE name = ?1
+                 ORDER BY created_at, rowid",
+            )?;
+            let matches = stmt
+                .query_map([&name], deck_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            match matches.len() {
+                0 => {}
+                1 => {
+                    return Ok(EnsureDeckOutcome::Existing(
+                        matches.into_iter().next().unwrap(),
+                    ))
+                }
+                _ => return Ok(EnsureDeckOutcome::Ambiguous(matches)),
+            }
+        }
+
         let id = Uuid::new_v4().to_string();
         let deck = Deck {
             id: id.clone(),
@@ -81,11 +129,6 @@ impl Collection {
             settings: DeckSettings::default(),
         };
         let settings = serde_json::to_string(&deck.settings)?;
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| CollectionError::Poisoned)?;
-        let transaction = write_transaction(&mut connection)?;
         let cloud_enabled = is_cloud_sync_enabled(&transaction)?;
         let created_ancestors = ensure_ancestor_decks_in_tx(
             &transaction,
@@ -130,16 +173,21 @@ impl Collection {
         }
         bump_sync_revision(&transaction)?;
         transaction.commit()?;
-        Ok(CreateDeckResult {
+        Ok(EnsureDeckOutcome::Created(CreateDeckResult {
             deck,
             created_ancestors,
-        })
+        }))
     }
 
     pub fn update_deck(&self, id: &str, patch: DeckPatch, now: i64) -> Result<(), CollectionError> {
         let name = patch
             .name
             .map(|name| normalize_deck_name(&name))
+            .transpose()?;
+        let color = patch
+            .color
+            .as_deref()
+            .map(validate_deck_color)
             .transpose()?;
         if let Some(ref deck_settings) = patch.settings {
             crate::validate_deck_settings(deck_settings)?;
@@ -172,7 +220,7 @@ impl Collection {
                 settings_json = COALESCE(?4, settings_json),
                 updated_at = ?5
              WHERE id = ?1",
-            params![id, name, patch.color, settings, now],
+            params![id, name, color, settings, now],
         )?;
 
         // If the deck was renamed, cascade the prefix rename to any existing `OldName::...`
@@ -340,6 +388,20 @@ impl Collection {
         tags: Vec<String>,
         now: i64,
     ) -> Result<Vec<Card>, CollectionError> {
+        self.update_cloze_note_with_assets(card_id, front, back, tags, &[], now)
+    }
+
+    /// Update a cloze/occlusion sibling group and persist any `assets` atomically in one
+    /// SQLite transaction.
+    pub fn update_cloze_note_with_assets(
+        &self,
+        card_id: &str,
+        front: &str,
+        back: &str,
+        tags: Vec<String>,
+        assets: &[NewAssetInput],
+        now: i64,
+    ) -> Result<Vec<Card>, CollectionError> {
         if front.trim().is_empty() {
             return Err(CollectionError::InvalidInput(
                 "card front must not be blank".into(),
@@ -359,6 +421,10 @@ impl Collection {
         let cloze_indices = extract_sibling_card_indices(front);
         let cloud_enabled = is_cloud_sync_enabled(&transaction)?;
         let incoming_user_tags = normalize_user_tags(tags.clone());
+
+        if !assets.is_empty() {
+            put_assets_in_tx(&transaction, assets, now)?;
+        }
 
         let mut affected = Vec::new();
         if let (Some(group_id), Some(_)) = (&target.sibling_group_id, target.cloze_index) {
@@ -574,6 +640,120 @@ impl Collection {
         Ok(affected)
     }
 
+    /// Preview [`Self::update_cloze_note`] without writing to SQLite, returning the exact set of
+    /// affected sibling cards (kept, auto-suspended, reactivated, or newly added; excluding
+    /// unreviewed siblings that would be deleted).
+    pub fn preview_update_cloze_note(
+        &self,
+        card_id: &str,
+        front: &str,
+        back: &str,
+        tags: Vec<String>,
+        now: i64,
+    ) -> Result<Vec<Card>, CollectionError> {
+        if front.trim().is_empty() {
+            return Err(CollectionError::InvalidInput(
+                "card front must not be blank".into(),
+            ));
+        }
+
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| CollectionError::Poisoned)?;
+        let transaction = connection.transaction()?;
+        let target =
+            find_card_by_id(&transaction, card_id)?.ok_or_else(|| CollectionError::NotFound {
+                kind: "card",
+                id: card_id.to_owned(),
+            })?;
+        let cloze_indices = extract_sibling_card_indices(front);
+        let incoming_user_tags = normalize_user_tags(tags);
+
+        let mut affected = Vec::new();
+        if let (Some(group_id), Some(_)) = (&target.sibling_group_id, target.cloze_index) {
+            let previous_cloze_set: HashSet<u32> = extract_sibling_card_indices(&target.front)
+                .into_iter()
+                .collect();
+            let active_cloze_set: HashSet<u32> = cloze_indices.iter().copied().collect();
+            let siblings = list_cloze_siblings(&transaction, group_id)?;
+            let mut existing_indices = HashSet::new();
+            for mut sibling in siblings {
+                if active_cloze_set.is_empty() {
+                    if sibling.id != target.id {
+                        if sibling.scheduling.reps == 0 {
+                            continue;
+                        } else if !sibling.suspended {
+                            sibling.suspended = true;
+                        }
+                    } else {
+                        sibling.sibling_group_id = None;
+                        sibling.cloze_index = None;
+                    }
+                } else if let Some(idx) = sibling.cloze_index {
+                    existing_indices.insert(idx);
+                    if !active_cloze_set.contains(&idx) {
+                        if sibling.scheduling.reps == 0 {
+                            continue;
+                        } else if !sibling.suspended {
+                            sibling.suspended = true;
+                        }
+                    } else if sibling.suspended
+                        && !previous_cloze_set.contains(&idx)
+                        && active_cloze_set.contains(&idx)
+                    {
+                        sibling.suspended = false;
+                    }
+                }
+                let had_leech = sibling.tags.iter().any(|t| t == "leech");
+                let mut merged = incoming_user_tags.clone();
+                if had_leech {
+                    merged.insert(0, "leech".into());
+                }
+                sibling.front = front.to_owned();
+                sibling.back = back.to_owned();
+                sibling.tags = normalize_card_tags(merged);
+                sibling.updated_at = now;
+                affected.push(sibling);
+            }
+
+            for idx in cloze_indices {
+                if existing_indices.contains(&idx) {
+                    continue;
+                }
+                affected.push(Card {
+                    id: Uuid::new_v4().to_string(),
+                    deck_id: target.deck_id.clone(),
+                    front: front.to_owned(),
+                    back: back.to_owned(),
+                    created_at: now,
+                    updated_at: now,
+                    tags: incoming_user_tags.clone(),
+                    suspended: false,
+                    last_again_at: None,
+                    scheduling: FsrsState::initial(now),
+                    provenance: target.provenance.clone(),
+                    sibling_group_id: Some(group_id.clone()),
+                    cloze_index: Some(idx),
+                });
+            }
+        } else {
+            let mut updated = target;
+            let had_leech = updated.tags.iter().any(|t| t == "leech");
+            let mut merged = incoming_user_tags;
+            if had_leech {
+                merged.insert(0, "leech".into());
+            }
+            updated.front = front.to_owned();
+            updated.back = back.to_owned();
+            updated.tags = normalize_card_tags(merged);
+            updated.updated_at = now;
+            affected.push(updated);
+        }
+
+        Ok(affected)
+    }
+
     pub fn create_cards(
         &self,
         deck_id: &str,
@@ -709,6 +889,25 @@ impl Collection {
         now: i64,
         duplicate_policy: DuplicatePolicy,
     ) -> Result<Vec<CardBatchOutcome>, CollectionError> {
+        self.create_cards_expanding_occlusion_with_assets(
+            deck_id,
+            inputs,
+            &[],
+            now,
+            duplicate_policy,
+        )
+    }
+
+    /// Create cards and persist any referenced `assets` atomically in one SQLite transaction.
+    /// Assets are only persisted when referenced by at least one newly created card.
+    pub fn create_cards_expanding_occlusion_with_assets(
+        &self,
+        deck_id: &str,
+        inputs: Vec<NewCardInput>,
+        assets: &[NewAssetInput],
+        now: i64,
+        duplicate_policy: DuplicatePolicy,
+    ) -> Result<Vec<CardBatchOutcome>, CollectionError> {
         let planned_groups = prepare_cards_expanding_occlusion(deck_id, inputs, now)?;
 
         let mut connection = self
@@ -726,6 +925,7 @@ impl Collection {
         let cloud_enabled = is_cloud_sync_enabled(&transaction)?;
         let mut outcomes = Vec::new();
         let mut created_any = false;
+        let mut created_asset_refs = HashSet::<String>::new();
         for group in planned_groups {
             let first = &group[0];
             let tags_json = serde_json::to_string(&first.tags)?;
@@ -739,13 +939,26 @@ impl Collection {
                     continue;
                 }
             }
+            if !assets.is_empty() {
+                created_asset_refs.extend(asset_refs(&first.front));
+                created_asset_refs.extend(asset_refs(&first.back));
+            }
             for card in group {
                 persist_new_card_with_sync(&transaction, &card, &tags_json, cloud_enabled, now)?;
                 outcomes.push(CardBatchOutcome::Created(card));
                 created_any = true;
             }
         }
-        if created_any {
+        let mut inserted_asset = false;
+        if created_any && !created_asset_refs.is_empty() {
+            let needed: Vec<NewAssetInput> = assets
+                .iter()
+                .filter(|asset| created_asset_refs.contains(&sha256_hex(&asset.bytes)))
+                .cloned()
+                .collect();
+            inserted_asset = put_assets_in_tx(&transaction, &needed, now)?;
+        }
+        if created_any || inserted_asset {
             bump_sync_revision(&transaction)?;
         }
         transaction.commit()?;
@@ -805,6 +1018,17 @@ impl Collection {
     }
 
     pub fn update_card(&self, id: &str, patch: CardPatch, now: i64) -> Result<(), CollectionError> {
+        self.update_card_with_assets(id, patch, &[], now)
+    }
+
+    /// Update a card and persist any `assets` atomically in one SQLite transaction.
+    pub fn update_card_with_assets(
+        &self,
+        id: &str,
+        patch: CardPatch,
+        assets: &[NewAssetInput],
+        now: i64,
+    ) -> Result<(), CollectionError> {
         let content_changed = patch.front.is_some() || patch.back.is_some() || patch.tags.is_some();
         let suspended_changed = patch.suspended.is_some();
         let scheduling_changed = patch.scheduling.is_some() || patch.last_again_at.is_some();
@@ -820,6 +1044,9 @@ impl Collection {
                 id: id.to_owned(),
             })?;
         apply_card_patch(&mut card, patch, now)?;
+        if !assets.is_empty() {
+            put_assets_in_tx(&transaction, assets, now)?;
+        }
         let tags_json = serde_json::to_string(&card.tags)?;
         let scheduling_json = serde_json::to_string(&card.scheduling)?;
         update_card_row(&transaction, &card, &tags_json, &scheduling_json)?;
@@ -1040,8 +1267,9 @@ fn prepare_cards_expanding_occlusion(
                     cloze_index: None,
                 }])
             } else {
+                let sibling_indices = extract_sibling_card_indices(&input.front);
                 let sibling_group_id = Uuid::new_v4().to_string();
-                Ok(occlusion_indices
+                Ok(sibling_indices
                     .into_iter()
                     .map(|idx| Card {
                         id: Uuid::new_v4().to_string(),
@@ -1192,16 +1420,12 @@ fn find_exact_cards(
          WHERE deck_id = ?1
            AND front = ?2
            AND back = ?3
-           AND tags_json = ?4
-           AND sibling_group_id = ?5
+           AND sibling_group_id = ?4
          ORDER BY COALESCE(cloze_index, 0), created_at, rowid"
     );
     let mut statement = connection.prepare(&sql)?;
     let cards = statement
-        .query_map(
-            params![deck_id, front, back, tags_json, group_id],
-            card_from_row,
-        )?
+        .query_map(params![deck_id, front, back, group_id], card_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(cards)
 }

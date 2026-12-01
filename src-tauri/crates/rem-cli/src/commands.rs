@@ -4,9 +4,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rem_core::{
-    strip_occlusion_markup, CardBatchOutcome, CardDraft, CardSearchHit, Collection,
-    DraftProposalOutcome, DraftSource, DuplicatePolicy, NewCardInput, NewDraftInput,
-    ProposalMetadata, ProposalMode,
+    has_image_occlusion, parse_occlusion_blocks, strip_occlusion_markup, validate_occlusion_block,
+    CardBatchOutcome, CardDraft, CardSearchHit, Collection, DraftProposalOutcome, DraftSource,
+    DuplicatePolicy, NewCardInput, NewDraftInput, ProposalMetadata, ProposalMode,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use crate::cli::{
     AddCardArgs, AddDraftArgs, ImageAlign, ImportArgs, OutputFormat, SearchCardsArgs,
 };
 use crate::media_cmd::{
-    default_alt_from_path, image_markdown, persist_prepared_assets, read_and_prepare_media,
+    default_alt_from_path, image_markdown, read_and_prepare_media, to_new_asset_inputs,
     validate_referenced_assets, PreparedMedia,
 };
 use crate::occlusion_cmd::{build_occlusion_from_json, JsonOcclusionInput};
@@ -204,6 +204,9 @@ pub fn add_card(collection: &Collection, args: AddCardArgs) -> Result<(), CliErr
             )
             .into());
         }
+        for span in parse_occlusion_blocks(&input.front) {
+            validate_occlusion_block(&span.block)?;
+        }
         validate_referenced_assets(collection, &input.front, &pending_hashes)?;
         validate_referenced_assets(collection, &input.back, &pending_hashes)?;
     }
@@ -217,24 +220,35 @@ pub fn add_card(collection: &Collection, args: AddCardArgs) -> Result<(), CliErr
     let batch_outcomes = if args.dry_run {
         collection.preview_cards_expanding_occlusion(&deck.id, inputs, now, duplicate_policy)?
     } else {
-        persist_prepared_assets(collection, &pending_assets, now)?;
-        collection.create_cards_expanding_occlusion(&deck.id, inputs, now, duplicate_policy)?
+        let asset_inputs = to_new_asset_inputs(&pending_assets);
+        collection.create_cards_expanding_occlusion_with_assets(
+            &deck.id,
+            inputs,
+            &asset_inputs,
+            now,
+            duplicate_policy,
+        )?
     };
 
     let mut cards = Vec::with_capacity(batch_outcomes.len());
+    let mut is_occlusion_flags = Vec::with_capacity(batch_outcomes.len());
     for outcome in batch_outcomes {
         match outcome {
-            CardBatchOutcome::Created(card) => cards.push(ItemOutcome {
-                id: (!args.dry_run).then_some(card.id),
-                cloze_index: card.cloze_index,
-                sibling_group_id: (!args.dry_run).then_some(card.sibling_group_id).flatten(),
-                status: if args.dry_run {
-                    "wouldCreate"
-                } else {
-                    "created"
-                },
-            }),
+            CardBatchOutcome::Created(card) => {
+                is_occlusion_flags.push(has_image_occlusion(&card.front));
+                cards.push(ItemOutcome {
+                    id: (!args.dry_run).then_some(card.id),
+                    cloze_index: card.cloze_index,
+                    sibling_group_id: (!args.dry_run).then_some(card.sibling_group_id).flatten(),
+                    status: if args.dry_run {
+                        "wouldCreate"
+                    } else {
+                        "created"
+                    },
+                });
+            }
             CardBatchOutcome::Duplicate(card) => {
+                is_occlusion_flags.push(has_image_occlusion(&card.front));
                 let is_existing = !args.dry_run || collection.get_card(&card.id)?.is_some();
                 cards.push(ItemOutcome {
                     id: is_existing.then_some(card.id),
@@ -248,10 +262,11 @@ pub fn add_card(collection: &Collection, args: AddCardArgs) -> Result<(), CliErr
 
     match args.output {
         OutputFormat::Text => {
-            for card in cards {
+            for (card, is_occlusion) in cards.into_iter().zip(is_occlusion_flags) {
+                let kind = if is_occlusion { "IO" } else { "Cloze" };
                 match (card.id, card.cloze_index) {
-                    (Some(id), Some(idx)) => println!("{}\t{id}\tIO {idx}", card.status),
-                    (None, Some(idx)) => println!("{}\tIO {idx}", card.status),
+                    (Some(id), Some(idx)) => println!("{}\t{id}\t{kind} {idx}", card.status),
+                    (None, Some(idx)) => println!("{}\t{kind} {idx}", card.status),
                     (Some(id), None) => println!("{}\t{id}", card.status),
                     (None, None) => println!("{}", card.status),
                 }
@@ -344,6 +359,9 @@ pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliE
             )
             .into());
         }
+        for span in parse_occlusion_blocks(&input.front) {
+            validate_occlusion_block(&span.block)?;
+        }
         for source in &input.sources {
             if source.locator.trim().is_empty() {
                 return Err(rem_core::CollectionError::InvalidInput(
@@ -360,15 +378,20 @@ pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliE
     let mode = if args.dry_run {
         ProposalMode::Preview
     } else {
-        persist_prepared_assets(collection, &pending_assets, now)?;
         ProposalMode::Create
     };
-    let result = collection.propose_drafts(
+    let asset_inputs = if args.dry_run {
+        Vec::new()
+    } else {
+        to_new_asset_inputs(&pending_assets)
+    };
+    let result = collection.propose_drafts_with_assets(
         &deck.id,
         inputs,
         ProposalMetadata {
             proposed_by: args.producer,
         },
+        &asset_inputs,
         now,
         mode,
     )?;

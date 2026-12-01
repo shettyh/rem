@@ -189,10 +189,10 @@ pub fn sanitize_header_before_occlusion(header: &str) -> String {
         }
     }
     match open_fence {
-        None => header.to_owned(),
+        None => normalized,
         Some((ch, len)) => {
             let closer = (ch as char).to_string().repeat(len);
-            format!("{}\n{closer}", header.trim_end())
+            format!("{}\n{closer}", normalized.trim_end())
         }
     }
 }
@@ -217,8 +217,12 @@ pub fn compose_occlusion_document(
         None
     } else {
         let first_line = trimmed_header.lines().next().unwrap_or("");
-        let stripped = first_line.trim_start_matches('#').trim();
-        (!stripped.is_empty()).then(|| stripped.to_owned())
+        if parse_fence_opener(first_line).is_some() {
+            None
+        } else {
+            let stripped = first_line.trim_start_matches('#').trim();
+            (!stripped.is_empty()).then(|| stripped.to_owned())
+        }
     };
     let mut block_with_alt = block.clone();
     block_with_alt.alt = explicit_alt.or(derived_alt);
@@ -235,7 +239,12 @@ pub fn compose_occlusion_document(
 }
 
 fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round() / 10_000.0
+    let rounded = (v * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
 }
 
 fn sanitize_mask(mut mask: OcclusionMask) -> Option<OcclusionMask> {
@@ -248,18 +257,16 @@ fn sanitize_mask(mut mask: OcclusionMask) -> Option<OcclusionMask> {
     if mask.w < MIN_MASK_EXTENT || mask.h < MIN_MASK_EXTENT {
         return None;
     }
-    let x = mask.x.clamp(0.0, 1.0 - MIN_MASK_EXTENT);
-    let y = mask.y.clamp(0.0, 1.0 - MIN_MASK_EXTENT);
-    let w = mask
-        .w
-        .clamp(MIN_MASK_EXTENT, (1.0 - x).max(MIN_MASK_EXTENT));
-    let h = mask
-        .h
-        .clamp(MIN_MASK_EXTENT, (1.0 - y).max(MIN_MASK_EXTENT));
-    mask.x = round4(x);
-    mask.y = round4(y);
-    mask.w = round4(w);
-    mask.h = round4(h);
+    let x = round4(mask.x.clamp(0.0, 1.0 - MIN_MASK_EXTENT));
+    let y = round4(mask.y.clamp(0.0, 1.0 - MIN_MASK_EXTENT));
+    let max_w = round4((1.0 - x).max(MIN_MASK_EXTENT));
+    let max_h = round4((1.0 - y).max(MIN_MASK_EXTENT));
+    let w = round4(mask.w).clamp(MIN_MASK_EXTENT, max_w);
+    let h = round4(mask.h).clamp(MIN_MASK_EXTENT, max_h);
+    mask.x = x;
+    mask.y = y;
+    mask.w = w;
+    mask.h = h;
     mask.label = mask
         .label
         .map(|s| s.trim().to_owned())
@@ -363,6 +370,24 @@ pub fn serialize_occlusion_block(block: &OcclusionBlock) -> Result<String, serde
     Ok(format!("```{OCCLUSION_FENCE_LANG}\n{json}\n```"))
 }
 
+fn next_line_span(bytes: &[u8], pos: usize) -> (usize, usize) {
+    let len = bytes.len();
+    let mut end = pos;
+    while end < len && bytes[end] != b'\n' && bytes[end] != b'\r' {
+        end += 1;
+    }
+    let next = if end < len {
+        if bytes[end] == b'\r' && end + 1 < len && bytes[end + 1] == b'\n' {
+            end + 2
+        } else {
+            end + 1
+        }
+    } else {
+        len
+    };
+    (end, next)
+}
+
 /// Parse all valid ```` ```rem-occlusion ```` fenced blocks in `markdown`.
 pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
     let mut spans = Vec::new();
@@ -372,12 +397,8 @@ pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
 
     while pos < len {
         let line_start = pos;
-        let line_end = match bytes[pos..].iter().position(|&b| b == b'\n') {
-            Some(rel) => pos + rel,
-            None => len,
-        };
-        let next_pos = if line_end < len { line_end + 1 } else { len };
-        let line = markdown[line_start..line_end].trim_end_matches('\r');
+        let (line_end, next_pos) = next_line_span(bytes, pos);
+        let line = &markdown[line_start..line_end];
 
         if let Some((fence_char, fence_len, info)) = parse_fence_opener(line) {
             let body_start = next_pos;
@@ -387,12 +408,8 @@ pub fn parse_occlusion_blocks(markdown: &str) -> Vec<OcclusionBlockSpan> {
 
             while scan < len {
                 let c_start = scan;
-                let c_end = match bytes[scan..].iter().position(|&b| b == b'\n') {
-                    Some(rel) => scan + rel,
-                    None => len,
-                };
-                let c_next = if c_end < len { c_end + 1 } else { len };
-                let c_line = markdown[c_start..c_end].trim_end_matches('\r');
+                let (c_end, c_next) = next_line_span(bytes, scan);
+                let c_line = &markdown[c_start..c_end];
                 if is_fence_closer(c_line, fence_char, fence_len) {
                     close_body_end = Some(c_start);
                     close_block_end = Some(c_next);
@@ -631,5 +648,39 @@ mod tests {
         let derived_spans = parse_occlusion_blocks(&composed_derived);
         assert_eq!(derived_spans.len(), 1);
         assert_eq!(derived_spans[0].block.alt.as_deref(), Some("TCP Header"));
+
+        // Edge-touching mask rounding keeps x+w <= 1.0 so validate_occlusion_block is idempotent
+        let edge_block = OcclusionBlock {
+            v: 1,
+            image: format!("asset:{hash}"),
+            mode: OcclusionMode::HideAll,
+            alt: None,
+            masks: vec![OcclusionMask {
+                id: 1,
+                shape_type: OcclusionShapeType::Rect,
+                x: 0.50005,
+                y: -0.0,
+                w: 0.49995,
+                h: 1.0,
+                label: None,
+            }],
+        };
+        let sanitized = validate_occlusion_block(&edge_block).expect("edge mask valid");
+        assert!(sanitized.masks[0].x + sanitized.masks[0].w <= 1.0);
+        assert!(sanitized.masks[0].y.is_sign_positive());
+        assert!(validate_occlusion_block(&sanitized).is_ok());
+
+        // Bare CR in header does not cause fence differential that swallows rem-occlusion
+        let cr_composed = compose_occlusion_document("Title\r```", &sanitized, "").unwrap();
+        let cr_spans = parse_occlusion_blocks(&cr_composed);
+        assert_eq!(cr_spans.len(), 1);
+        assert_eq!(cr_spans[0].block.masks.len(), 1);
+
+        // Fence-only header does not become alt text
+        let fence_header =
+            compose_occlusion_document("```rust\nlet x = 1;", &sanitized, "").unwrap();
+        let fence_spans = parse_occlusion_blocks(&fence_header);
+        assert_eq!(fence_spans.len(), 1);
+        assert_eq!(fence_spans[0].block.alt, None);
     }
 }

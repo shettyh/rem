@@ -77,9 +77,10 @@ memorable.
      without `--dry-run`.
 
 6. Trust a machine result only when the command exits successfully and stdout is a JSON object with
-   `version: 1` and `command: "draft.add"`. `wouldCreate`, `created`, `duplicateDraft`, and
-   `duplicateCard` are normal statuses; duplicate outcomes are successful no-ops. If the command
-   fails or its output is malformed, report that no draft creation was confirmed.
+   `version: 1` and `command: "draft.add"` (or `"draft.occlude"` for `rem draft occlude`).
+   `wouldCreate`, `created`, `duplicateDraft`, and `duplicateCard` are normal statuses; duplicate
+   outcomes are successful no-ops. If the command fails or its output is malformed, report that no
+   draft creation was confirmed.
 
 The result is pending human approval, not a scheduled card. The user can review it from **Drafts**
 in the desktop sidebar or interactively in the terminal with `rem draft review`. Drafts are

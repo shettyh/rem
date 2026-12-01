@@ -14,7 +14,7 @@ use super::html::decode_percent_encoded;
 use super::svg::{parse_svg_shapes, RawSvgShape};
 use super::ParsedMediaAsset;
 
-const MAX_SINGLE_MEDIA_BYTES: usize = 25 * 1024 * 1024;
+const MAX_SINGLE_MEDIA_BYTES: usize = crate::asset_store::MAX_ASSET_BYTES;
 const MAX_TOTAL_MEDIA_BYTES: usize = 512 * 1024 * 1024;
 const MAX_IO_SVG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MEDIA_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
