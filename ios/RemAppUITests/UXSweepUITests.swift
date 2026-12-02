@@ -191,6 +191,32 @@ final class UXSweepUITests: XCTestCase {
         }
     }
 
+    /// Dismisses any non-error overlay toast (e.g. `"Card saved"`) and waits for it to
+    /// disappear so it never intercepts taps on rows near the bottom of compact screens.
+    private func dismissToastIfPresent(in app: XCUIApplication) {
+        let toastMsg = app.staticTexts["rem.toastMessage"].firstMatch
+        let toastContainer = app.descendants(matching: .any)["rem.toast"].firstMatch
+        guard toastMsg.exists || toastContainer.exists else { return }
+
+        let okButton = app.buttons["OK"].firstMatch
+        if okButton.exists && okButton.isHittable {
+            okButton.tap()
+        } else if toastContainer.exists && toastContainer.isHittable {
+            toastContainer.tap()
+        } else if toastMsg.exists && toastMsg.isHittable {
+            toastMsg.tap()
+        }
+
+        let gone = NSPredicate(format: "exists == false")
+        _ = XCTWaiter.wait(
+            for: [
+                XCTNSPredicateExpectation(predicate: gone, object: toastMsg),
+                XCTNSPredicateExpectation(predicate: gone, object: toastContainer),
+            ],
+            timeout: 5
+        )
+    }
+
     private func tapMenuItem(
         matching labels: [String],
         in app: XCUIApplication,
@@ -280,6 +306,7 @@ final class UXSweepUITests: XCTestCase {
             "Created card should appear in DeckDetailView after saving QuickCaptureSheet"
         )
         assertNoErrorToast(in: app)
+        dismissToastIfPresent(in: app)
 
         // Tap card row to open in Edit mode and verify persisted content loads cleanly.
         createdCardRow.tap()
