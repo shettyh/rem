@@ -1,10 +1,10 @@
-# rem iOS Companion
+# rem iOS & iPadOS Companion
 
-Native SwiftUI iPhone companion app for `rem`, sharing the Rust `rem-core` (SQLite WAL + FSRS-7 `StudySession`) and `rem-sync` (Cloudflare Cloud Sync) crates via UniFFI (`src-tauri/crates/rem-ffi`).
+Native universal SwiftUI iPhone and iPad app for `rem`, sharing the Rust `rem-core` (SQLite WAL + FSRS-7 `StudySession`) and `rem-sync` (Cloudflare Cloud Sync) crates via UniFFI (`src-tauri/crates/rem-ffi`).
 
 ## Prerequisites
 
-- Xcode 16+ with iOS 17+ SDK
+- Xcode 16+ with iOS 18+ SDK (deployment target: iOS 18.0)
 - Rust toolchain with iOS targets:
   ```sh
   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -26,7 +26,7 @@ Native SwiftUI iPhone companion app for `rem`, sharing the Rust `rem-core` (SQLi
    ```sh
    open ios/Rem.xcodeproj
    ```
-   Select an iPhone Simulator (or your physical iPhone once your Apple Developer team is configured under **Signing & Capabilities**) and press **Run (`⌘R`)**.
+   Select an iPhone or iPad Simulator (or your physical device once your Apple Developer team is configured under **Signing & Capabilities**) and press **Run (`⌘R`)**.
 
 ## Regenerating the Xcode Project
 
@@ -49,7 +49,8 @@ xcodegen generate --spec ios/project.yml
 
 The `ios` CI job runs on `xcode-27` (selecting the latest pre-installed stable Xcode via `tools/select-latest-xcode.sh`, currently Xcode 27.2 / iOS 27.2 SDK) for every PR and push to `main`:
 1. Builds `RemCore.xcframework` (`--debug --sim-only`) and regenerates UniFFI Swift bindings.
-2. Runs `xcodebuild test -project ios/Rem.xcodeproj -scheme RemApp` (`RemAppTests`) on an available iPhone Simulator.
+2. Builds the app and test bundles once (`xcodebuild build-for-testing -project ios/Rem.xcodeproj -scheme RemApp`).
+3. Runs `RemAppTests` (including `NativeUXSweepTests`) and `RemAppUITests` (including `UXSweepUITests`) on both iPhone and iPad Simulators, plus `RemAppTests` on an optional iPhone Duo Simulator, and uploads rendered UI screenshots.
 
 ### TestFlight Uploads (`.github/workflows/ios-testflight.yml`)
 
