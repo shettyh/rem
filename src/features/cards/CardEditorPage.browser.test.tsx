@@ -41,7 +41,11 @@ describe('CardEditorPage', () => {
     const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
     front.focus()
     await userEvent.type(front, 'Capital of France')
-    await userEvent.type(screen.getByRole('textbox', { name: 'Tags', exact: true }), 'geography, capitals')
+    const tagsInput = screen.getByRole('textbox', { name: 'Tags', exact: true })
+    await userEvent.type(tagsInput, 'geography,')
+    await expect.element(screen.getByRole('button', { name: 'Remove tag geography' })).toBeVisible()
+    await userEvent.type(tagsInput, 'capitals')
+    await expect.element(tagsInput).toHaveValue('capitals')
     await userEvent.click(screen.getByText('Save card'))
 
     await expect.poll(async () => (await storage.listCards(deck.id)).length).toBe(1)
@@ -275,6 +279,38 @@ describe('CardEditorPage', () => {
     await expect.poll(async () => (await storage.listCards(deck.id)).length).toBe(2)
     const saved = (await storage.listCards(deck.id)).find((c) => c.front.includes('Move semantics'))
     expect(saved?.tags).toEqual(['ownership', 'basics'])
+  })
+
+  it('commits comma-separated tag input into chips without losing trailing text', async () => {
+    const storage = freshStorage()
+    const deck = await storage.createDeck('Geography', 'fsrs')
+    const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
+
+    const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
+    front.focus()
+    await userEvent.type(front, 'Capital of France')
+
+    const tagsInput = screen.getByRole('textbox', { name: 'Tags', exact: true })
+    await userEvent.fill(tagsInput, 'europe, france, capitals')
+
+    await expect.element(screen.getByRole('button', { name: 'Remove tag europe' })).toBeVisible()
+    await expect.element(screen.getByRole('button', { name: 'Remove tag france' })).toBeVisible()
+    await expect.element(tagsInput).toHaveValue('capitals')
+
+    await userEvent.type(tagsInput, '{Enter}')
+    await expect.element(screen.getByRole('button', { name: 'Remove tag capitals' })).toBeVisible()
+    await expect.element(tagsInput).toHaveValue('')
+
+    await userEvent.type(tagsInput, '{Backspace}')
+    await expect.element(screen.getByRole('button', { name: 'Remove tag capitals' })).not.toBeInTheDocument()
+    await expect.element(screen.getByRole('button', { name: 'Remove tag france' })).toBeVisible()
+
+    await userEvent.fill(tagsInput, 'capitals')
+    await expect.element(tagsInput).toHaveValue('capitals')
+    await userEvent.click(screen.getByRole('button', { name: 'Save card' }))
+
+    await expect.poll(async () => (await storage.listCards(deck.id)).length).toBe(1)
+    expect((await storage.listCards(deck.id))[0].tags).toEqual(['europe', 'france', 'capitals'])
   })
 
   it('creates cloze sibling cards with status banner via createCardOrCloze', async () => {
