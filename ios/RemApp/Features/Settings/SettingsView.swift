@@ -42,6 +42,7 @@ struct SettingsView: View {
             .modifier(SettingsGroupedScrollChromeModifier())
             .remReadableListMargins()
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if showsDoneButton ?? isPresented {
                     ToolbarItem(placement: .confirmationAction) {
@@ -1000,6 +1001,7 @@ struct CloudAccountView: View {
         .sheet(isPresented: $showPremiumPaywall) {
             PremiumPaywallSheet(appState: appState)
                 .trackChildModalPresentation(in: appState)
+                .preferredColorScheme(appState.appearance.colorScheme)
         }
     }
 

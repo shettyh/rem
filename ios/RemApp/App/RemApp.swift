@@ -352,6 +352,7 @@ struct RootContainerView: View {
                 deckId: request.deckId,
                 customStudy: request.customStudy
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(item: $appState.captureRequest, onDismiss: {
             appState.handleRootModalDismissed()
@@ -362,11 +363,13 @@ struct RootContainerView: View {
                 editingCard: request.editingCard,
                 onSaved: request.onSaved
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(isPresented: $appState.showNewDeckSheet, onDismiss: {
             appState.handleRootModalDismissed()
         }) {
             NewDeckSheet(appState: appState)
+                .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(item: $appState.editingDeckRequest, onDismiss: {
             appState.handleRootModalDismissed()
@@ -376,6 +379,7 @@ struct RootContainerView: View {
                 deckId: request.deckId,
                 onDeleted: request.onDeleted
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .deckImportPresenter(appState: appState)
     }
