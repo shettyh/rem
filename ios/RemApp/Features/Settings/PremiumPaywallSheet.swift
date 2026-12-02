@@ -15,11 +15,11 @@ struct PremiumPaywallSheet: View {
                         RemLogoBadge(size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("rem Premium")
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.title3.weight(.bold))
                                 .tracking(-0.3)
                                 .foregroundStyle(RemColor.text)
                             Text("Managed Cloud Sync across all your devices")
-                                .font(.system(size: 13))
+                                .font(.footnote)
                                 .foregroundStyle(RemColor.muted)
                         }
                     }
@@ -36,23 +36,23 @@ struct PremiumPaywallSheet: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("rem Premium Annual")
-                                .font(.system(size: 14.5, weight: .semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(RemColor.text)
                             Text("Auto-renews yearly · Cancel anytime")
-                                .font(.system(size: 12))
+                                .font(.caption)
                                 .foregroundStyle(RemColor.muted)
                         }
                         Spacer()
                         if let price = appState.storeKit.localizedPrice {
                             Text("\(price)/yr")
-                                .font(.system(size: 16.5, weight: .bold))
+                                .font(.headline.weight(.bold))
                                 .foregroundStyle(RemColor.accent)
                         } else if appState.storeKit.isLoadingProduct {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
                             Text("Unavailable")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(RemColor.muted)
                         }
                     }
@@ -102,15 +102,15 @@ struct PremiumPaywallSheet: View {
 
                     if let err = appState.storeKit.lastError, !err.isEmpty {
                         Text(err)
-                            .font(.system(size: 12))
+                            .font(.caption)
                             .foregroundStyle(RemColor.again)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     // Auto-renewal disclosure (App Store Guideline 3.1.2(c))
                     Text("Payment is charged to your Apple Account at confirmation of purchase. Subscription automatically renews annually unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in App Store Account Settings.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(RemColor.faint)
+                        .font(.caption2)
+                        .foregroundStyle(RemColor.muted)
                         .lineSpacing(2)
 
                     // Restore / Privacy / Terms links
@@ -141,7 +141,7 @@ struct PremiumPaywallSheet: View {
                             .hoverEffect(.highlight)
                         Spacer()
                     }
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(RemColor.muted)
                     .padding(.top, 2)
                 }
@@ -158,6 +158,7 @@ struct PremiumPaywallSheet: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityLabel("Close")
                     .keyboardShortcut(.escape, modifiers: [])
@@ -187,10 +188,10 @@ struct PremiumPaywallSheet: View {
     private func benefitRow(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: "checkmark")
-                .font(.system(size: 12, weight: .bold))
+                .font(.caption.weight(.bold))
                 .foregroundStyle(RemColor.good)
             Text(text)
-                .font(.system(size: 13.5))
+                .font(.subheadline)
                 .foregroundStyle(RemColor.text)
         }
     }

@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { ReviewPage } from './ReviewPage'
 import { composeOcclusionDocument } from '../cards/occlusion'
 import { freshStorage } from '../../test/seed'
@@ -353,9 +353,9 @@ test('a large rich answer stays readable while its grading controls remain avail
     `- Keep prose at a comfortable measure.\n- Keep controls available.\n- Let wide content scroll locally.\n\n` +
     '```ts\nfunction normalize(input: string): string {\n  return input.trim().toLowerCase()\n}\n```\n\n' +
     `[WCAG text spacing guidance](https://www.w3.org/WAI/WCAG22/Understanding/text-spacing.html)\n\n` +
-    `| Typography consideration | Reading behavior | Validation approach | Narrow-window result | Theme result | Control behavior |\n` +
-    `| --- | --- | --- | --- | --- | --- |\n` +
-    `| Comfortable body text | Lines remain easy to follow | Inspect at minimum width | Scrolls locally | Passes in both themes | Dock remains fixed |\n\n` +
+    `| Typography consideration | Reading behavior | Validation approach | Narrow-window result | Theme result | Control behavior | Scroll isolation | Keyboard support | Focus visibility |\n` +
+    `| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n` +
+    `| Comfortable body text | Lines remain easy to follow | Inspect at minimum width | Scrolls locally | Passes in both themes | Dock remains fixed | Page width stays locked | Shortcuts stay active | Outline stays clear |\n\n` +
     `${explanation}\n\nThe final distinctive closing phrase.`
   await storage.createCard(deck.id, 'How should rich study content behave?', richBack)
   await renderRoute({
@@ -784,4 +784,76 @@ test('answer timer displays elapsed time while unrevealed and pauses on reveal',
   offsetMs = 20_000
   await new Promise((resolve) => requestAnimationFrame(resolve))
   await expect.element(pausedTimer).toHaveTextContent('0:05')
+})
+
+test('keyboard shortcuts drive reveal (Space), grade (1-4), undo (Z), and suspend (S)', async () => {
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Keyboard study')
+  const first = await storage.createCard(deck.id, 'First keyboard prompt', 'First keyboard answer')
+  const second = await storage.createCard(deck.id, 'Second keyboard prompt', 'Second keyboard answer')
+  await storage.updateCard(first.id, {
+    scheduling: { kind: 'fsrs', stability: 10, difficulty: 5, reps: 2, lapses: 0, state: 2, step: 0, lastReview: 1, due: 0 },
+  })
+  await storage.updateCard(second.id, {
+    scheduling: { kind: 'fsrs', stability: 10, difficulty: 5, reps: 2, lapses: 0, state: 2, step: 0, lastReview: 1, due: 1 },
+  })
+
+  await renderRoute({
+    storage,
+    entry: `/decks/${deck.id}/study`,
+    path: '/decks/:deckId/study',
+    element: <ReviewPage />,
+  })
+
+  await expect.element(page.getByText('First keyboard prompt')).toBeVisible()
+
+  // Space reveals answer.
+  await userEvent.keyboard(' ')
+  await expect.element(page.getByText('First keyboard answer')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Good', exact: false })).toBeVisible()
+
+  // '3' grades Good and advances to second card.
+  await userEvent.keyboard('3')
+  await expect.element(page.getByText('Second keyboard prompt')).toBeVisible()
+
+  // 'z' undoes the last grade and restores the first card.
+  await userEvent.keyboard('z')
+  await expect.element(page.getByText('First keyboard prompt')).toBeVisible()
+  await expect.element(page.getByRole('status')).toMatchTextContent('Last grade undone.')
+
+  // 's' suspends the current card and advances to second card.
+  await userEvent.keyboard('s')
+  await expect.element(page.getByText('Second keyboard prompt')).toBeVisible()
+  await expect.element(page.getByRole('status')).toMatchTextContent('Card suspended.')
+  expect((await storage.getCard(first.id))?.suspended).toBe(true)
+})
+
+test('in-session S / M / L card text size switcher updates document scale', async () => {
+  localStorage.removeItem('rem-card-text-size')
+  delete document.documentElement.dataset.cardSize
+  try {
+    const storage = freshStorage()
+    const deck = await storage.createDeck('Typography')
+    await storage.createCard(deck.id, 'Question', 'Answer')
+
+    await renderRoute({
+      storage,
+      entry: `/decks/${deck.id}/study`,
+      path: '/decks/:deckId/study',
+      element: <ReviewPage />,
+    })
+
+    const sizeGroup = page.getByRole('group', { name: 'Card text size' })
+    await sizeGroup.getByRole('button', { name: 'L', exact: true }).click()
+    expect(document.documentElement.dataset.cardSize).toBe('large')
+
+    await sizeGroup.getByRole('button', { name: 'S', exact: true }).click()
+    expect(document.documentElement.dataset.cardSize).toBe('compact')
+
+    await sizeGroup.getByRole('button', { name: 'M', exact: true }).click()
+    expect(document.documentElement.dataset.cardSize).toBeUndefined()
+  } finally {
+    localStorage.removeItem('rem-card-text-size')
+    delete document.documentElement.dataset.cardSize
+  }
 })

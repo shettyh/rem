@@ -123,6 +123,7 @@ struct ReviewScreen: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .tint(.primary)
                     .hoverEffect(.highlight)
                     .accessibilityLabel("End session")
                 }
@@ -156,6 +157,7 @@ struct ReviewScreen: View {
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
                         }
+                        .tint(.primary)
                         .disabled(!areReviewShortcutsEnabled)
                         .keyboardShortcut("z", modifiers: .command)
                         .hoverEffect(.highlight)
@@ -168,23 +170,23 @@ struct ReviewScreen: View {
                             Button {
                                 editingCard = viewState?.current
                             } label: {
-                                Label("Edit card", systemImage: "pencil")
+                                Label("Edit Card", systemImage: "pencil")
                             }
 
                             Button {
                                 showCardInfo = true
                             } label: {
-                                Label("Card info", systemImage: "info.circle")
+                                Label("Card Info", systemImage: "info.circle")
                             }
 
                             Menu {
-                                Picker("Text size", selection: $appState.cardTextSize) {
+                                Picker("Text Size", selection: $appState.cardTextSize) {
                                     ForEach(CardTextSize.allCases) { size in
                                         Text(size.menuLabel).tag(size)
                                     }
                                 }
                             } label: {
-                                Label("Text size", systemImage: "textformat.size")
+                                Label("Text Size", systemImage: "textformat.size")
                             }
 
                             if viewState?.preview != true {
@@ -193,7 +195,7 @@ struct ReviewScreen: View {
                                 Button(role: .destructive) {
                                     Task { await suspendCurrentCard() }
                                 } label: {
-                                    Label("Suspend card", systemImage: "pause.circle")
+                                    Label("Suspend Card", systemImage: "pause.circle")
                                 }
                             }
                         } label: {
@@ -203,6 +205,7 @@ struct ReviewScreen: View {
                                 Image(systemName: "ellipsis.circle")
                             }
                         }
+                        .tint(.primary)
                         .disabled(isMutating)
                         .hoverEffect(.highlight)
                         .accessibilityLabel("Card and session options")
@@ -258,10 +261,16 @@ struct ReviewScreen: View {
                     .keyboardShortcut(.escape, modifiers: [])
             }
             if areReviewShortcutsEnabled, let card = viewState?.current {
-                Button("Edit card") { editingCard = card }
+                Button("Edit Card") { editingCard = card }
                     .keyboardShortcut("e", modifiers: [])
-                Button("Card info") { showCardInfo = true }
+                Button("Card Info") { showCardInfo = true }
                     .keyboardShortcut("i", modifiers: [])
+                if viewState?.preview != true {
+                    Button("Suspend Card") {
+                        Task { await suspendCurrentCard() }
+                    }
+                    .keyboardShortcut("s", modifiers: [])
+                }
             }
         }
         .frame(width: 0, height: 0)
@@ -470,6 +479,7 @@ struct ReviewScreen: View {
         }
     }
 
+    @ViewBuilder
     private func bottomDock(viewState: StudyViewDto) -> some View {
         let isSingleAction = !viewState.revealed || viewState.preview
         let dockMaxWidth: CGFloat = {
@@ -479,42 +489,21 @@ struct ReviewScreen: View {
             return RemLayout.readingMeasure
         }()
 
-        return Group {
+        Group {
             if !viewState.revealed {
-                Button {
+                singleDockActionButton(
+                    title: "Show answer",
+                    identifier: "review.showAnswerButton"
+                ) {
                     Task { await reveal() }
-                } label: {
-                    Text("Show answer")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(RemColor.onAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 54)
-                        .background(RemColor.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-                .hoverEffect(.highlight)
-                .disabled(!areReviewShortcutsEnabled)
-                .keyboardShortcut(.space, modifiers: [])
-                .accessibilityIdentifier("review.showAnswerButton")
             } else if viewState.preview {
-                Button {
+                singleDockActionButton(
+                    title: "Next card",
+                    identifier: "review.nextCardButton"
+                ) {
                     Task { await advancePreview() }
-                } label: {
-                    Text("Next card")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(RemColor.onAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 54)
-                        .background(RemColor.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-                .hoverEffect(.highlight)
-                .disabled(!areReviewShortcutsEnabled)
-                .keyboardShortcut(.space, modifiers: [])
             } else {
                 let intervals = viewState.intervals
                 HStack(spacing: 6) {
@@ -552,18 +541,47 @@ struct ReviewScreen: View {
                         shortcut: "4"
                     )
                 }
+                .padding(7)
+                .modifier(ReviewDockSurfaceModifier(
+                    prefersOpaque: reduceTransparency,
+                    colorScheme: colorScheme
+                ))
             }
         }
-        .padding(7)
-        .modifier(ReviewDockSurfaceModifier(
-            prefersOpaque: reduceTransparency,
-            colorScheme: colorScheme
-        ))
         .frame(maxWidth: dockMaxWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func singleDockActionButton(
+        title: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 42)
+        }
+        .tint(RemColor.accent)
+        .controlSize(.large)
+        .hoverEffect(.lift)
+        .disabled(!areReviewShortcutsEnabled)
+        .keyboardShortcut(.space, modifiers: [])
+        .accessibilityIdentifier(identifier)
+
+        if #available(iOS 26.0, *), !reduceTransparency {
+            button
+                .buttonStyle(.glassProminent)
+        } else {
+            button
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+        }
     }
 
     private func gradeButton(

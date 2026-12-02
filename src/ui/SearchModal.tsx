@@ -245,7 +245,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
     }
   }, [open, storage])
 
-  // Intercept Escape in capture phase so underlying window listeners (e.g. CardEditorPage, Sheet)
+  // Intercept Escape in capture phase so underlying window listeners (e.g. CardEditorPage)
   // do not fire when dismissing the search modal.
   useEffect(() => {
     if (!open) return
@@ -256,22 +256,20 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
         e.stopPropagation()
         onClose()
       } else if (e.key === 'Tab' && dialogRef.current) {
-        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
-          'input, button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'input, button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+          ),
         )
         if (focusable.length === 0) return
-        const first = focusable[0]
-        const last = focusable[focusable.length - 1]
+        e.preventDefault()
         const active = document.activeElement as HTMLElement | null
-        if (!active || !dialogRef.current.contains(active)) {
-          e.preventDefault()
-          ;(e.shiftKey ? last : first).focus()
-        } else if (e.shiftKey && active === first) {
-          e.preventDefault()
-          last.focus()
-        } else if (!e.shiftKey && active === last) {
-          e.preventDefault()
-          first.focus()
+        const idx = active ? focusable.indexOf(active) : -1
+        if (idx === -1) {
+          ;(e.shiftKey ? focusable[focusable.length - 1] : focusable[0]).focus()
+        } else {
+          const nextIdx = (idx + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length
+          focusable[nextIdx].focus()
         }
       }
     }

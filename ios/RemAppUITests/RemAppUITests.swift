@@ -334,7 +334,7 @@ final class RemAppUITests: XCTestCase {
                 app.tables["newDeck.form"],
                 app.scrollViews["newDeck.form"],
                 app.otherElements["newDeck.form"],
-                app.navigationBars["New deck"],
+                app.navigationBars["New Deck"],
             ]
             let sheetWidth = formCandidates
                 .filter { $0.exists }

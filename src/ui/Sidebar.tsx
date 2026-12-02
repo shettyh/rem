@@ -17,6 +17,7 @@ import {
 } from '../features/decks/deckTree'
 import { loadDueOverview, type DeckOverview } from '../features/review/dueOverview'
 import { ConfirmDialog } from './ConfirmDialog'
+import { formatShortcut } from './platform'
 import { ThemeToggle } from './ThemeToggle'
 
 const HOVER_INTENT_MS = 160
@@ -141,6 +142,10 @@ export function Sidebar({
     .filter(Boolean)
     .join(' ')
 
+  const sidebarShortcut = formatShortcut({ mod: true, key: '\\' })
+  const searchShortcut = formatShortcut({ mod: true, key: 'K' })
+  const settingsShortcut = formatShortcut({ mod: true, key: ',' })
+
   return (
     <div
       className={`sidebar-slot${collapsed ? ' is-collapsed' : ''}`}
@@ -150,7 +155,7 @@ export function Sidebar({
       <aside className={sidebarClass}>
         <div className="titlebar-spacer" data-tauri-drag-region />
 
-        <div className="side-brand">
+        <div className="side-brand" data-tauri-drag-region>
           <img className="brand-mark" src="/favicon.png" alt="" />
           <span className="brand-word">rem</span>
           {onToggleCollapse && (
@@ -159,7 +164,7 @@ export function Sidebar({
               className="side-collapse-btn"
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               aria-expanded={!isRail}
-              title={collapsed ? 'Pin sidebar open (⌘\\)' : 'Collapse sidebar (⌘\\)'}
+              title={collapsed ? `Pin sidebar open (${sidebarShortcut})` : `Collapse sidebar (${sidebarShortcut})`}
               onClick={handleToggle}
             >
               <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -175,7 +180,7 @@ export function Sidebar({
             <button
               type="button"
               className="nav-item side-search-btn"
-              title="Search decks and cards (⌘K)"
+              title={`Search decks and cards (${searchShortcut})`}
               onClick={onOpenSearch}
             >
               <svg className="nav-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -183,7 +188,7 @@ export function Sidebar({
                 <path d="m10.5 10.5 3 3" />
               </svg>
               <span className="nav-grow">Search</span>
-              <span className="side-kbd" aria-hidden="true">⌘K</span>
+              <span className="side-kbd" aria-hidden="true">{searchShortcut}</span>
             </button>
           )}
           <NavLink to="/" end className={navClass} title="Today">
@@ -360,7 +365,7 @@ export function Sidebar({
                 to="/settings"
                 className={({ isActive }) => (isActive ? 'side-settings is-active' : 'side-settings')}
                 aria-label={updateLabel}
-                title={updateLabel}
+                title={`${updateLabel} (${settingsShortcut})`}
               >
                 <svg className="nav-icon" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M2.5 4.5h6M11.5 4.5h2M2.5 8h2M7.5 8h6M2.5 11.5h7M12.5 11.5h1" />

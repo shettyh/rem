@@ -531,16 +531,105 @@ const scenarios: { name: string; run: () => Promise<void> }[] = [
   },
 ]
 
-afterEach(() => {
+afterEach(async () => {
   delete document.documentElement.dataset.theme
+  delete document.documentElement.dataset.cardSize
+  await page.viewport(1280, 800)
 })
+
+function relativeLuminance(color: string): number {
+  const nums = color.match(/[\d.]+/g)
+  if (!nums || nums.length < 3) return 0
+  const [r, g, b] = nums.slice(0, 3).map((n) => {
+    const v = Number(n) / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const [lighter, darker] = [relativeLuminance(fg), relativeLuminance(bg)].sort((a, b) => b - a)
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+function assertScreenInvariants(label: string) {
+  expect(
+    document.documentElement.scrollWidth,
+    `${label}: document horizontal overflow`,
+  ).toBeLessThanOrEqual(document.documentElement.clientWidth + 1)
+
+  const content = document.querySelector<HTMLElement>('.content')
+  if (content) {
+    expect(
+      content.scrollWidth,
+      `${label}: .content horizontal overflow`,
+    ).toBeLessThanOrEqual(content.clientWidth + 1)
+  }
+
+  for (const btn of document.querySelectorAll<HTMLElement>('.btn-primary')) {
+    const rect = btn.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) continue
+    expect(rect.left, `${label}: primary button clipped left`).toBeGreaterThanOrEqual(-1)
+    expect(rect.right, `${label}: primary button clipped right`).toBeLessThanOrEqual(window.innerWidth + 1)
+    const style = getComputedStyle(btn)
+    if (Number.parseFloat(style.opacity) >= 0.99) {
+      expect(
+        contrastRatio(style.color, style.backgroundColor),
+        `${label}: primary button contrast (${style.color} on ${style.backgroundColor})`,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
+  }
+}
 
 for (const theme of ['light', 'dark'] as const) {
   for (const sc of scenarios) {
     test(`${sc.name} — ${theme}`, async () => {
       if (theme === 'dark') document.documentElement.dataset.theme = 'dark'
       await sc.run()
+      assertScreenInvariants(`${sc.name}-${theme}`)
       await shoot('screen', theme === 'dark' ? `${sc.name}-dark` : sc.name)
     })
   }
 }
+
+test('Settings, Stats, and SearchModal stay overflow-free at 760x540 min-width with large card text', async () => {
+  await page.viewport(760, 540)
+  document.documentElement.dataset.cardSize = 'large'
+
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Systems::Kernel')
+  await storage.createCard(deck.id, 'What is a page table?', 'Maps virtual pages to physical frames.', ['os'])
+  const now = Date.now()
+  storage.setStats({
+    historyCount: 5,
+    totalReviews: 5,
+    recallRate: 0.8,
+    currentStreakDays: 3,
+    activeDays: 3,
+    grades: { again: 1, hard: 1, good: 2, easy: 1 },
+    daily: Array.from({ length: 30 }, (_, idx) => ({
+      day: `day-${idx}`,
+      timestampMs: now - (29 - idx) * MS_PER_DAY,
+      count: idx >= 27 ? idx - 26 : 0,
+    })),
+    byDeck: [{ deckId: deck.id, deckName: deck.name, deckColor: deck.color, reviews: 5, recallRate: 0.8 }],
+    upcoming7d: [],
+  })
+
+  const settingsView = await renderRoute({ storage, entry: '/settings', path: '/settings', element: <SettingsPage /> })
+  await expect.element(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  assertScreenInvariants('settings-760x540-large')
+  await settingsView.unmount()
+
+  const statsView = await renderRoute({ storage, entry: '/stats', path: '/stats', element: <StatsPage /> })
+  await expect.element(page.getByLabelText('FSRS reviews')).toMatchTextContent('5')
+  assertScreenInvariants('stats-760x540-large')
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+  const searchbox = page.getByRole('combobox', { name: 'Search all cards' })
+  await expect.element(searchbox).toBeVisible()
+  await userEvent.type(searchbox.element(), 'page')
+  await expect.element(page.getByRole('listbox', { name: 'Search results' })).toHaveAttribute('aria-busy', 'false')
+  assertScreenInvariants('search-modal-760x540-large')
+  await statsView.unmount()
+})

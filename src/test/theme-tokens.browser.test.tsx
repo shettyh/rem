@@ -1,8 +1,12 @@
-import { test, expect, afterEach } from 'vitest'
+import { test, expect, afterEach, vi } from 'vitest'
 import '../ui/styles.css'
+import { applyThemePreference, initThemeSync, THEME_KEY } from '../ui/theme'
 
 afterEach(() => {
   delete document.documentElement.dataset.theme
+  delete document.documentElement.dataset.themePref
+  localStorage.removeItem(THEME_KEY)
+  vi.restoreAllMocks()
 })
 
 function token(name: string): string {
@@ -38,7 +42,7 @@ test('--bg resolves to the neutral dark canvas under [data-theme=dark]', () => {
 
 test.each([
   ['light', '#f1f0ee'],
-  ['dark', '#24211f'],
+  ['dark', '#262321'],
 ] as const)('%s routine selection stays neutral', (theme, selection) => {
   document.documentElement.dataset.theme = theme
   expect(token('--selection')).toBe(selection)
@@ -51,25 +55,24 @@ test.each(['light', 'dark'] as const)('%s static surfaces do not cast shadows', 
   expect(token('--shadow-sm')).toBe('none')
 })
 
-test('application chrome uses the system font stack', () => {
-  expect(token('--font-sans')).toContain('-apple-system')
-})
-
-test('font stacks include non-Latin and CJK system fallbacks alongside bundled Latin fonts', () => {
+test('application chrome uses pure native system font stacks with CJK fallbacks', () => {
   const sans = token('--font-sans')
   const serif = token('--font-serif')
   const mono = token('--font-mono')
 
+  expect(sans).toContain('-apple-system')
   expect(sans).toContain('Hiragino Sans')
   expect(sans).toContain('PingFang SC')
   expect(sans).toContain('Apple SD Gothic Neo')
   expect(sans).toContain('Noto Sans CJK JP')
 
-  expect(serif).toContain('Instrument Serif')
+  expect(serif).toContain('ui-serif')
+  expect(serif).not.toContain('Instrument Serif')
   expect(serif).toContain('Hiragino Mincho ProN')
   expect(serif).toContain('Noto Serif CJK JP')
 
-  expect(mono).toContain('Space Mono')
+  expect(mono.startsWith('ui-monospace')).toBe(true)
+  expect(mono).toContain('SF Mono')
   expect(mono).toContain('Consolas')
   expect(mono).toContain('Noto Sans Mono CJK JP')
 })
@@ -95,14 +98,74 @@ test.each(['light', 'dark'] as const)('%s CJK and Cyrillic card samples render c
   }
 })
 
-test.each(['light', 'dark'] as const)('%s secondary text remains readable on app surfaces', (theme) => {
+test.each(['light', 'dark'] as const)('%s text, accent, CTA, and grade tokens meet WCAG AA contrast (>= 4.5:1)', (theme) => {
   document.documentElement.dataset.theme = theme
-  for (const foreground of ['--muted', '--faint']) {
+
+  for (const foreground of ['--text', '--muted', '--faint', '--accent']) {
     for (const background of ['--bg', '--surface', '--sidebar', '--surface-inset']) {
       expect(
         contrast(token(foreground), token(background)),
-        `${foreground} on ${background}`,
+        `${theme} ${foreground} on ${background}`,
       ).toBeGreaterThanOrEqual(4.5)
     }
   }
+
+  for (const grade of ['--again', '--hard', '--good', '--easy']) {
+    for (const background of ['--bg', '--surface', '--surface-inset']) {
+      expect(
+        contrast(token(grade), token(background)),
+        `${theme} ${grade} on ${background}`,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
+  }
+
+  expect(
+    contrast(token('--on-accent'), token('--accent-fill')),
+    `${theme} --on-accent on --accent-fill`,
+  ).toBeGreaterThanOrEqual(4.5)
+  expect(
+    contrast(token('--on-accent'), token('--danger-fill')),
+    `${theme} --on-accent on --danger-fill`,
+  ).toBeGreaterThanOrEqual(4.5)
+})
+
+test('System / Light / Dark appearance syncs live with OS prefers-color-scheme changes', () => {
+  let darkMatches = false
+  const listeners = new Set<() => void>()
+  vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+    get matches() {
+      return darkMatches
+    },
+    media: '(prefers-color-scheme: dark)',
+    onchange: null,
+    addEventListener: (_event: string, cb: () => void) => {
+      listeners.add(cb)
+    },
+    removeEventListener: (_event: string, cb: () => void) => {
+      listeners.delete(cb)
+    },
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  }) as unknown as MediaQueryList)
+
+  applyThemePreference('system')
+  const stop = initThemeSync()
+  expect(document.documentElement.dataset.theme).toBe('light')
+  expect(bg()).toBe('#ffffff')
+
+  darkMatches = true
+  for (const cb of listeners) cb()
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  expect(bg()).toBe('#161413')
+
+  applyThemePreference('light')
+  expect(document.documentElement.dataset.theme).toBe('light')
+  expect(bg()).toBe('#ffffff')
+
+  applyThemePreference('dark')
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  expect(bg()).toBe('#161413')
+
+  stop()
 })

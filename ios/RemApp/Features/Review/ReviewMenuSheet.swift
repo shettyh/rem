@@ -30,9 +30,6 @@ struct ReviewCardInfoSheet: View {
                             .foregroundStyle(RemColor.muted)
                     }
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
-
                 Section("Details") {
                     if let deckName, !deckName.isEmpty {
                         LabeledContent("Deck", value: deckName)
@@ -47,19 +44,13 @@ struct ReviewCardInfoSheet: View {
                         }
                     }
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
 
                 if card.hasProvenance {
                     Section("Provenance") {
                         CardProvenanceView(card: card, style: .formRows)
                     }
-                    .listRowBackground(RemColor.surface)
-                    .listRowSeparatorTint(RemColor.border)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(RemColor.groupedBg)
             .navigationTitle("Card Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

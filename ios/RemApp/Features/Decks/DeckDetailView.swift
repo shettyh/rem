@@ -3,6 +3,7 @@ import SwiftUI
 struct DeckDetailView: View {
     @Bindable var appState: AppState
     let deckId: String
+    var isInSplitDetail: Bool = false
     var onNavigateToDeck: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -11,7 +12,7 @@ struct DeckDetailView: View {
     @State private var hasLoadedCards: Bool = false
     @State private var loadedDeckId: String?
     @State private var searchText: String = ""
-    @State private var isFilterFocused: Bool = false
+    @State private var isFilterPresented: Bool = false
     @State private var selectedTag: String = "All"
     @State private var showCustomStudy: Bool = false
     @State private var pendingCustomStudy: CustomStudySpec?
@@ -172,6 +173,34 @@ struct DeckDetailView: View {
         .navigationTitle(snapshot.leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
         .modifier(DeckNavigationSubtitleModifier(subtitle: snapshot.deckSummary != nil ? snapshot.summaryMetadataText : nil))
+        .modifier(
+            DeckDetailSearchableModifier(
+                enabled: snapshot.shouldShowSearchBar,
+                text: $searchText,
+                isPresented: $isFilterPresented
+            )
+        )
+        .background {
+            if snapshot.shouldShowSearchBar {
+                Button("Filter Deck") {
+                    isFilterPresented = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(!appState.canTriggerGlobalShortcuts)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .onChange(of: appState.deckFilterFocusRequestToken) { _, _ in
+            guard snapshot.shouldShowSearchBar, appState.activeDeckId == deckId else { return }
+            isFilterPresented = true
+        }
+        .onChange(of: horizontalSizeClass) { _, _ in
+            if isFilterPresented {
+                isFilterPresented = false
+            }
+        }
         .toolbar {
             if showStudyInToolbar, snapshot.deckSummary != nil, snapshot.rolledUpDueCount > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -191,7 +220,8 @@ struct DeckDetailView: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
-                .accessibilityLabel("New card")
+                .tint(.primary)
+                .accessibilityLabel("New Card")
                 .accessibilityIdentifier("deckDetail.newCardButton")
                 .disabled(snapshot.isDeckUnavailable)
 
@@ -200,13 +230,13 @@ struct DeckDetailView: View {
                         newSubdeckName = ""
                         showAddSubdeckAlert = true
                     } label: {
-                        Label("New subdeck", systemImage: "folder.badge.plus")
+                        Label("New Subdeck", systemImage: "folder.badge.plus")
                     }
 
                     Button {
                         showCustomStudy = true
                     } label: {
-                        Label("Custom study", systemImage: "sparkles")
+                        Label("Custom Study", systemImage: "sparkles")
                     }
 
                     Button {
@@ -214,14 +244,14 @@ struct DeckDetailView: View {
                             dismiss()
                         }
                     } label: {
-                        Label("Edit deck", systemImage: "slider.horizontal.3")
+                        Label("Deck Options", systemImage: "slider.horizontal.3")
                     }
 
                     Button(role: .destructive) {
                         showDeleteConfirm = true
                     } label: {
                         Label(
-                            snapshot.hasSubdecks ? "Delete deck & subdecks" : "Delete deck",
+                            snapshot.hasSubdecks ? "Delete Deck & Subdecks" : "Delete Deck",
                             systemImage: "trash"
                         )
                     }
@@ -232,12 +262,17 @@ struct DeckDetailView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                 }
+                .tint(.primary)
                 .accessibilityLabel("Deck actions")
                 .accessibilityIdentifier("deckDetail.actionsMenu")
                 .disabled(snapshot.isDeckUnavailable)
+
+                if isInSplitDetail {
+                    RemSettingsToolbarButton(appState: appState)
+                }
             }
         }
-        .alert("New subdeck", isPresented: $showAddSubdeckAlert) {
+        .alert("New Subdeck", isPresented: $showAddSubdeckAlert) {
             TextField("Subdeck name", text: $newSubdeckName)
             Button("Create") {
                 let child = newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -268,7 +303,7 @@ struct DeckDetailView: View {
                 hasLoadedCards = false
                 selectedTag = "All"
                 searchText = ""
-                isFilterFocused = false
+                isFilterPresented = false
             }
             let currentSummary = appState.todaySummary?.decks.first { $0.id == targetDeckId }
             if currentSummary == nil && appState.todaySummary != nil {
@@ -333,7 +368,6 @@ struct DeckDetailView: View {
             !snapshot.ancestors.isEmpty
             || snapshot.allTags.count > 1
             || showStudyInHeader
-            || snapshot.shouldShowSearchBar
             || (!usesNativeSubtitle && snapshot.deckSummary != nil)
 
         List {
@@ -371,20 +405,6 @@ struct DeckDetailView: View {
                             if !usesNativeSubtitle, snapshot.deckSummary != nil {
                                 metadataSummaryRow(snapshot: snapshot)
                             }
-                        }
-
-                        if snapshot.shouldShowSearchBar {
-                            RemNativeSearchBar(
-                                text: $searchText,
-                                isFocused: $isFilterFocused,
-                                prompt: "Filter cards in deck",
-                                showsCancelButtonWhenFocused: false,
-                                onSubmit: {
-                                    isFilterFocused = false
-                                }
-                            )
-                            .padding(.horizontal, -4)
-                            .accessibilityIdentifier("deckDetail.filterField")
                         }
 
                         if snapshot.allTags.count > 1 {
@@ -485,13 +505,11 @@ struct DeckDetailView: View {
                             Button {
                                 appState.openEditDeck(deckId: sub.id)
                             } label: {
-                                Label("Edit deck", systemImage: "slider.horizontal.3")
+                                Label("Deck Options", systemImage: "slider.horizontal.3")
                             }
                         }
                     }
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
             }
 
             if snapshot.filteredCards.isEmpty {
@@ -520,7 +538,7 @@ struct DeckDetailView: View {
                             }
                         } else if cards.isEmpty {
                             ContentUnavailableView {
-                                Label("No cards in this deck", systemImage: "rectangle.on.rectangle")
+                                Label("No Cards in This Deck", systemImage: "rectangle.on.rectangle")
                             } description: {
                                 Text(
                                     isRegularWidth
@@ -528,7 +546,7 @@ struct DeckDetailView: View {
                                         : "Add your first card below or use the compose button above."
                                 )
                             } actions: {
-                                Button("New card") {
+                                Button("New Card") {
                                     appState.openQuickCapture(deckId: deckId) {
                                         Task { await loadCards() }
                                     }
@@ -539,11 +557,11 @@ struct DeckDetailView: View {
                             }
                         } else {
                             ContentUnavailableView {
-                                Label("No matching cards", systemImage: "tag")
+                                Label("No Matching Cards", systemImage: "tag")
                             } description: {
                                 Text("Try clearing your tag filter.")
                             } actions: {
-                                Button("Show all") {
+                                Button("Show All") {
                                     selectedTag = "All"
                                 }
                                 .buttonStyle(.bordered)
@@ -554,7 +572,6 @@ struct DeckDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, cards.isEmpty && snapshot.hasSubdecks && searchText.isEmpty ? 2 : 12)
                 }
-                .listRowBackground(RemColor.surface)
             } else {
                 Section {
                     ForEach(snapshot.filteredCards, id: \.id) { card in
@@ -586,13 +603,9 @@ struct DeckDetailView: View {
                         Text("Cards in this deck (\(cards.count))")
                     }
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(RemColor.groupedBg)
         .remReadableListMargins()
     }
 
@@ -642,8 +655,8 @@ struct DeckDetailView: View {
                 ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
                     if idx > 0 {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(RemColor.faint)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(RemColor.muted)
                     }
                     if let parentId = crumb.deckId, let onNavigateToDeck {
                         Button {
@@ -684,7 +697,7 @@ struct DeckDetailView: View {
     private func deckIndicatorIcon(snapshot: DeckDetailSnapshot) -> some View {
         if snapshot.hasSubdecks {
             Image(systemName: "folder")
-                .font(.system(size: 13, weight: .medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(snapshot.deckSummary.map { Color(hexString: $0.color) } ?? RemColor.muted)
         } else if let colorHex = snapshot.deckSummary?.color {
             Circle()
@@ -861,6 +874,26 @@ private struct DeckNavigationSubtitleModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), let subtitle {
             content.navigationSubtitle(subtitle)
+        } else {
+            content
+        }
+    }
+}
+
+private struct DeckDetailSearchableModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+    @Binding var isPresented: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(
+                text: $text,
+                isPresented: $isPresented,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Filter cards in deck"
+            )
         } else {
             content
         }

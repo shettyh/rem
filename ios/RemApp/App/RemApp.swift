@@ -52,6 +52,14 @@ struct RemApp: App {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
+            CommandGroup(after: .importExport) {
+                Button("Sync Now") {
+                    guard let appState else { return }
+                    Task { await appState.syncNow(silent: false) }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true || appState?.isSyncing == true)
+            }
             CommandGroup(after: .textEditing) {
                 Button("Quick Search") {
                     appState?.triggerKeyboardSearch()
@@ -82,6 +90,12 @@ struct RemApp: App {
                     appState?.triggerKeyboardSelectTab(.stats)
                 }
                 .keyboardShortcut("3", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true)
+
+                Button("Search") {
+                    appState?.triggerKeyboardSelectTab(.search)
+                }
+                .keyboardShortcut("4", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
             CommandGroup(replacing: .appSettings) {
@@ -137,6 +151,11 @@ struct RemApp: App {
                 } else if shouldSeedFixture {
                     try await Self.seedUITestFixture(store: store, dbPath: dbPath)
                 }
+                // Reset persisted appearance and typography preferences so UI tests run deterministically.
+                let defaults = UserDefaults.standard
+                defaults.removeObject(forKey: "rem.ios.appearance")
+                defaults.removeObject(forKey: "rem.ios.cardTextSize")
+                defaults.removeObject(forKey: "rem.ios.hapticsEnabled")
                 let state = AppState(store: store)
                 state.collapsedDeckPaths = []
                 if shouldSeedFixture || shouldSeedLargeFixture || isEmptyDB {

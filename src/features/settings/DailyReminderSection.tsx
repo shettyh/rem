@@ -1,5 +1,6 @@
 import { useReminderOptional } from '../../data/ReminderContext'
 import { normalizeReminderTime } from '../../data/reminderPrefs'
+import { Switch } from '../../ui/Switch'
 
 /**
  * Optional local daily reminder control in Settings.
@@ -32,10 +33,9 @@ export function DailyReminderSection() {
             <strong>Daily study reminder</strong>
             <small>Send a native desktop notification at your chosen time if cards are still due.</small>
           </span>
-          <input
-            type="checkbox"
+          <Switch
             checked={enabled}
-            onChange={(e) => handleToggle(e.target.checked)}
+            onChange={handleToggle}
           />
         </label>
 

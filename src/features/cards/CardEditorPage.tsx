@@ -5,6 +5,7 @@ import { useStorage } from '../../data/StorageContext'
 import type { Deck } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { PageHeader } from '../../ui/PageHeader'
+import { formatShortcut } from '../../ui/platform'
 import { RichMarkdownEditor, type EditorHandle } from './RichMarkdownEditor'
 import { EditorToolbar } from './EditorToolbar'
 import { loadAssetUrl } from './assetUrl'
@@ -189,8 +190,22 @@ export function CardEditorPage() {
     setUserTagChips((prev) => prev.filter((item) => item !== tag))
   }
 
+  function handleTagDraftChange(nextValue: string) {
+    if (!nextValue.includes(',')) {
+      setTagDraft(nextValue)
+      return
+    }
+    const lastComma = nextValue.lastIndexOf(',')
+    const committedPart = nextValue.slice(0, lastComma)
+    const trailingPart = nextValue.slice(lastComma + 1).trimStart()
+    if (committedPart.trim()) {
+      setUserTagChips((prev) => parseUserTags([...prev, committedPart].join(', ')))
+    }
+    setTagDraft(trailingPart)
+  }
+
   function onTagKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' || event.key === ',') {
+    if (event.key === 'Enter') {
       event.preventDefault()
       commitTagDraft()
     } else if (event.key === 'Backspace' && tagDraft === '' && userTagChips.length > 0) {
@@ -634,7 +649,7 @@ export function CardEditorPage() {
               id="card-tags"
               className="tag-chip-input"
               value={tagDraft}
-              onChange={(event) => setTagDraft(event.target.value)}
+              onChange={(event) => handleTagDraftChange(event.target.value)}
               onKeyDown={onTagKeyDown}
               onBlur={() => commitTagDraft()}
               placeholder={userTagChips.length === 0 ? 'Add tags (press Enter or comma)…' : 'Add another…'}
@@ -661,7 +676,9 @@ export function CardEditorPage() {
 
         <div className="editor-foot">
           <span className="editor-hint">
-            {editing ? '⌘⏎ Save · Esc Cancel' : '⌘⏎ Save · ⌘⇧⏎ Save & add another · Esc Cancel'}
+            {editing
+              ? `${formatShortcut({ mod: true, key: 'Enter' })} Save · Esc Cancel`
+              : `${formatShortcut({ mod: true, key: 'Enter' })} Save · ${formatShortcut({ mod: true, shift: true, key: 'Enter' })} Save & add another · Esc Cancel`}
           </span>
           {editing && reviewMeta && (
             <span className="editor-review-meta">

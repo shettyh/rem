@@ -34,11 +34,14 @@ jobs:
       - name: Test release installer selection and tooling
         run: sh tools/test-install.sh && node tools/test-release-tools.mjs
 
-      - name: Install Playwright browser
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright browsers (Chromium + WebKit)
+        run: npx playwright install --with-deps chromium webkit
 
-      - name: Test (unit + browser)
+      - name: Test (unit + browser Chromium)
         run: npm test
+
+      - name: Test WebKit parity (WKWebView CSS/focus/layout)
+        run: npm run test:webkit
 
       - name: Upload Playwright UI screenshots
         if: ${{ !cancelled() }}

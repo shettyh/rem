@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { useParams } from 'react-router-dom'
 import { freshStorage } from '../test/seed'
 import { renderRoute } from '../test/renderRoute'
+import { ConfirmDialog } from './ConfirmDialog'
 
 function EditorRouteStub() {
   const { deckId, cardId } = useParams()
@@ -367,4 +368,54 @@ test('incremental typing waits for updated query to settle before keyboard navig
   expect([`${rust.id}/${first.id}`, `${rust.id}/${second.id}`]).toContain(
     editorRoute.element().textContent,
   )
+})
+
+test('SearchModal restores focus to the trigger control on Escape and ConfirmDialog dismisses on Escape', async () => {
+  const storage = freshStorage()
+  await storage.createDeck('Rust')
+
+  function DialogHost() {
+    const [open, setOpen] = useState(false)
+    return (
+      <div>
+        <button type="button" onClick={() => setOpen(true)}>Open confirm</button>
+        {open && (
+          <ConfirmDialog
+            title="Confirm action?"
+            description="Verify Escape closes the dialog cleanly."
+            confirmLabel="Confirm"
+            onConfirm={() => setOpen(false)}
+            onCancel={() => setOpen(false)}
+          />
+        )}
+      </div>
+    )
+  }
+
+  await renderRoute({
+    storage,
+    entry: '/',
+    path: '/',
+    element: <DialogHost />,
+  })
+
+  const searchTrigger = page.getByRole('button', { name: 'Search', exact: false }).element() as HTMLButtonElement
+  searchTrigger.focus()
+  await searchTrigger.click()
+  const input = page.getByRole('combobox', { name: 'Search all cards' })
+  await expect.element(input).toBeVisible()
+
+  await userEvent.keyboard('{Escape}')
+  await expect.element(input).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(searchTrigger)
+
+  // ConfirmDialog opens modal, focuses Cancel, and dismisses cleanly on Escape.
+  const openBtn = page.getByRole('button', { name: 'Open confirm' })
+  await openBtn.click()
+  const dialogHeading = page.getByRole('heading', { name: 'Confirm action?' })
+  await expect.element(dialogHeading).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+
+  await userEvent.keyboard('{Escape}')
+  await expect.element(dialogHeading).not.toBeInTheDocument()
 })

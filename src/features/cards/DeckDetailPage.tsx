@@ -5,6 +5,7 @@ import { useStorageQuery } from '../../data/useStorageQuery'
 import { MS_PER_DAY, type Card } from '../../domain/models'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
+import { SegToggle } from '../../ui/SegToggle'
 import { isNew, loadDueOverview, type DeckOverview } from '../review/dueOverview'
 import {
   buildDeckTree,
@@ -346,7 +347,9 @@ export function DeckDetailPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  if (!deckId || deck === undefined || cards === undefined || subdecksInfo === undefined) return null
+  if (!deckId || deck === undefined || cards === undefined || subdecksInfo === undefined) {
+    return <PageHeader title={deck ? deckLeafName(deck.name) : ''} />
+  }
 
   const now = Date.now()
   const directNewCount = cards.filter((c) => isNew(c.scheduling)).length
@@ -451,7 +454,7 @@ export function DeckDetailPage() {
         type="button"
         className="btn btn-ghost btn-icon"
         aria-label="Options"
-        title="Deck options"
+        title="Deck Options"
         onClick={() => navigate(`/decks/${deckId}/options`)}
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -482,7 +485,7 @@ export function DeckDetailPage() {
               className="btn btn-ghost"
               onClick={() => navigate(`/decks/${deckId}/options#custom-study`)}
             >
-              Custom study
+              Custom Study
             </button>
             <button
               type="button"
@@ -532,11 +535,13 @@ export function DeckDetailPage() {
                 <span className="deck-stat-label">Total</span>
               </div>
             </div>
-            <div className="deck-summary-progress" title={`${studiedCount} of ${totalCount} cards studied`}>
-              <span>{studiedCount} / {totalCount} studied</span>
-              <span className="deck-summary-track" aria-hidden="true">
-                <span style={{ width: `${studiedPct}%` }} />
-              </span>
+            <div className="deck-summary-aside">
+              <div className="deck-summary-progress" title={`${studiedCount} of ${totalCount} cards studied`}>
+                <span>{studiedCount} / {totalCount} studied</span>
+                <span className="deck-summary-track" aria-hidden="true">
+                  <span style={{ width: `${studiedPct}%` }} />
+                </span>
+              </div>
               {directSubdecks.length === 0 && !addingSubdeck && (
                 <button
                   type="button"
@@ -749,19 +754,13 @@ export function DeckDetailPage() {
                   onChange={(event) => setQuery(event.target.value)}
                 />
               </div>
-              <div className="card-status-pills" role="group" aria-label="Filter by status">
-                {statusTabs.map((tab) => (
-                  <button
-                    key={tab.value}
-                    type="button"
-                    className={`filter-pill${statusFilter === tab.value ? ' is-active' : ''}`}
-                    aria-pressed={statusFilter === tab.value}
-                    onClick={() => setStatusFilter(tab.value)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+              <SegToggle
+                ariaLabel="Filter by status"
+                compact
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={statusTabs}
+              />
               {tagOptions.length > 0 && (
                 <select
                   id="tag-filter"

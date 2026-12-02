@@ -531,6 +531,10 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
+    private var scaledFont: UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: font)
+    }
+
     func makeUIView(context: Context) -> PlaceholderTextView {
         let tv = PlaceholderTextView()
         tv.delegate = context.coordinator
@@ -538,7 +542,8 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
         tv.isScrollEnabled = false
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
-        tv.font = font
+        tv.font = scaledFont
+        tv.adjustsFontForContentSizeCategory = true
         tv.textColor = UIColor(RemColor.text)
         tv.tintColor = UIColor(RemColor.accent)
         // Clear UIKit's iPad shortcut bar groups so `RemUnifiedCapsuleToolbar` is the single control plane
@@ -568,7 +573,8 @@ struct AutoSizingMarkdownTextView: UIViewRepresentable {
             uiView.invalidateIntrinsicContentSize()
             controller.refreshUndoState()
         }
-        uiView.font = font
+        uiView.font = scaledFont
+        uiView.adjustsFontForContentSizeCategory = true
         uiView.textColor = UIColor(RemColor.text)
         uiView.tintColor = UIColor(RemColor.accent)
         uiView.placeholder = placeholder

@@ -3,8 +3,15 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import type { Grade, StudyRequest, StudyView } from '../../domain/models'
 import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
+import {
+  applyCardTextSize,
+  getStoredCardTextSize,
+  type CardTextSize,
+} from '../../ui/cardTextSize'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
+import { formatShortcut } from '../../ui/platform'
+import { SegToggle } from '../../ui/SegToggle'
 import { MarkdownView } from '../cards/MarkdownView'
 import { hasImageOcclusion } from '../cards/occlusion'
 import { GradeButtons } from './GradeButtons'
@@ -53,6 +60,12 @@ export function ReviewPage() {
   const [conflictNotice, setConflictNotice] = useState(false)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [sessionStats, setSessionStats] = useState({ total: 0, recalled: 0, elapsedMs: 0 })
+  const [cardTextSize, setCardTextSize] = useState<CardTextSize>(() => getStoredCardTextSize())
+
+  function handleCardTextSize(next: CardTextSize) {
+    applyCardTextSize(next)
+    setCardTextSize(next)
+  }
 
   const deck = useStorageQuery(() => (deckId ? storage.getDeck(deckId) : undefined), [deckId])
   const deckName = deckId ? (deck?.name ?? 'Deck') : 'All decks'
@@ -119,16 +132,15 @@ export function ReviewPage() {
       .revealStudy(sessionId)
       .then((nextView) => {
         if (opGenRef.current !== gen || sessionIdRef.current !== sessionId) return
+        inFlightRef.current = false
         setView(nextView)
         setSchedError(false)
       })
       .catch((err: unknown) => {
         if (opGenRef.current !== gen || sessionIdRef.current !== sessionId) return
+        inFlightRef.current = false
         console.error('study reveal failed', err)
         setSchedError(true)
-      })
-      .finally(() => {
-        if (opGenRef.current === gen) inFlightRef.current = false
       })
   }, [storage, view, schedError])
 
@@ -269,7 +281,7 @@ export function ReviewPage() {
       const noModifiers = !e.metaKey && !e.ctrlKey && !e.altKey
       const isUndoShortcut =
         ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z')
-        || (noModifiers && e.key.toLowerCase() === 'u')
+        || (noModifiers && !e.shiftKey && (e.key.toLowerCase() === 'u' || e.key.toLowerCase() === 'z'))
       if (isUndoShortcut && view?.canUndo) {
         e.preventDefault()
         void undoLastGrade()
@@ -287,7 +299,8 @@ export function ReviewPage() {
         return
       }
       const onInteractiveControl = Boolean(
-        target?.closest('button, a, summary, [role="button"], [role="option"]'),
+        target instanceof Element &&
+          target.closest('button, a, summary, [role="button"], [role="option"]'),
       )
       if (!view.revealed && !schedError) {
         if (noModifiers && !onInteractiveControl && (e.code === 'Space' || e.key === 'Enter')) {
@@ -347,8 +360,6 @@ export function ReviewPage() {
     }
   }, [showCardTimer, isCardRevealed, currentCardId, timerAttempt])
 
-  if (!ready) return null
-
   const contextLabel = customTitle ? `${deckName} · ${customTitle}` : deckName
   const terminalTitle = (
     <>
@@ -356,7 +367,10 @@ export function ReviewPage() {
       <span className="review-deck">{contextLabel}</span>
     </>
   )
-  const terminalAction = <Link to={backTo} className="btn btn-ghost">Close</Link>
+  const terminalAction = <Link to={backTo} className="btn btn-toolbar">Close</Link>
+  const undoShortcut = formatShortcut({ mod: true, key: 'Z' })
+
+  if (!ready) return <PageHeader title={terminalTitle} actions={terminalAction} />
 
   if (startError || !view) {
     return (
@@ -458,7 +472,7 @@ export function ReviewPage() {
                 <button
                   type="button"
                   className="btn btn-ghost cta"
-                  title="Undo last grade (⌘Z)"
+                  title={`Undo last grade (${undoShortcut})`}
                   onClick={() => void undoLastGrade()}
                 >
                   Undo last grade
@@ -490,12 +504,25 @@ export function ReviewPage() {
         title={title}
         actions={
           <>
+            <div className="review-size-control">
+              <SegToggle
+                ariaLabel="Card text size"
+                compact
+                value={cardTextSize}
+                onChange={handleCardTextSize}
+                options={[
+                  { value: 'compact', label: 'S', title: 'Small card text' },
+                  { value: 'standard', label: 'M', title: 'Medium card text' },
+                  { value: 'large', label: 'L', title: 'Large card text' },
+                ]}
+              />
+            </div>
             {!isPreview && (
               <>
                 <button
                   type="button"
-                  className="btn btn-ghost"
-                  title="Undo last grade (⌘Z or U)"
+                  className="btn btn-toolbar"
+                  title={`Undo last grade (${undoShortcut} or Z)`}
                   disabled={!view.canUndo}
                   onClick={() => void undoLastGrade()}
                 >
@@ -503,7 +530,7 @@ export function ReviewPage() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-toolbar"
                   title="Suspend card (S)"
                   onClick={() => void suspendCurrent()}
                 >
@@ -513,13 +540,13 @@ export function ReviewPage() {
             )}
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-toolbar"
               title="Edit card (E)"
               onClick={editCurrent}
             >
               Edit
             </button>
-            <Link to={backTo} className="btn btn-ghost">
+            <Link to={backTo} className="btn btn-toolbar">
               End session
             </Link>
           </>

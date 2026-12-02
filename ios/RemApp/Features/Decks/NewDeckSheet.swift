@@ -30,7 +30,6 @@ struct NewDeckSheet: View {
                 } footer: {
                     Text("Use :: to create nested subdecks (e.g. Medicine::Cardiology).")
                 }
-                .listRowBackground(RemColor.surface)
 
                 Section("Color") {
                     HStack(spacing: 14) {
@@ -51,13 +50,12 @@ struct NewDeckSheet: View {
                             .buttonStyle(.plain)
                             .contentShape(Circle())
                             .hoverEffect(.highlight)
-                            .accessibilityLabel("Color \(hex)")
+                            .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                     .padding(.vertical, 6)
                 }
-                .listRowBackground(RemColor.surface)
 
                 Section {
                     Button {
@@ -94,17 +92,14 @@ struct NewDeckSheet: View {
                 } footer: {
                     Text("Import decks, cloze cards, LaTeX, media, and review history from Anki, or restore a rem JSON backup.")
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
             }
-            .scrollContentBackground(.hidden)
-            .background(RemColor.groupedBg)
             .accessibilityIdentifier("newDeck.form")
-            .navigationTitle("New deck")
+            .navigationTitle("New Deck")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .foregroundStyle(.primary)
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
