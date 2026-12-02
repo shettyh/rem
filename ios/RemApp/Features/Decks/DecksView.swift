@@ -240,11 +240,8 @@ struct DecksView: View {
             .onChange(of: appState.compactDecksNavPath) { oldPath, newPath in
                 if let topId = newPath.last {
                     appState.activeDeckId = topId
-                } else if !oldPath.isEmpty {
+                } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
                     appState.activeDeckId = nil
-                    if case .deck = appState.sidebarSelection {
-                        appState.sidebarSelection = .today
-                    }
                 }
             }
             .onChange(of: appState.dataVersion) { _, _ in

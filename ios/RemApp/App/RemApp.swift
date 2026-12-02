@@ -119,6 +119,7 @@ struct RemApp: App {
         let launchArgs = ProcessInfo.processInfo.arguments
         let isUITesting = launchArgs.contains("--uitesting")
         let shouldSeedFixture = launchArgs.contains("--seed-fixture")
+        let shouldSeedLargeFixture = launchArgs.contains("--seed-large-fixture")
         let isEmptyDB = launchArgs.contains("--empty-db")
 
         do {
@@ -131,12 +132,14 @@ struct RemApp: App {
                     let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
                     return (dbPath, store)
                 }.value
-                if shouldSeedFixture {
+                if shouldSeedLargeFixture {
+                    try await Self.seedLargeUITestFixture(store: store)
+                } else if shouldSeedFixture {
                     try await Self.seedUITestFixture(store: store, dbPath: dbPath)
                 }
                 let state = AppState(store: store)
                 state.collapsedDeckPaths = []
-                if shouldSeedFixture || isEmptyDB {
+                if shouldSeedFixture || shouldSeedLargeFixture || isEmptyDB {
                     state.hasDismissedOnboarding = true
                 }
                 await state.refreshAll()
@@ -246,6 +249,152 @@ struct RemApp: App {
         }.value
     }
 
+    /// Seeds a realistic large collection (~188 nested 4-level decks with duplicate leaf names
+    /// across parents and 1,420 due cards) in a single Rust/SQLite transaction via `importBackupJson`.
+    internal static func seedLargeUITestFixture(
+        store: RemStore,
+        nowMs: Int64 = RemStore.nowMs()
+    ) async throws {
+        let backupJson = try await Task.detached(priority: .userInitiated) {
+            try Self.makeLargeFixtureBackupJSON(nowMs: nowMs)
+        }.value
+        _ = try await store.importBackupJson(json: backupJson, nowMs: nowMs)
+    }
+
+    private nonisolated static func makeLargeFixtureBackupJSON(nowMs: Int64) throws -> String {
+        let baseCreated = nowMs - 86_400_000
+        let dueTs = nowMs - 60_000
+        let defaultScheduling: [String: Any] = [
+            "kind": "fsrs",
+            "due": dueTs,
+            "stability": 0,
+            "difficulty": 0,
+            "reps": 0,
+            "lapses": 0,
+            "state": 0,
+            "step": 0,
+        ]
+
+        struct HierarchySpec {
+            let root: String
+            let color: String
+            let level1: [String]
+            let level2: [String]
+            let level3: [String]
+        }
+
+        // 4 hierarchies -> 142 leaf decks + 46 auto-created ancestor decks = 188 real decks total.
+        // 10 due cards per leaf deck = 1,420 due cards total (>1,000 for 4-digit due counts & "99+" badge).
+        let specs: [HierarchySpec] = [
+            HierarchySpec(
+                root: "Anatomy",
+                color: "#D97757",
+                level1: ["Greys", "Netter"],
+                level2: ["back", "thorax", "abdomen", "pelvis", "upper-limb", "lower-limb"],
+                level3: ["muscles", "nerves", "vessels", "bones", "joints", "clinical"]
+            ),
+            HierarchySpec(
+                root: "Physiology",
+                color: "#5E6AD2",
+                level1: ["Costanzo", "Guyton"],
+                level2: ["cardiac", "pulmonary", "renal", "neuro"],
+                level3: ["mechanisms", "equations", "receptors", "clinical"]
+            ),
+            HierarchySpec(
+                root: "Pharmacology",
+                color: "#1E9B5E",
+                level1: ["Sketchy", "Katzung"],
+                level2: ["autonomic", "antimicrobials", "cardiovascular", "cns"],
+                level3: ["mechanisms", "adverse-effects", "interactions", "clinical"]
+            ),
+            HierarchySpec(
+                root: "Systems",
+                color: "#2F6FED",
+                level1: ["Rust", "Distributed"],
+                level2: ["memory", "concurrency", "networking"],
+                level3: ["fundamentals"]
+            ),
+        ]
+
+        var decksPayload: [[String: Any]] = []
+        decksPayload.reserveCapacity(142)
+        var cardOffset: Int64 = 0
+
+        for spec in specs {
+            for l1 in spec.level1 {
+                for l2 in spec.level2 {
+                    for l3 in spec.level3 {
+                        let deckName = "\(spec.root)::\(l1)::\(l2)::\(l3)"
+                        var cards: [[String: Any]] = []
+                        cards.reserveCapacity(10)
+
+                        for idx in 0..<10 {
+                            cardOffset += 1
+                            let front: String
+                            let back: String
+                            let tags: [String]
+
+                            if deckName == "Anatomy::Greys::back::muscles" && idx == 0 {
+                                front = "What nerve innervates the trapezius muscle?"
+                                back = "The spinal accessory nerve (CN XI) provides motor innervation to the trapezius."
+                                tags = ["anatomy", "back", "muscles"]
+                            } else if deckName == "Anatomy::Greys::back::muscles" && idx == 1 {
+                                front = "What is the primary action of the latissimus dorsi?"
+                                back = "Extension, adduction, and medial rotation of the humerus at the shoulder joint."
+                                tags = ["anatomy", "back", "muscles"]
+                            } else if deckName == "Anatomy::Netter::back::muscles" && idx == 0 {
+                                front = "Which nerve innervates the rhomboid major and minor?"
+                                back = "The dorsal scapular nerve (C5) innervates both rhomboids and levator scapulae."
+                                tags = ["anatomy", "netter", "muscles"]
+                            } else if deckName == "Systems::Rust::memory::fundamentals" && idx == 0 {
+                                front = "What does Pin<P> guarantee in Rust?"
+                                back = "The pointee cannot be moved out of its memory location unless it implements Unpin."
+                                tags = ["rust", "memory"]
+                            } else {
+                                front = "[\(l1) \(l2) \(l3)] Concept #\(idx + 1) in \(deckName)"
+                                back = "High-yield summary for \(l1) \(l2) \(l3) item #\(idx + 1)."
+                                tags = [spec.root.lowercased(), l2, l3]
+                            }
+
+                            cards.append([
+                                "front": front,
+                                "back": back,
+                                "createdAt": baseCreated + cardOffset,
+                                "updatedAt": baseCreated + cardOffset,
+                                "tags": tags,
+                                "suspended": false,
+                                "scheduling": defaultScheduling,
+                            ])
+                        }
+
+                        decksPayload.append([
+                            "name": deckName,
+                            "createdAt": baseCreated + cardOffset,
+                            "color": spec.color,
+                            "settings": [
+                                "newPerDay": 20,
+                                "maxReviews": 200,
+                            ],
+                            "cards": cards,
+                        ])
+                    }
+                }
+            }
+        }
+
+        let envelope: [String: Any] = [
+            "format": "rem-backup",
+            "version": 1,
+            "exportedAt": nowMs,
+            "decks": decksPayload,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelope, options: [])
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "RemUITestSeed", code: 10, userInfo: [NSLocalizedDescriptionKey: "Failed to encode large fixture JSON"])
+        }
+        return json
+    }
+
     private nonisolated static func insertLegacyUUIDDailyStats(dbPath: String, deckIds: [String]) throws {
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
@@ -352,6 +501,7 @@ struct RootContainerView: View {
                 deckId: request.deckId,
                 customStudy: request.customStudy
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(item: $appState.captureRequest, onDismiss: {
             appState.handleRootModalDismissed()
@@ -362,11 +512,13 @@ struct RootContainerView: View {
                 editingCard: request.editingCard,
                 onSaved: request.onSaved
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(isPresented: $appState.showNewDeckSheet, onDismiss: {
             appState.handleRootModalDismissed()
         }) {
             NewDeckSheet(appState: appState)
+                .preferredColorScheme(appState.appearance.colorScheme)
         }
         .sheet(item: $appState.editingDeckRequest, onDismiss: {
             appState.handleRootModalDismissed()
@@ -376,6 +528,7 @@ struct RootContainerView: View {
                 deckId: request.deckId,
                 onDeleted: request.onDeleted
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .deckImportPresenter(appState: appState)
     }

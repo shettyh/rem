@@ -3,7 +3,6 @@ import UIKit
 
 struct SearchView: View {
     @Bindable var appState: AppState
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var isSearchFocused: Bool = false
     @State private var isViewVisible: Bool = false
@@ -45,17 +44,17 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    RemSettingsToolbarButton(appState: appState)
+                }
+            }
             .onChange(of: appState.searchFocusRequestToken) { _, _ in
                 consumePendingSearchFocusIfNeeded()
             }
             .onChange(of: trimmedSearch) { _, _ in
                 if !navPath.isEmpty {
                     navPath.removeAll()
-                }
-            }
-            .onChange(of: horizontalSizeClass) { _, newSizeClass in
-                if newSizeClass == .regular {
-                    deactivateSearchFocus()
                 }
             }
             .onChange(of: appState.selectedTab) { _, tab in
@@ -65,6 +64,7 @@ struct SearchView: View {
                         activateSearchFocus()
                     }
                 } else {
+                    hasAutoFocusedOnAppear = false
                     deactivateSearchFocus()
                 }
             }
@@ -109,7 +109,6 @@ struct SearchView: View {
     private func activateSearchFocus() {
         focusTask?.cancel()
         guard isViewVisible,
-              horizontalSizeClass != .regular,
               appState.selectedTab == .search,
               navPath.isEmpty else {
             return
@@ -119,7 +118,6 @@ struct SearchView: View {
             await Task.yield()
             guard !Task.isCancelled,
                   isViewVisible,
-                  horizontalSizeClass != .regular,
                   appState.selectedTab == .search,
                   navPath.isEmpty else {
                 return
@@ -138,11 +136,12 @@ struct SearchView: View {
 
     @discardableResult
     private func consumePendingSearchFocusIfNeeded() -> Bool {
-        guard Self.shouldConsumeSearchFocus(
-            selectedTab: appState.selectedTab,
-            pendingToken: appState.searchFocusRequestToken,
-            handledToken: handledSearchFocusToken
-        ) else {
+        guard isViewVisible,
+              Self.shouldConsumeSearchFocus(
+                  selectedTab: appState.selectedTab,
+                  pendingToken: appState.searchFocusRequestToken,
+                  handledToken: handledSearchFocusToken
+              ) else {
             return false
         }
         handledSearchFocusToken = appState.searchFocusRequestToken
@@ -175,8 +174,7 @@ struct SearchView: View {
     }
 }
 
-/// Reusable live search results content shared between compact `SearchView` and regular-width
-/// `NavigationSplitView` global search.
+/// Live search results content for `SearchView`.
 struct SearchResultsContent: View {
     private static let emptyDeckLimit = 6
     private static let cardSearchLimit: UInt32 = 40
@@ -559,76 +557,6 @@ struct SearchResultsContent: View {
     }
 }
 
-/// Dedicated top-anchored global search sheet for regular-width iPad / unfolded iPhone Duo
-/// layouts, sharing `SearchResultsContent` and `RemNativeSearchBar` with compact `SearchView`.
-struct GlobalSearchSheet: View {
-    @Bindable var appState: AppState
-    var onSelectDeck: (String) -> Void
-    var onDismiss: () -> Void
-
-    @State private var isFocused: Bool = false
-    @State private var submitToken: Int = 0
-    @State private var focusTask: Task<Void, Never>? = nil
-
-    var body: some View {
-        NavigationStack {
-            SearchResultsContent(
-                appState: appState,
-                searchText: $appState.globalSearchText,
-                onSelectDeck: { deckId in
-                    onSelectDeck(deckId)
-                    onDismiss()
-                },
-                immediateSearchToken: submitToken,
-                isActive: true
-            )
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    RemNativeSearchBar(
-                        text: $appState.globalSearchText,
-                        isFocused: $isFocused,
-                        prompt: "Search decks, cards, tags…",
-                        showsCancelButtonWhenFocused: false,
-                        onSubmit: {
-                            submitToken &+= 1
-                        }
-                    )
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: 680)
-                    .frame(maxWidth: .infinity)
-
-                    Divider().overlay(RemColor.border)
-                }
-                .background(RemColor.groupedBg)
-            }
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        onDismiss()
-                    }
-                    .keyboardShortcut(.escape, modifiers: [])
-                }
-            }
-        }
-        .onAppear {
-            focusTask?.cancel()
-            focusTask = Task { @MainActor in
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                isFocused = true
-            }
-        }
-        .onDisappear {
-            focusTask?.cancel()
-            focusTask = nil
-            isFocused = false
-        }
-    }
-}
-
 /// Native `UISearchBar` wrapper that avoids `UINavigationItem.searchController` borrowing into
 /// iOS 26/27 `UITabBarController`'s `_UISearchTabHostedFieldConfiguration`, preventing UIKit's
 /// re-entrant `-[_UIAssertionBase _invalidate]` crash on compact ↔ regular transitions while
@@ -646,7 +574,7 @@ struct RemNativeSearchBar: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UISearchBar {
-        let bar = UISearchBar(frame: .zero)
+        let bar = FocusableSearchBar(frame: .zero)
         bar.searchBarStyle = .minimal
         bar.placeholder = prompt
         bar.autocapitalizationType = .none
@@ -656,6 +584,11 @@ struct RemNativeSearchBar: UIViewRepresentable {
         bar.backgroundImage = UIImage()
         bar.tintColor = UIColor(RemColor.accent)
         bar.delegate = context.coordinator
+        let coordinator = context.coordinator
+        bar.onMovedToWindow = { [weak bar] in
+            guard let bar else { return }
+            coordinator.focusIfNeeded(bar)
+        }
         return bar
     }
 
@@ -679,20 +612,7 @@ struct RemNativeSearchBar: UIViewRepresentable {
 
         let currentlyFocused = uiView.isFirstResponder || textField.isFirstResponder
         if isFocused && !currentlyFocused {
-            if uiView.window != nil && !context.coordinator.didRequestFocusInCurrentCycle {
-                context.coordinator.didRequestFocusInCurrentCycle = true
-                Task { @MainActor in
-                    defer { context.coordinator.didRequestFocusInCurrentCycle = false }
-                    guard context.coordinator.parent.isFocused,
-                          uiView.window != nil,
-                          !(uiView.isFirstResponder || uiView.searchTextField.isFirstResponder) else {
-                        return
-                    }
-                    if !uiView.becomeFirstResponder() {
-                        _ = uiView.searchTextField.becomeFirstResponder()
-                    }
-                }
-            }
+            context.coordinator.focusIfNeeded(uiView)
         } else if !isFocused && currentlyFocused {
             uiView.resignFirstResponder()
             textField.resignFirstResponder()
@@ -706,9 +626,23 @@ struct RemNativeSearchBar: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UISearchBar, coordinator: Coordinator) {
+        if let focusable = uiView as? FocusableSearchBar {
+            focusable.onMovedToWindow = nil
+        }
         uiView.delegate = nil
         uiView.resignFirstResponder()
         uiView.searchTextField.resignFirstResponder()
+    }
+
+    private final class FocusableSearchBar: UISearchBar {
+        var onMovedToWindow: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onMovedToWindow?()
+            }
+        }
     }
 
     final class Coordinator: NSObject, UISearchBarDelegate {
@@ -717,6 +651,31 @@ struct RemNativeSearchBar: UIViewRepresentable {
 
         init(parent: RemNativeSearchBar) {
             self.parent = parent
+        }
+
+        @MainActor
+        func focusIfNeeded(_ uiView: UISearchBar) {
+            let currentlyFocused = uiView.isFirstResponder || uiView.searchTextField.isFirstResponder
+            guard parent.isFocused,
+                  !currentlyFocused,
+                  uiView.window != nil,
+                  !didRequestFocusInCurrentCycle else {
+                return
+            }
+            didRequestFocusInCurrentCycle = true
+            Task { @MainActor [weak self, weak uiView] in
+                guard let self else { return }
+                defer { self.didRequestFocusInCurrentCycle = false }
+                guard let uiView,
+                      self.parent.isFocused,
+                      uiView.window != nil,
+                      !(uiView.isFirstResponder || uiView.searchTextField.isFirstResponder) else {
+                    return
+                }
+                if !uiView.becomeFirstResponder() {
+                    _ = uiView.searchTextField.becomeFirstResponder()
+                }
+            }
         }
 
         func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {

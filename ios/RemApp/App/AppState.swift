@@ -8,17 +8,6 @@ enum RemTab: Hashable {
     case decks
     case stats
     case search
-    case deck(String)
-    /// Compatibility redirect: assigning `selectedTab = .settings` opens the Settings sheet
-    /// and restores the previous tab so unmigrated callers keep working seamlessly.
-    case settings
-}
-
-enum RemSidebarItem: Hashable {
-    case today
-    case allDecks
-    case stats
-    case deck(String)
 }
 
 struct CustomStudySpec {
@@ -76,103 +65,15 @@ final class AppState {
     private var isSceneActive: Bool = false
     private var pendingPokeSeq: UInt64?
 
-    var selectedTab: RemTab = .today {
-        didSet {
-            guard selectedTab != oldValue else { return }
-            if selectedTab == .settings {
-                let fallback = oldValue == .settings ? .today : oldValue
-                selectedTab = fallback
-                openSettings()
-                return
-            }
-            syncSidebarSelectionFromTab(selectedTab, previousTab: oldValue)
-        }
-    }
-    var sidebarSelection: RemSidebarItem? = .today {
-        didSet {
-            guard sidebarSelection != oldValue else { return }
-            syncTabFromSidebarSelection(sidebarSelection)
-        }
-    }
+    var selectedTab: RemTab = .today
     var showSettingsSheet: Bool = false
     var globalSearchText: String = ""
-    var isGlobalSearchPresented: Bool = false
     var searchFocusRequestToken: Int = 0
     var activeDeckId: String?
     var compactDecksNavPath: [String] = []
 
-    private var isSyncingNavigationSelection: Bool = false
-
     func openSettings() {
         showSettingsSheet = true
-    }
-
-    private func syncSidebarSelectionFromTab(_ tab: RemTab, previousTab: RemTab) {
-        guard !isSyncingNavigationSelection else { return }
-        isSyncingNavigationSelection = true
-        defer { isSyncingNavigationSelection = false }
-        switch tab {
-        case .today:
-            if case .deck = previousTab {
-                activeDeckId = nil
-            }
-            if sidebarSelection != .today {
-                sidebarSelection = .today
-            }
-        case .decks:
-            if case .deck = sidebarSelection {
-                break
-            }
-            if sidebarSelection != .today {
-                sidebarSelection = .today
-            }
-        case .deck(let deckId):
-            activeDeckId = deckId
-            if sidebarSelection != .deck(deckId) {
-                sidebarSelection = .deck(deckId)
-            }
-        case .stats:
-            if case .deck = previousTab {
-                activeDeckId = nil
-            }
-            if sidebarSelection != .stats {
-                sidebarSelection = .stats
-            }
-        case .search, .settings:
-            break
-        }
-    }
-
-    private func syncTabFromSidebarSelection(_ selection: RemSidebarItem?) {
-        guard !isSyncingNavigationSelection, let selection else { return }
-        isSyncingNavigationSelection = true
-        defer { isSyncingNavigationSelection = false }
-
-        switch selection {
-        case .today:
-            activeDeckId = nil
-            compactDecksNavPath = []
-            if selectedTab != .today { selectedTab = .today }
-        case .allDecks:
-            activeDeckId = nil
-            compactDecksNavPath = []
-            if selectedTab != .decks { selectedTab = .decks }
-        case .deck(let deckId):
-            activeDeckId = deckId
-            if selectedTab != .deck(deckId) { selectedTab = .deck(deckId) }
-        case .stats:
-            activeDeckId = nil
-            compactDecksNavPath = []
-            if selectedTab != .stats { selectedTab = .stats }
-        }
-    }
-
-    func selectSidebarDeck(_ deckId: String) {
-        activeDeckId = deckId
-        sidebarSelection = .deck(deckId)
-        if selectedTab != .deck(deckId) {
-            selectedTab = .deck(deckId)
-        }
     }
 
     func deckExists(_ deckId: String) -> Bool {
@@ -181,95 +82,29 @@ final class AppState {
             || (todaySummary?.decks.contains(where: { $0.id == deckId }) ?? false)
     }
 
-    /// Synchronizes regular-width `.sidebarAdaptable` selection when transitioning
-    /// from compact width (e.g. unfolding iPhone Duo or expanding iPad Split View).
+    /// Preserves the active tab and deck navigation path when transitioning to
+    /// regular width (e.g. unfolding iPhone Duo or expanding iPad Split View),
+    /// pruning any deleted deck references without switching tabs.
     func syncForRegularWidth() {
-        switch selectedTab {
-        case .today:
-            if let activeDeckId, deckExists(activeDeckId) {
-                sidebarSelection = .deck(activeDeckId)
-            } else {
-                sidebarSelection = .today
-            }
-        case .decks:
-            if let activeDeckId, deckExists(activeDeckId) {
-                sidebarSelection = .deck(activeDeckId)
-            } else if case .deck(let id) = sidebarSelection, deckExists(id) {
-                activeDeckId = id
-                selectedTab = .deck(id)
-            } else {
-                sidebarSelection = .allDecks
-            }
-        case .deck(let deckId):
-            if deckExists(deckId) {
-                activeDeckId = deckId
-                sidebarSelection = .deck(deckId)
-            } else {
-                isSyncingNavigationSelection = true
-                sidebarSelection = .today
-                isSyncingNavigationSelection = false
-            }
-        case .stats:
-            sidebarSelection = .stats
-        case .settings:
-            openSettings()
-        case .search:
-            if sidebarSelection == nil || sidebarSelection == .allDecks {
-                isSyncingNavigationSelection = true
-                sidebarSelection = .today
-                isSyncingNavigationSelection = false
-            } else if case .deck(let id) = sidebarSelection, !deckExists(id) {
-                isSyncingNavigationSelection = true
-                sidebarSelection = .today
-                isSyncingNavigationSelection = false
-            }
-            isGlobalSearchPresented = true
-        }
+        pruneStaleDeckNavigation()
     }
 
-    /// Synchronizes compact-width `TabView` / `DecksView` navigation path when transitioning
-    /// from regular width (e.g. folding iPhone Duo or entering iPad Slide Over).
+    /// Preserves the active tab and deck navigation path when transitioning to
+    /// compact width (e.g. folding iPhone Duo or entering iPad Slide Over),
+    /// pruning any deleted deck references without switching tabs.
     func syncForCompactWidth() {
-        if isGlobalSearchPresented {
-            isGlobalSearchPresented = false
-            if selectedTab != .search {
-                selectedTab = .search
-            }
-            return
-        }
-        if case .deck(let deckId) = selectedTab, deckExists(deckId) {
-            activeDeckId = deckId
-            selectedTab = .decks
-            if compactDecksNavPath.last != deckId {
-                compactDecksNavPath = [deckId]
-            }
-        } else if case .deck(let deckId) = sidebarSelection, deckExists(deckId) {
-            activeDeckId = deckId
-            if selectedTab != .decks {
-                selectedTab = .decks
-            }
-            if compactDecksNavPath.last != deckId {
-                compactDecksNavPath = [deckId]
-            }
-        } else if selectedTab == .decks, let activeDeckId, deckExists(activeDeckId) {
-            if compactDecksNavPath.last != activeDeckId {
-                compactDecksNavPath = [activeDeckId]
-            }
-        }
+        pruneStaleDeckNavigation()
     }
 
-    /// Restores `selectedTab` from `.search` back to the active destination when
-    /// global search is dismissed.
-    func restoreTabAfterSearchDismissal() {
-        guard !isGlobalSearchPresented,
-              globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return
+    private func pruneStaleDeckNavigation() {
+        guard !isLoading else { return }
+        if let activeDeckId, !deckExists(activeDeckId) {
+            self.activeDeckId = nil
         }
-        if selectedTab == .search {
-            switch sidebarSelection ?? .today {
-            case .today: selectedTab = .today
-            case .allDecks, .deck: selectedTab = .decks
-            case .stats: selectedTab = .stats
+        if !compactDecksNavPath.isEmpty {
+            let pruned = compactDecksNavPath.filter { deckExists($0) }
+            if pruned.count != compactDecksNavPath.count {
+                compactDecksNavPath = pruned
             }
         }
     }
@@ -407,7 +242,6 @@ final class AppState {
     func triggerKeyboardSearch() {
         guard canTriggerGlobalShortcuts else { return }
         selectedTab = .search
-        isGlobalSearchPresented = true
         searchFocusRequestToken &+= 1
     }
 
@@ -423,30 +257,10 @@ final class AppState {
 
     func triggerKeyboardSelectTab(_ tab: RemTab) {
         guard canTriggerGlobalShortcuts else { return }
-        isGlobalSearchPresented = false
-        globalSearchText = ""
         switch tab {
-        case .today:
-            sidebarSelection = .today
-            selectedTab = .today
-        case .decks:
-            isSyncingNavigationSelection = true
-            selectedTab = .decks
-            if let activeDeckId, deckExists(activeDeckId) {
-                sidebarSelection = .deck(activeDeckId)
-            } else if let firstDeckId = todaySummary?.decks.first?.id ?? decks.first?.id {
-                sidebarSelection = .deck(firstDeckId)
-            } else {
-                sidebarSelection = .today
-            }
-            isSyncingNavigationSelection = false
-        case .stats:
-            sidebarSelection = .stats
-            selectedTab = .stats
-        case .deck(let deckId):
-            selectSidebarDeck(deckId)
-        case .settings:
-            openSettings()
+        case .today, .decks, .stats:
+            globalSearchText = ""
+            selectedTab = tab
         case .search:
             triggerKeyboardSearch()
         }
@@ -591,14 +405,6 @@ final class AppState {
             self.todaySummary = summary
             self.decks = fetchedDecks
             let validDeckIds = Set(fetchedDecks.map(\.id))
-            if case .deck(let selectedId) = self.selectedTab,
-               !validDeckIds.contains(selectedId) {
-                self.selectedTab = .decks
-            }
-            if case .deck(let selectedId) = self.sidebarSelection,
-               !validDeckIds.contains(selectedId) {
-                self.sidebarSelection = .today
-            }
             if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
                 self.activeDeckId = nil
             }
@@ -654,13 +460,14 @@ final class AppState {
             self.todaySummary = summary
             self.decks = fetchedDecks
             let validDeckIds = Set(fetchedDecks.map(\.id))
-            if case .deck(let selectedId) = self.selectedTab,
-               !validDeckIds.contains(selectedId) {
-                self.selectedTab = .decks
+            if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
+                self.activeDeckId = nil
             }
-            if case .deck(let selectedId) = self.sidebarSelection,
-               !validDeckIds.contains(selectedId) {
-                self.sidebarSelection = .today
+            if !self.compactDecksNavPath.isEmpty {
+                let pruned = self.compactDecksNavPath.filter { validDeckIds.contains($0) }
+                if pruned.count != self.compactDecksNavPath.count {
+                    self.compactDecksNavPath = pruned
+                }
             }
             await store.publishSharedSnapshots(
                 summary: summary,
@@ -725,7 +532,6 @@ final class AppState {
     }
 
     private func applyDeepLink(_ link: RemDeepLink) {
-        isGlobalSearchPresented = false
         globalSearchText = ""
         selectedTab = .today
         switch link {
@@ -2000,12 +1806,6 @@ final class AppState {
                 activeDeckId = nil
             }
             compactDecksNavPath.removeAll { $0 == id }
-            if selectedTab == .deck(id) {
-                selectedTab = .decks
-            }
-            if sidebarSelection == .deck(id) {
-                sidebarSelection = .today
-            }
             await refreshAll()
             showToast("Deck deleted")
             Task { @MainActor [weak self] in await self?.syncNow(silent: true) }
@@ -2024,12 +1824,6 @@ final class AppState {
                 self.activeDeckId = nil
             }
             compactDecksNavPath.removeAll { deletedSet.contains($0) }
-            if case .deck(let selectedId) = selectedTab, deletedSet.contains(selectedId) {
-                selectedTab = .decks
-            }
-            if case .deck(let selectedId) = sidebarSelection, deletedSet.contains(selectedId) {
-                sidebarSelection = .today
-            }
             await refreshAll()
             showToast(deletedIds.count == 1 ? "Deck deleted" : "Deleted \(deletedIds.count) decks")
             Task { @MainActor [weak self] in await self?.syncNow(silent: true) }

@@ -240,37 +240,6 @@ struct RemReadableListMarginsModifier: ViewModifier {
     }
 }
 
-private struct RemDetailSearchActionKey: EnvironmentKey {
-    static let defaultValue: (() -> Void)? = nil
-}
-
-extension EnvironmentValues {
-    /// Non-nil when the regular-width split view sidebar is collapsed (`.detailOnly`),
-    /// allowing detail screens to surface a subtle Search toolbar action.
-    var remDetailSearchAction: (() -> Void)? {
-        get { self[RemDetailSearchActionKey.self] }
-        set { self[RemDetailSearchActionKey.self] = newValue }
-    }
-}
-
-private struct RemDetailSearchToolbarModifier: ViewModifier {
-    @Environment(\.remDetailSearchAction) private var detailSearchAction
-
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if let detailSearchAction {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: detailSearchAction) {
-                        Image(systemName: "magnifyingglass")
-                    }
-                    .accessibilityLabel("Search")
-                    .accessibilityIdentifier("detail.searchButton")
-                }
-            }
-        }
-    }
-}
-
 extension View {
     func remReadableMeasure(_ maxWidth: CGFloat = RemLayout.readingMeasure) -> some View {
         modifier(RemReadableMeasureModifier(maxWidth: maxWidth))
@@ -278,10 +247,6 @@ extension View {
 
     func remReadableListMargins(maxWidth: CGFloat = RemLayout.wideContentMeasure) -> some View {
         modifier(RemReadableListMarginsModifier(maxWidth: maxWidth))
-    }
-
-    func remDetailSearchToolbarItem() -> some View {
-        modifier(RemDetailSearchToolbarModifier())
     }
 }
 
@@ -388,29 +353,40 @@ struct RemLogoBadge: View {
 struct RemCardSurface<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = 16
+    var elevated: Bool = true
     @ViewBuilder var content: Content
 
-    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = 16, elevated: Bool = true, @ViewBuilder content: () -> Content) {
         self.padding = padding
+        self.elevated = elevated
         self.content = content()
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
         content
             .padding(padding)
-            .background(RemColor.surface)
-            .clipShape(RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous))
+            .clipShape(shape)
+            .background {
+                if elevated {
+                    shape
+                        .fill(RemColor.surface)
+                        .shadow(
+                            color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.035),
+                            radius: 6,
+                            y: 2
+                        )
+                } else {
+                    shape
+                        .fill(RemColor.surface)
+                }
+            }
             .overlay(
-                RoundedRectangle(cornerRadius: RemRadius.lg, style: .continuous)
+                shape
                     .strokeBorder(
                         RemColor.border.opacity(colorScheme == .dark ? 0.72 : 0.65),
                         lineWidth: 0.5
                     )
-            )
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.035),
-                radius: 6,
-                y: 2
             )
     }
 }

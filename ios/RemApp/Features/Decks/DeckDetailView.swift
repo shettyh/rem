@@ -11,6 +11,7 @@ struct DeckDetailView: View {
     @State private var hasLoadedCards: Bool = false
     @State private var loadedDeckId: String?
     @State private var searchText: String = ""
+    @State private var isFilterFocused: Bool = false
     @State private var selectedTag: String = "All"
     @State private var showCustomStudy: Bool = false
     @State private var pendingCustomStudy: CustomStudySpec?
@@ -18,104 +19,29 @@ struct DeckDetailView: View {
     @State private var cardPendingDelete: CardDto?
     @State private var showAddSubdeckAlert: Bool = false
     @State private var newSubdeckName: String = ""
-    @State private var containerWidth: CGFloat = 0
 
-    private var allSummaries: [DeckSummaryDto] {
-        appState.todaySummary?.decks ?? []
-    }
+    private struct DeckDetailSnapshot {
+        let allSummaries: [DeckSummaryDto]
+        let deckSummary: DeckSummaryDto?
+        let treeNode: DeckTreeNode?
+        let directSubdecks: [DeckTreeBuilder.NavigableSubdeck]
+        let ancestors: [(path: String, label: String, deckId: String?)]
+        let leafTitle: String
+        let rolledUpDueCount: UInt32
+        let rolledUpNewDueCount: UInt32
+        let rolledUpTotalCards: Int
+        let allTags: [String]
+        let trimmedSearchText: String
+        let filteredCards: [CardDto]
+        let summaryMetadataText: String
+        let shouldShowSearchBar: Bool
+        let isDeckUnavailable: Bool
 
-    private var deckSummary: DeckSummaryDto? {
-        allSummaries.first { $0.id == deckId }
-    }
-
-    private var treeNode: DeckTreeNode? {
-        let roots = DeckTreeBuilder.build(from: allSummaries)
-        return DeckTreeBuilder.findNode(deckId: deckId, in: roots)
-    }
-
-    private var directSubdecks: [DeckTreeBuilder.NavigableSubdeck] {
-        guard let node = treeNode else { return [] }
-        return DeckTreeBuilder.navigableChildren(of: node)
-    }
-
-    private var ancestors: [(path: String, label: String, deckId: String?)] {
-        guard let name = deckSummary?.name else { return [] }
-        let byName = Dictionary(
-            allSummaries.map { ($0.name, $0.id) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        return DeckTreeBuilder.ancestorPaths(name).map { path in
-            (path: path, label: DeckTreeBuilder.leafName(path), deckId: byName[path])
-        }
-    }
-
-    private var leafTitle: String {
-        DeckTreeBuilder.leafName(deckSummary?.name ?? "Deck")
-    }
-
-    private var hasSubdecks: Bool {
-        !directSubdecks.isEmpty
-    }
-
-    private var deleteCopy: DeckDeleteCopy {
-        if let node = treeNode {
-            return DeckTreeBuilder.describeDelete(node: node)
-        }
-        return DeckTreeBuilder.describeDelete(
-            deckId: deckId,
-            deckName: deckSummary?.name ?? "Deck",
-            allSummaries: allSummaries
-        )
-    }
-
-    private var rolledUpDueCount: UInt32 {
-        treeNode?.dueCount ?? deckSummary?.dueCount ?? 0
-    }
-
-    private var rolledUpNewDueCount: UInt32 {
-        treeNode?.newDueCount ?? deckSummary?.newDueCount ?? 0
-    }
-
-    private var rolledUpTotalCards: Int {
-        if let node = treeNode {
-            let directDelta = hasLoadedCards
-                ? cards.count - Int(deckSummary?.totalCards ?? 0)
-                : 0
-            return max(0, Int(node.totalCards) + directDelta)
-        }
-        return hasLoadedCards ? cards.count : Int(deckSummary?.totalCards ?? 0)
-    }
-
-    private var allTags: [String] {
-        var set = Set<String>()
-        for card in cards {
-            for tag in card.tags { set.insert(tag) }
-        }
-        return ["All"] + set.sorted()
-    }
-
-    private var trimmedSearchText: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var filteredCards: [CardDto] {
-        cards.filter { card in
-            let matchesTag = selectedTag == "All" || card.tags.contains(selectedTag)
-            let matchesQuery = CardSearchResultMeta.matchesInDeckFilter(card: card, query: trimmedSearchText)
-            return matchesTag && matchesQuery
-        }
+        var hasSubdecks: Bool { !directSubdecks.isEmpty }
     }
 
     private var isRegularWidth: Bool {
         horizontalSizeClass == .regular
-    }
-
-    private var summaryMetadataText: String {
-        let total = rolledUpTotalCards
-        let cardLabel = "\(total) \(total == 1 ? "card" : "cards")"
-        let newPart = rolledUpNewDueCount > 0 ? " · \(rolledUpNewDueCount) new" : ""
-        let duePart = rolledUpDueCount > 0 ? " · \(rolledUpDueCount) due" : (total == 0 ? "" : " · All caught up")
-        return "\(cardLabel)\(duePart)\(newPart)"
     }
 
     private var usesNativeSubtitle: Bool {
@@ -125,28 +51,113 @@ struct DeckDetailView: View {
         return false
     }
 
+    /// Show Study in the trailing toolbar on regular widths (iPad / unfolded Duo) where
+    /// the `.inline` bar has ample room, and keep it in the list header on compact iPhone
+    /// widths so the narrow nav bar stays uncluttered and never flickers on initial layout.
     private var showStudyInToolbar: Bool {
-        !isRegularWidth || containerWidth >= 960
+        isRegularWidth
     }
 
-    private var showStudyInHeader: Bool {
-        !showStudyInToolbar && deckSummary != nil && rolledUpDueCount > 0
-    }
+    private func makeSnapshot() -> DeckDetailSnapshot {
+        let allSummaries = appState.todaySummary?.decks ?? []
+        let deckSummary = allSummaries.first { $0.id == deckId }
+        let roots = DeckTreeBuilder.build(from: allSummaries)
+        let treeNode = DeckTreeBuilder.findNode(deckId: deckId, in: roots)
+        let directSubdecks = treeNode.map(DeckTreeBuilder.navigableChildren(of:)) ?? []
 
-    private var shouldShowListHeaderSection: Bool {
-        if !ancestors.isEmpty || allTags.count > 1 || showStudyInHeader {
-            return true
+        let ancestors: [(path: String, label: String, deckId: String?)]
+        if let name = deckSummary?.name {
+            let paths = DeckTreeBuilder.ancestorPaths(name)
+            if paths.isEmpty {
+                ancestors = []
+            } else {
+                let byName = Dictionary(
+                    allSummaries.map { ($0.name, $0.id) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                ancestors = paths.map { path in
+                    (path: path, label: DeckTreeBuilder.leafName(path), deckId: byName[path])
+                }
+            }
+        } else {
+            ancestors = []
         }
-        return !usesNativeSubtitle && deckSummary != nil
+
+        let leafTitle = DeckTreeBuilder.leafName(deckSummary?.name ?? "Deck")
+        let rolledUpDueCount = treeNode?.dueCount ?? deckSummary?.dueCount ?? 0
+        let rolledUpNewDueCount = treeNode?.newDueCount ?? deckSummary?.newDueCount ?? 0
+        let rolledUpTotalCards: Int
+        if let node = treeNode {
+            let directDelta = hasLoadedCards
+                ? cards.count - Int(deckSummary?.totalCards ?? 0)
+                : 0
+            rolledUpTotalCards = max(0, Int(node.totalCards) + directDelta)
+        } else {
+            rolledUpTotalCards = hasLoadedCards ? cards.count : Int(deckSummary?.totalCards ?? 0)
+        }
+
+        var tagSet = Set<String>()
+        for card in cards {
+            for tag in card.tags { tagSet.insert(tag) }
+        }
+        let allTags = ["All"] + tagSet.sorted()
+
+        let trimmedSearchText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredCards = cards.filter { card in
+            let matchesTag = selectedTag == "All" || card.tags.contains(selectedTag)
+            let matchesQuery = CardSearchResultMeta.matchesInDeckFilter(card: card, query: trimmedSearchText)
+            return matchesTag && matchesQuery
+        }
+
+        let cardLabel = "\(rolledUpTotalCards) \(rolledUpTotalCards == 1 ? "card" : "cards")"
+        let newPart = rolledUpNewDueCount > 0 ? " · \(rolledUpNewDueCount) new" : ""
+        let duePart = rolledUpDueCount > 0
+            ? " · \(rolledUpDueCount) due"
+            : (rolledUpTotalCards == 0 ? "" : " · All caught up")
+        let summaryMetadataText = "\(cardLabel)\(duePart)\(newPart)"
+
+        let shouldShowSearchBar = !cards.isEmpty || !searchText.isEmpty
+        let isDeckUnavailable = deckSummary == nil && appState.todaySummary != nil
+
+        return DeckDetailSnapshot(
+            allSummaries: allSummaries,
+            deckSummary: deckSummary,
+            treeNode: treeNode,
+            directSubdecks: directSubdecks,
+            ancestors: ancestors,
+            leafTitle: leafTitle,
+            rolledUpDueCount: rolledUpDueCount,
+            rolledUpNewDueCount: rolledUpNewDueCount,
+            rolledUpTotalCards: rolledUpTotalCards,
+            allTags: allTags,
+            trimmedSearchText: trimmedSearchText,
+            filteredCards: filteredCards,
+            summaryMetadataText: summaryMetadataText,
+            shouldShowSearchBar: shouldShowSearchBar,
+            isDeckUnavailable: isDeckUnavailable
+        )
     }
 
-    private var isDeckUnavailable: Bool {
-        deckSummary == nil && appState.todaySummary != nil
+    private func resolveDeleteCopy(snapshot: DeckDetailSnapshot) -> DeckDeleteCopy {
+        if let node = snapshot.treeNode {
+            return DeckTreeBuilder.describeDelete(node: node)
+        }
+        return DeckTreeBuilder.describeDelete(
+            deckId: deckId,
+            deckName: snapshot.deckSummary?.name ?? "Deck",
+            allSummaries: snapshot.allSummaries
+        )
     }
 
     var body: some View {
+        let snapshot = makeSnapshot()
+        let showStudyInHeader = !showStudyInToolbar && snapshot.deckSummary != nil && snapshot.rolledUpDueCount > 0
+        let deleteCopy = showDeleteConfirm
+            ? resolveDeleteCopy(snapshot: snapshot)
+            : DeckDeleteCopy(title: "", message: "", confirmLabel: "Delete")
+
         Group {
-            if isDeckUnavailable {
+            if snapshot.isDeckUnavailable {
                 ContentUnavailableView {
                     Label("Deck unavailable", systemImage: "rectangle.stack")
                 } description: {
@@ -155,30 +166,20 @@ struct DeckDetailView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RemColor.groupedBg)
             } else {
-                deckListContent
+                deckListContent(snapshot: snapshot, showStudyInHeader: showStudyInHeader)
             }
         }
-        .onGeometryChange(for: Int.self) { proxy in
-            Int(proxy.size.width.rounded())
-        } action: { width in
-            let next = CGFloat(width)
-            if containerWidth != next {
-                containerWidth = next
-            }
-        }
-        .navigationTitle(leafTitle)
+        .navigationTitle(snapshot.leafTitle)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
-        .modifier(DeckNavigationSubtitleModifier(subtitle: deckSummary != nil ? summaryMetadataText : nil))
-        .searchable(text: $searchText, prompt: "Filter cards in deck")
-        .modifier(DeckSearchToolbarBehaviorModifier(minimizeInToolbar: isRegularWidth))
+        .modifier(DeckNavigationSubtitleModifier(subtitle: snapshot.deckSummary != nil ? snapshot.summaryMetadataText : nil))
         .toolbar {
-            if showStudyInToolbar, deckSummary != nil, rolledUpDueCount > 0 {
+            if showStudyInToolbar, snapshot.deckSummary != nil, snapshot.rolledUpDueCount > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
-                    studyToolbarButton
+                    studyActionButton(dueCount: snapshot.rolledUpDueCount, fullWidth: false)
                 }
             }
 
-            if #available(iOS 26.0, *), showStudyInToolbar, deckSummary != nil, rolledUpDueCount > 0 {
+            if #available(iOS 26.0, *), showStudyInToolbar, snapshot.deckSummary != nil, snapshot.rolledUpDueCount > 0 {
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
 
@@ -192,7 +193,7 @@ struct DeckDetailView: View {
                 }
                 .accessibilityLabel("New card")
                 .accessibilityIdentifier("deckDetail.newCardButton")
-                .disabled(isDeckUnavailable)
+                .disabled(snapshot.isDeckUnavailable)
 
                 Menu {
                     Button {
@@ -220,7 +221,7 @@ struct DeckDetailView: View {
                         showDeleteConfirm = true
                     } label: {
                         Label(
-                            hasSubdecks ? "Delete deck & subdecks" : "Delete deck",
+                            snapshot.hasSubdecks ? "Delete deck & subdecks" : "Delete deck",
                             systemImage: "trash"
                         )
                     }
@@ -233,15 +234,15 @@ struct DeckDetailView: View {
                 }
                 .accessibilityLabel("Deck actions")
                 .accessibilityIdentifier("deckDetail.actionsMenu")
-                .disabled(isDeckUnavailable)
+                .disabled(snapshot.isDeckUnavailable)
             }
         }
         .alert("New subdeck", isPresented: $showAddSubdeckAlert) {
             TextField("Subdeck name", text: $newSubdeckName)
             Button("Create") {
                 let child = newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !child.isEmpty, let parentName = deckSummary?.name else { return }
-                let color = deckSummary?.color ?? RemColor.deckPalette[0]
+                guard !child.isEmpty, let parentName = snapshot.deckSummary?.name else { return }
+                let color = snapshot.deckSummary?.color ?? RemColor.deckPalette[0]
                 Task {
                     _ = await appState.createDeck(
                         name: "\(parentName)\(DeckTreeBuilder.separator)\(child)",
@@ -252,31 +253,30 @@ struct DeckDetailView: View {
             .disabled(newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Creates a subdeck inside \"\(leafTitle)\".")
+            Text("Creates a subdeck inside \"\(snapshot.leafTitle)\".")
         }
-        .onChange(of: deckSummary?.id) { _, newValue in
+        .onChange(of: snapshot.deckSummary?.id) { _, newValue in
             if newValue == nil && appState.todaySummary != nil {
                 dismiss()
             }
         }
-        .task(id: deckId) {
-            if loadedDeckId != deckId {
-                loadedDeckId = deckId
+        .task(id: "\(deckId)-\(appState.dataVersion)") {
+            let targetDeckId = deckId
+            if loadedDeckId != targetDeckId {
+                loadedDeckId = targetDeckId
                 cards = []
                 hasLoadedCards = false
                 selectedTag = "All"
                 searchText = ""
+                isFilterFocused = false
             }
-            if deckSummary == nil && appState.todaySummary != nil {
+            let currentSummary = appState.todaySummary?.decks.first { $0.id == targetDeckId }
+            if currentSummary == nil && appState.todaySummary != nil {
                 dismiss()
                 return
             }
-            appState.activeDeckId = deckId
-            await loadCards()
-        }
-        .onChange(of: appState.dataVersion) { _, _ in
-            guard deckSummary != nil else { return }
-            Task { await loadCards() }
+            appState.activeDeckId = targetDeckId
+            await loadCards(expectedDeckId: targetDeckId)
         }
         .sheet(
             isPresented: $showCustomStudy,
@@ -291,7 +291,7 @@ struct DeckDetailView: View {
                 }
             }
         ) {
-            CustomStudySheet(deckName: deckSummary?.name ?? "Deck") { spec in
+            CustomStudySheet(deckName: snapshot.deckSummary?.name ?? "Deck") { spec in
                 pendingCustomStudy = spec
             }
             .trackChildModalPresentation(in: appState)
@@ -328,53 +328,69 @@ struct DeckDetailView: View {
     }
 
     @ViewBuilder
-    private var deckListContent: some View {
+    private func deckListContent(snapshot: DeckDetailSnapshot, showStudyInHeader: Bool) -> some View {
+        let shouldShowHeaderSection =
+            !snapshot.ancestors.isEmpty
+            || snapshot.allTags.count > 1
+            || showStudyInHeader
+            || snapshot.shouldShowSearchBar
+            || (!usesNativeSubtitle && snapshot.deckSummary != nil)
+
         List {
-            if shouldShowListHeaderSection {
+            if shouldShowHeaderSection {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
                         if showStudyInHeader {
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if !ancestors.isEmpty {
-                                        breadcrumbBar
-                                    }
-                                    if deckSummary != nil {
-                                        HStack(alignment: .center, spacing: 8) {
-                                            deckIndicatorIcon
+                            if !snapshot.ancestors.isEmpty {
+                                breadcrumbBar(ancestors: snapshot.ancestors)
+                            }
+                            if !usesNativeSubtitle, snapshot.deckSummary != nil {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(alignment: .center, spacing: 12) {
+                                        metadataSummaryRow(snapshot: snapshot)
+                                            .fixedSize(horizontal: true, vertical: false)
 
-                                            Text(summaryMetadataText)
-                                                .font(.footnote)
-                                                .foregroundStyle(RemColor.muted)
-                                                .lineLimit(1)
-                                        }
+                                        Spacer(minLength: 8)
+
+                                        studyActionButton(dueCount: snapshot.rolledUpDueCount, fullWidth: false)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        metadataSummaryRow(snapshot: snapshot)
+                                        studyActionButton(dueCount: snapshot.rolledUpDueCount, fullWidth: true)
                                     }
                                 }
-
-                                Spacer(minLength: 8)
-
-                                studyToolbarButton
+                            } else {
+                                studyActionButton(dueCount: snapshot.rolledUpDueCount, fullWidth: true)
                             }
                         } else {
-                            if !ancestors.isEmpty {
-                                breadcrumbBar
+                            if !snapshot.ancestors.isEmpty {
+                                breadcrumbBar(ancestors: snapshot.ancestors)
                             }
 
-                            if !usesNativeSubtitle, deckSummary != nil {
-                                HStack(alignment: .center, spacing: 8) {
-                                    deckIndicatorIcon
-
-                                    Text(summaryMetadataText)
-                                        .font(.footnote)
-                                        .foregroundStyle(RemColor.muted)
-                                }
+                            if !usesNativeSubtitle, snapshot.deckSummary != nil {
+                                metadataSummaryRow(snapshot: snapshot)
                             }
                         }
 
-                        if allTags.count > 1 {
+                        if snapshot.shouldShowSearchBar {
+                            RemNativeSearchBar(
+                                text: $searchText,
+                                isFocused: $isFilterFocused,
+                                prompt: "Filter cards in deck",
+                                showsCancelButtonWhenFocused: false,
+                                onSubmit: {
+                                    isFilterFocused = false
+                                }
+                            )
+                            .padding(.horizontal, -4)
+                            .accessibilityIdentifier("deckDetail.filterField")
+                        }
+
+                        if snapshot.allTags.count > 1 {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
-                                    ForEach(allTags, id: \.self) { tag in
+                                    ForEach(snapshot.allTags, id: \.self) { tag in
                                         let active = selectedTag == tag
                                         Button {
                                             selectedTag = tag
@@ -406,10 +422,10 @@ struct DeckDetailView: View {
                 }
             }
 
-            if !directSubdecks.isEmpty {
-                let subdecksHaveNested = directSubdecks.contains { !$0.node.children.isEmpty }
-                Section("Subdecks (\(directSubdecks.count))") {
-                    ForEach(directSubdecks) { entry in
+            if !snapshot.directSubdecks.isEmpty {
+                let subdecksHaveNested = snapshot.directSubdecks.contains { !$0.node.children.isEmpty }
+                Section("Subdecks (\(snapshot.directSubdecks.count))") {
+                    ForEach(snapshot.directSubdecks) { entry in
                         let child = entry.node
                         let sub = entry.deck
                         Group {
@@ -478,16 +494,16 @@ struct DeckDetailView: View {
                 .listRowSeparatorTint(RemColor.border)
             }
 
-            if filteredCards.isEmpty {
+            if snapshot.filteredCards.isEmpty {
                 Section {
                     Group {
-                        if !trimmedSearchText.isEmpty {
-                            ContentUnavailableView.search(text: trimmedSearchText)
-                        } else if cards.isEmpty && hasSubdecks {
+                        if !snapshot.trimmedSearchText.isEmpty {
+                            ContentUnavailableView.search(text: snapshot.trimmedSearchText)
+                        } else if cards.isEmpty && snapshot.hasSubdecks {
                             HStack(spacing: 12) {
                                 Text(
-                                    rolledUpTotalCards > 0
-                                        ? "All \(rolledUpTotalCards) \(rolledUpTotalCards == 1 ? "card lives" : "cards live") in the subdecks above."
+                                    snapshot.rolledUpTotalCards > 0
+                                        ? "All \(snapshot.rolledUpTotalCards) \(snapshot.rolledUpTotalCards == 1 ? "card lives" : "cards live") in the subdecks above."
                                         : "No cards in this deck or its subdecks yet."
                                 )
                                 .font(.footnote)
@@ -536,13 +552,13 @@ struct DeckDetailView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, cards.isEmpty && hasSubdecks && searchText.isEmpty ? 2 : 12)
+                    .padding(.vertical, cards.isEmpty && snapshot.hasSubdecks && searchText.isEmpty ? 2 : 12)
                 }
                 .listRowBackground(RemColor.surface)
             } else {
                 Section {
-                    ForEach(filteredCards, id: \.id) { card in
-                        CardBrowserRow(card: card, store: appState.store, searchQuery: trimmedSearchText) {
+                    ForEach(snapshot.filteredCards, id: \.id) { card in
+                        CardBrowserRow(card: card, store: appState.store, searchQuery: snapshot.trimmedSearchText) {
                             appState.openQuickCapture(deckId: deckId, editingCard: card) {
                                 Task { await loadCards() }
                             }
@@ -566,7 +582,7 @@ struct DeckDetailView: View {
                         }
                     }
                 } header: {
-                    if hasSubdecks {
+                    if snapshot.hasSubdecks {
                         Text("Cards in this deck (\(cards.count))")
                     }
                 }
@@ -580,22 +596,38 @@ struct DeckDetailView: View {
         .remReadableListMargins()
     }
 
+    private func metadataSummaryRow(snapshot: DeckDetailSnapshot) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            deckIndicatorIcon(snapshot: snapshot)
+
+            Text(snapshot.summaryMetadataText)
+                .font(.footnote)
+                .foregroundStyle(RemColor.muted)
+                .lineLimit(1)
+        }
+    }
+
     @ViewBuilder
-    private var studyToolbarButton: some View {
+    private func studyActionButton(dueCount: UInt32, fullWidth: Bool) -> some View {
         let button = Button {
             appState.startStudy(deckId: deckId)
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "play.fill")
                     .font(.caption2.weight(.bold))
-                Text("Study (\(rolledUpDueCount))")
+                Text("Study (\(dueCount))")
                     .font(.subheadline.weight(.semibold))
             }
+            .frame(maxWidth: fullWidth ? .infinity : nil)
         }
         .tint(RemColor.accent)
         .accessibilityIdentifier("deckDetail.studyButton")
 
-        if #available(iOS 26.0, *) {
+        if fullWidth {
+            button
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+        } else if #available(iOS 26.0, *) {
             button.buttonStyle(.glassProminent)
         } else {
             button
@@ -604,7 +636,7 @@ struct DeckDetailView: View {
         }
     }
 
-    private var breadcrumbBar: some View {
+    private func breadcrumbBar(ancestors: [(path: String, label: String, deckId: String?)]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
                 ForEach(Array(ancestors.enumerated()), id: \.element.path) { idx, crumb in
@@ -649,23 +681,27 @@ struct DeckDetailView: View {
     }
 
     @ViewBuilder
-    private var deckIndicatorIcon: some View {
-        if hasSubdecks {
+    private func deckIndicatorIcon(snapshot: DeckDetailSnapshot) -> some View {
+        if snapshot.hasSubdecks {
             Image(systemName: "folder")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(deckSummary.map { Color(hexString: $0.color) } ?? RemColor.muted)
-        } else if let colorHex = deckSummary?.color {
+                .foregroundStyle(snapshot.deckSummary.map { Color(hexString: $0.color) } ?? RemColor.muted)
+        } else if let colorHex = snapshot.deckSummary?.color {
             Circle()
                 .fill(Color(hexString: colorHex))
                 .frame(width: 9, height: 9)
         }
     }
 
-    private func loadCards() async {
+    private func loadCards(expectedDeckId: String? = nil) async {
+        let targetDeckId = expectedDeckId ?? deckId
         do {
-            self.cards = try await appState.store.listCards(deckId: deckId)
+            let loaded = try await appState.store.listCards(deckId: targetDeckId)
+            guard !Task.isCancelled, targetDeckId == deckId else { return }
+            self.cards = loaded
             self.hasLoadedCards = true
         } catch {
+            guard !Task.isCancelled, targetDeckId == deckId else { return }
             appState.showToast(error.remDisplayMessage)
         }
     }
@@ -825,18 +861,6 @@ private struct DeckNavigationSubtitleModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), let subtitle {
             content.navigationSubtitle(subtitle)
-        } else {
-            content
-        }
-    }
-}
-
-private struct DeckSearchToolbarBehaviorModifier: ViewModifier {
-    let minimizeInToolbar: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.searchToolbarBehavior(minimizeInToolbar ? .minimize : .automatic)
         } else {
             content
         }

@@ -10,6 +10,10 @@ struct DeckTreeNode: Identifiable {
     let dueCount: UInt32
     let newDueCount: UInt32
     let totalCards: UInt32
+    /// Total number of real decks in this subtree (precomputed during tree build).
+    let subtreeDeckCount: Int
+    /// Number of strict descendant real decks, excluding self when real (precomputed during tree build).
+    let subdeckCount: Int
 
     var id: String {
         deck?.id ?? "group:\(path)"
@@ -18,23 +22,18 @@ struct DeckTreeNode: Identifiable {
     /// IDs of every real deck in this subtree (self when real + all descendants).
     var subtreeDeckIds: [String] {
         var ids: [String] = []
+        ids.reserveCapacity(subtreeDeckCount)
+        appendSubtreeDeckIds(into: &ids)
+        return ids
+    }
+
+    private func appendSubtreeDeckIds(into ids: inout [String]) {
         if let deck {
             ids.append(deck.id)
         }
         for child in children {
-            ids.append(contentsOf: child.subtreeDeckIds)
+            child.appendSubtreeDeckIds(into: &ids)
         }
-        return ids
-    }
-
-    /// Total number of real decks in this subtree.
-    var subtreeDeckCount: Int {
-        subtreeDeckIds.count
-    }
-
-    /// Number of strict descendant real decks (excluding self when real).
-    var subdeckCount: Int {
-        max(0, subtreeDeckCount - (deck == nil ? 0 : 1))
     }
 
     /// Rolled-up total cards across this subtree.
@@ -183,11 +182,14 @@ enum DeckTreeBuilder {
             var due = node.deck?.dueCount ?? 0
             var newDue = node.deck?.newDueCount ?? 0
             var total = node.deck?.totalCards ?? 0
+            var descendantDecks = 0
             for child in frozenChildren {
                 due += child.dueCount
                 newDue += child.newDueCount
                 total += child.totalCards
+                descendantDecks += child.subtreeDeckCount
             }
+            let totalDecks = descendantDecks + (node.deck == nil ? 0 : 1)
             return DeckTreeNode(
                 path: node.path,
                 label: node.label,
@@ -196,7 +198,9 @@ enum DeckTreeBuilder {
                 children: frozenChildren,
                 dueCount: due,
                 newDueCount: newDue,
-                totalCards: total
+                totalCards: total,
+                subtreeDeckCount: totalDecks,
+                subdeckCount: descendantDecks
             )
         }
 

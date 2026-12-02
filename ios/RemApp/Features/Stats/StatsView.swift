@@ -218,14 +218,17 @@ struct StatsView: View {
                 .remReadableMeasure(activeContentMeasure)
                 .padding(.horizontal, isWideLayout ? 24 : 18)
             }
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
+            .onGeometryChange(for: Int.self) { proxy in
+                Int(proxy.size.width.rounded())
             } action: { width in
-                containerWidth = width
+                let next = CGFloat(width)
+                if containerWidth != next {
+                    containerWidth = next
+                }
             }
             .background(RemColor.groupedBg.ignoresSafeArea())
             .navigationTitle("Stats")
-            .modifier(StatsNavigationSubtitleModifier(subtitle: selectedDeck?.name))
+            .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.decks.isEmpty {
@@ -256,9 +259,8 @@ struct StatsView: View {
                                 }
                             }
                         } label: {
-                            Label(
-                                selectedDeckId == nil ? "Filter by deck" : selectedDeckName,
-                                systemImage: selectedDeckId == nil
+                            Image(
+                                systemName: selectedDeckId == nil
                                     ? "line.3.horizontal.decrease"
                                     : "line.3.horizontal.decrease.circle.fill"
                             )
@@ -668,21 +670,12 @@ struct StatsView: View {
         selectedActivityDate = nil
         selectedForecastDayId = nil
         do {
-            self.stats = try await appState.store.getStats(deckId: selectedDeckId, days: rangeDays)
+            let loaded = try await appState.store.getStats(deckId: selectedDeckId, days: rangeDays)
+            guard !Task.isCancelled else { return }
+            self.stats = loaded
         } catch {
+            guard !Task.isCancelled else { return }
             appState.showToast(error.localizedDescription)
-        }
-    }
-}
-
-private struct StatsNavigationSubtitleModifier: ViewModifier {
-    let subtitle: String?
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), let subtitle {
-            content.navigationSubtitle(subtitle)
-        } else {
-            content
         }
     }
 }

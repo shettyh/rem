@@ -14,47 +14,38 @@ struct TodayView: View {
     }
 
     @Bindable var appState: AppState
-    var onSelectDeck: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @State private var navPath: [String] = []
     @State private var pendingDelete: PendingDeckDelete?
 
     var body: some View {
-        // When embedded inside regular-width `NavigationSplitView` (`onSelectDeck != nil`),
-        // use an unbound `NavigationStack` matching `StatsView`, `SettingsView`, and `DeckDetailView`
-        // so SwiftUI's `NavigationColumnState` never hits `AnyNavigationPath.Error.comparisonTypeMismatch`.
-        if onSelectDeck != nil {
-            NavigationStack {
-                todayScrollContent
-            }
-        } else {
-            NavigationStack(path: $navPath) {
-                todayScrollContent
-                    .onChange(of: navPath) { oldPath, newPath in
-                        if let topId = newPath.last {
-                            appState.activeDeckId = topId
-                        } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
-                            appState.activeDeckId = nil
+        NavigationStack(path: $navPath) {
+            todayScrollContent
+                .onChange(of: navPath) { oldPath, newPath in
+                    if let topId = newPath.last {
+                        appState.activeDeckId = topId
+                    } else if !oldPath.isEmpty, oldPath.last == appState.activeDeckId {
+                        appState.activeDeckId = nil
+                    }
+                }
+                .onChange(of: appState.dataVersion) { _, _ in
+                    guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
+                    let validIds = Set(decks.map(\.id))
+                    let pruned = navPath.filter { validIds.contains($0) }
+                    if pruned.count != navPath.count {
+                        navPath = pruned
+                    }
+                }
+                .navigationDestination(for: String.self) { deckId in
+                    DeckDetailView(appState: appState, deckId: deckId) { targetId in
+                        if let existingIndex = navPath.firstIndex(of: targetId) {
+                            navPath.removeSubrange((existingIndex + 1)..<navPath.count)
+                        } else {
+                            navPath.append(targetId)
                         }
                     }
-                    .onChange(of: appState.dataVersion) { _, _ in
-                        guard !navPath.isEmpty, let decks = appState.todaySummary?.decks else { return }
-                        let validIds = Set(decks.map(\.id))
-                        let pruned = navPath.filter { validIds.contains($0) }
-                        if pruned.count != navPath.count {
-                            navPath = pruned
-                        }
-                    }
-                    .navigationDestination(for: String.self) { deckId in
-                        DeckDetailView(appState: appState, deckId: deckId) { targetId in
-                            if let existingIndex = navPath.firstIndex(of: targetId) {
-                                navPath.removeSubrange((existingIndex + 1)..<navPath.count)
-                            } else {
-                                navPath.append(targetId)
-                            }
-                        }
-                    }
-            }
+                }
         }
     }
 
@@ -96,7 +87,7 @@ struct TodayView: View {
             await appState.refreshAll()
         }
         .navigationTitle("Today")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -258,7 +249,7 @@ struct TodayView: View {
                         Text(
                             isRegular
                                 ? "Use the toolbar or press ⌘N anytime to capture a new card."
-                                : "Use the compose button in the toolbar to capture a new card."
+                                : "Use the + button in the toolbar to capture a new card."
                         )
                         .font(.system(size: 13))
                         .foregroundStyle(RemColor.muted)
@@ -373,12 +364,15 @@ struct TodayView: View {
                 .padding(.horizontal, 4)
                 .padding(.top, 4)
 
-                RemCardSurface(padding: 0) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(treeNodes.enumerated()), id: \.element.id) { idx, node in
+                let firstId = treeNodes.first?.id
+                let lastId = treeNodes.last?.id
+                LazyVStack(spacing: 0) {
+                    ForEach(treeNodes) { node in
+                        let isFirst = node.id == firstId
+                        let isLast = node.id == lastId
+                        VStack(spacing: 0) {
                             if let deck = node.deck {
                                 let isCollapsed = appState.collapsedDeckPaths.contains(node.path)
-                                let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
                                 HStack(spacing: 4) {
                                     if showTreeGutter {
                                         if !node.children.isEmpty {
@@ -400,37 +394,25 @@ struct TodayView: View {
                                         }
                                     }
 
-                                    let deckRow = DeckSummaryRow(
-                                        deck: deck,
-                                        displayName: node.label,
-                                        depth: 0,
-                                        hasSubdecks: !node.children.isEmpty,
-                                        subdeckCount: node.subdeckCount,
-                                        dueOverride: node.dueCount,
-                                        newDueOverride: node.newDueCount,
-                                        totalOverride: node.totalCards,
-                                        leadingInset: showTreeGutter ? 0 : 16,
-                                        iconSlotWidth: showTreeGutter ? 16 : nil,
-                                        onStudy: node.dueCount > 0 ? {
-                                            appState.startStudy(deckId: deck.id)
-                                        } : nil
-                                    )
-
-                                    if let onSelectDeck {
-                                        Button {
-                                            onSelectDeck(deck.id)
-                                        } label: {
-                                            deckRow
-                                        }
-                                        .buttonStyle(.plain)
-                                        .hoverEffect(.highlight)
-                                    } else {
-                                        NavigationLink(value: deck.id) {
-                                            deckRow
-                                        }
-                                        .buttonStyle(.plain)
-                                        .hoverEffect(.highlight)
+                                    NavigationLink(value: deck.id) {
+                                        DeckSummaryRow(
+                                            deck: deck,
+                                            displayName: node.label,
+                                            depth: 0,
+                                            hasSubdecks: !node.children.isEmpty,
+                                            subdeckCount: node.subdeckCount,
+                                            dueOverride: node.dueCount,
+                                            newDueOverride: node.newDueCount,
+                                            totalOverride: node.totalCards,
+                                            leadingInset: showTreeGutter ? 0 : 16,
+                                            iconSlotWidth: showTreeGutter ? 16 : nil,
+                                            onStudy: node.dueCount > 0 ? {
+                                                appState.startStudy(deckId: deck.id)
+                                            } : nil
+                                        )
                                     }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
                                 }
                                 .padding(.leading, showTreeGutter ? CGFloat(min(node.depth, 4)) * 16 + 10 : 0)
                                 .contextMenu {
@@ -447,7 +429,7 @@ struct TodayView: View {
                                         Label("Edit deck", systemImage: "slider.horizontal.3")
                                     }
                                     Button(role: .destructive) {
-                                        pendingDelete = .deck(id: deck.id, copy: deleteCopy)
+                                        pendingDelete = .deck(id: deck.id, copy: DeckTreeBuilder.describeDelete(node: node))
                                     } label: {
                                         Label(
                                             node.children.isEmpty ? "Delete deck" : "Delete deck & subdecks",
@@ -456,7 +438,6 @@ struct TodayView: View {
                                     }
                                 }
                             } else {
-                                let deleteCopy = DeckTreeBuilder.describeDelete(node: node)
                                 VirtualDeckFolderRow(
                                     node: node,
                                     isCollapsed: appState.collapsedDeckPaths.contains(node.path)
@@ -465,19 +446,35 @@ struct TodayView: View {
                                 }
                                 .contextMenu {
                                     Button(role: .destructive) {
-                                        pendingDelete = .tree(path: node.path, copy: deleteCopy)
+                                        pendingDelete = .tree(path: node.path, copy: DeckTreeBuilder.describeDelete(node: node))
                                     } label: {
                                         Label("Delete folder", systemImage: "trash")
                                     }
                                 }
                             }
 
-                            if idx < treeNodes.count - 1 {
+                            if !isLast {
                                 Divider()
                                     .overlay(RemColor.border.opacity(0.65))
                                     .padding(.leading, showTreeGutter ? 46 : 32)
                             }
                         }
+                        .background(
+                            TodayDeckCardRowBackground(
+                                isFirst: isFirst,
+                                isLast: isLast,
+                                colorScheme: colorScheme
+                            )
+                        )
+                        .clipShape(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: isFirst ? RemRadius.lg : 0,
+                                bottomLeadingRadius: isLast ? RemRadius.lg : 0,
+                                bottomTrailingRadius: isLast ? RemRadius.lg : 0,
+                                topTrailingRadius: isFirst ? RemRadius.lg : 0,
+                                style: .continuous
+                            )
+                        )
                     }
                 }
             }
@@ -802,5 +799,104 @@ struct SyncStatusChip: View {
             return (pendingCount > 0 ? RemColor.hard : RemColor.again).opacity(0.3)
         }
         return RemColor.border
+    }
+}
+
+/// Per-row grouped card background used inside `TodayView`'s `LazyVStack` so large deck lists
+/// keep the inset-grouped card look without wrapping all rows in an unbounded offscreen shadow
+/// or exceeding Metal's 16,384px max 2D texture height.
+private struct TodayDeckCardRowBackground: View {
+    let isFirst: Bool
+    let isLast: Bool
+    let colorScheme: ColorScheme
+
+    private var borderColor: Color {
+        RemColor.border.opacity(colorScheme == .dark ? 0.72 : 0.65)
+    }
+
+    var body: some View {
+        let radius = RemRadius.lg
+        UnevenRoundedRectangle(
+            topLeadingRadius: isFirst ? radius : 0,
+            bottomLeadingRadius: isLast ? radius : 0,
+            bottomTrailingRadius: isLast ? radius : 0,
+            topTrailingRadius: isFirst ? radius : 0,
+            style: .continuous
+        )
+        .fill(RemColor.surface)
+        .overlay {
+            TodayDeckCardRowBorder(isFirst: isFirst, isLast: isLast, radius: radius)
+                .stroke(borderColor, lineWidth: 0.5)
+        }
+    }
+}
+
+private struct TodayDeckCardRowBorder: Shape {
+    let isFirst: Bool
+    let isLast: Bool
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let inset: CGFloat = 0.25
+        let left = rect.minX + inset
+        let right = rect.maxX - inset
+        let top = rect.minY + (isFirst ? inset : 0)
+        let bottom = rect.maxY - (isLast ? inset : 0)
+        let r = min(radius, min(right - left, bottom - top) / 2)
+
+        if isFirst && isLast {
+            return Path(
+                roundedRect: CGRect(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top)),
+                cornerRadius: r,
+                style: .continuous
+            )
+        }
+
+        var path = Path()
+        if isFirst {
+            path.move(to: CGPoint(x: left, y: bottom))
+            path.addLine(to: CGPoint(x: left, y: top + r))
+            path.addArc(
+                center: CGPoint(x: left + r, y: top + r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: right - r, y: top))
+            path.addArc(
+                center: CGPoint(x: right - r, y: top + r),
+                radius: r,
+                startAngle: .degrees(270),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: right, y: bottom))
+        } else if isLast {
+            path.move(to: CGPoint(x: left, y: top))
+            path.addLine(to: CGPoint(x: left, y: bottom - r))
+            path.addArc(
+                center: CGPoint(x: left + r, y: bottom - r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(90),
+                clockwise: true
+            )
+            path.addLine(to: CGPoint(x: right - r, y: bottom))
+            path.addArc(
+                center: CGPoint(x: right - r, y: bottom - r),
+                radius: r,
+                startAngle: .degrees(90),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+            path.addLine(to: CGPoint(x: right, y: top))
+        } else {
+            path.move(to: CGPoint(x: left, y: top))
+            path.addLine(to: CGPoint(x: left, y: bottom))
+            path.move(to: CGPoint(x: right, y: top))
+            path.addLine(to: CGPoint(x: right, y: bottom))
+        }
+        return path
     }
 }
