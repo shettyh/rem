@@ -156,29 +156,32 @@ jobs:
         run: bash tools/run-sync-e2e.sh
 
   ios:
-    name: iOS (xcframework · unit · ui)
+    name: iOS (${{ matrix.label }})
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iphone
+            label: iPhone
+            run_ui_tests: true
+          - device: ipad
+            label: iPad
+            run_ui_tests: true
+          - device: duo
+            label: iPhone Duo
+            run_ui_tests: false
     steps:
       - uses: actions/checkout@v7
 
       - name: Select latest stable Xcode
         run: bash tools/select-latest-xcode.sh
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          key: ios-sim-debug-xcode27
-
-      - name: Build RemCore.xcframework (simulator) & Swift bindings
-        run: bash tools/build-ios-xcframework.sh --debug --sim-only
-
-      - name: Select available iOS simulators (iPhone, iPad, optional Duo)
+      - name: Select available ${{ matrix.label }} simulator
         id: simulators
+        env:
+          TARGET_DEVICE: ${{ matrix.device }}
         run: |
           set -euo pipefail
           sim_lines=$(xcrun simctl list devices available -j | python3 -c '
@@ -235,21 +238,40 @@ jobs:
               print("|".join(("duo", "", "", "")))
           ')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
-          # Select and export UDIDs here without pre-booting all simulators at once; each test
-          # step boots only its own simulator with a bounded timeout and shuts it down on exit
-          # so concurrent simulator daemons never exhaust runner memory or stall `bootstatus`.
+          target_udid=""
+          target_name=""
           while IFS='|' read -r role udid name runtime; do
-            if [ -n "$udid" ]; then
-              echo "Selected $role simulator: $name ($runtime, UDID: $udid)"
-            else
-              echo "Optional $role simulator not available on runner; skipping."
+            if [ "$role" = "$TARGET_DEVICE" ]; then
+              target_udid="$udid"
+              target_name="$name"
+              if [ -n "$udid" ]; then
+                echo "Selected $role simulator: $name ($runtime, UDID: $udid)"
+              else
+                echo "Optional $role simulator not available on runner; skipping."
+              fi
             fi
-            echo "${role}_udid=$udid" >> "$GITHUB_OUTPUT"
-            echo "${role}_name=$name" >> "$GITHUB_OUTPUT"
           done <<< "$sim_lines"
+          echo "target_udid=$target_udid" >> "$GITHUB_OUTPUT"
+          echo "target_name=$target_name" >> "$GITHUB_OUTPUT"
 
-      - name: Build iOS app & tests once (build-for-testing)
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        with:
+          targets: aarch64-apple-ios-sim
+
+      - uses: swatinem/rust-cache@v2
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        with:
+          workspaces: ./src-tauri -> target
+          key: ios-sim-debug-xcode27
+
+      - name: Build RemCore.xcframework (simulator) & Swift bindings
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        run: bash tools/build-ios-xcframework.sh --debug --sim-only
+
+      - name: Build iOS app & tests (build-for-testing)
         id: build_tests
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
         run: |
           set -euo pipefail
           xcodebuild build-for-testing \
@@ -257,105 +279,58 @@ jobs:
             -scheme RemApp \
             -configuration Debug \
             -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-            -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+            -destination "id=${{ steps.simulators.outputs.target_udid }}" \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO
 
-      - name: Test on iPhone simulator (RemAppTests + RemAppUITests)
+      - name: Test on ${{ matrix.label }} simulator
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        env:
+          DEVICE: ${{ matrix.device }}
+          RUN_UI_TESTS: ${{ matrix.run_ui_tests }}
         run: |
           set -euo pipefail
-          UDID="${{ steps.simulators.outputs.iphone_udid }}"
+          UDID="${{ steps.simulators.outputs.target_udid }}"
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
           bash tools/boot-ios-simulator.sh "$UDID"
-          mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone"
+          mkdir -p "$RUNNER_TEMP/ios-screenshots/$DEVICE"
           # Skip the local SKTestSession purchase-sheet test on headless GitHub
           # Actions simulators: `SKTestSession` fails with `SKInternalErrorDomain Code=3`
           # under headless `xcodebuild test`, leaving `disableDialogs = true` inactive
           # so `product.purchase()` blocks forever waiting on the confirmation sheet.
           # Run it locally in Xcode; all other StoreKit/entitlement unit tests run here.
-          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone" \
+          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/$DEVICE" \
             xcodebuild test-without-building \
               -project ios/Rem.xcodeproj \
               -scheme RemApp \
               -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
               -destination "id=$UDID" \
-              -resultBundlePath "$RUNNER_TEMP/RemAppTests-iphone.xcresult" \
+              -resultBundlePath "$RUNNER_TEMP/RemAppTests-$DEVICE.xcresult" \
               -only-testing:RemAppTests \
               -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 120
 
-          xcrun simctl terminate "$UDID" com.shettyh.rem || true
-          xcodebuild test-without-building \
-            -project ios/Rem.xcodeproj \
-            -scheme RemApp \
-            -configuration Debug \
-            -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-            -destination "id=$UDID" \
-            -resultBundlePath "$RUNNER_TEMP/RemAppUITests-iphone.xcresult" \
-            -only-testing:RemAppUITests \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120
-
-      - name: Test on iPad simulator (RemAppTests + RemAppUITests)
-        run: |
-          set -euo pipefail
-          UDID="${{ steps.simulators.outputs.ipad_udid }}"
-          trap 'xcrun simctl shutdown "$UDID" || true' EXIT
-          bash tools/boot-ios-simulator.sh "$UDID"
-          mkdir -p "$RUNNER_TEMP/ios-screenshots/ipad"
-          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/ipad" \
+          if [ "$RUN_UI_TESTS" = "true" ]; then
+            xcrun simctl terminate "$UDID" com.shettyh.rem || true
             xcodebuild test-without-building \
               -project ios/Rem.xcodeproj \
               -scheme RemApp \
               -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
               -destination "id=$UDID" \
-              -resultBundlePath "$RUNNER_TEMP/RemAppTests-ipad.xcresult" \
-              -only-testing:RemAppTests \
-              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
+              -resultBundlePath "$RUNNER_TEMP/RemAppUITests-$DEVICE.xcresult" \
+              -only-testing:RemAppUITests \
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 120
+          fi
 
-          xcrun simctl terminate "$UDID" com.shettyh.rem || true
-          xcodebuild test-without-building \
-            -project ios/Rem.xcodeproj \
-            -scheme RemApp \
-            -configuration Debug \
-            -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-            -destination "id=$UDID" \
-            -resultBundlePath "$RUNNER_TEMP/RemAppUITests-ipad.xcresult" \
-            -only-testing:RemAppUITests \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120
-
-      - name: Test on iPhone Duo simulator (RemAppTests, optional)
-        if: ${{ steps.simulators.outputs.duo_udid != '' }}
-        run: |
-          set -euo pipefail
-          UDID="${{ steps.simulators.outputs.duo_udid }}"
-          trap 'xcrun simctl shutdown "$UDID" || true' EXIT
-          bash tools/boot-ios-simulator.sh "$UDID"
-          mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone-duo"
-          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone-duo" \
-            xcodebuild test-without-building \
-              -project ios/Rem.xcodeproj \
-              -scheme RemApp \
-              -configuration Debug \
-              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-              -destination "id=$UDID" \
-              -resultBundlePath "$RUNNER_TEMP/RemAppTests-duo.xcresult" \
-              -only-testing:RemAppTests \
-              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120
-
-      - name: Upload iOS UI screenshots
+      - name: Upload iOS UI screenshots (${{ matrix.label }})
         if: ${{ !cancelled() && steps.build_tests.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: ios-ui-screenshots
+          name: ios-ui-screenshots-${{ matrix.device }}
           path: ${{ runner.temp }}/ios-screenshots/
           if-no-files-found: warn
           retention-days: 14
