@@ -2,6 +2,7 @@ node_modules
 dist
 *.local
 .DS_Store
+__pycache__/
 test-artifacts
 .superpowers
 .vitest-attachments
