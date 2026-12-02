@@ -353,9 +353,9 @@ test('a large rich answer stays readable while its grading controls remain avail
     `- Keep prose at a comfortable measure.\n- Keep controls available.\n- Let wide content scroll locally.\n\n` +
     '```ts\nfunction normalize(input: string): string {\n  return input.trim().toLowerCase()\n}\n```\n\n' +
     `[WCAG text spacing guidance](https://www.w3.org/WAI/WCAG22/Understanding/text-spacing.html)\n\n` +
-    `| Typography consideration | Reading behavior | Validation approach | Narrow-window result | Theme result | Control behavior |\n` +
-    `| --- | --- | --- | --- | --- | --- |\n` +
-    `| Comfortable body text | Lines remain easy to follow | Inspect at minimum width | Scrolls locally | Passes in both themes | Dock remains fixed |\n\n` +
+    `| Typography consideration | Reading behavior | Validation approach | Narrow-window result | Theme result | Control behavior | Scroll isolation | Keyboard support | Focus visibility |\n` +
+    `| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n` +
+    `| Comfortable body text | Lines remain easy to follow | Inspect at minimum width | Scrolls locally | Passes in both themes | Dock remains fixed | Page width stays locked | Shortcuts stay active | Outline stays clear |\n\n` +
     `${explanation}\n\nThe final distinctive closing phrase.`
   await storage.createCard(deck.id, 'How should rich study content behave?', richBack)
   await renderRoute({

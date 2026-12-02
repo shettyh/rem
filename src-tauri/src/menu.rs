@@ -51,15 +51,12 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
         .item(&PredefinedMenuItem::quit(app, None)?)
         .build()?;
 
-    #[allow(unused_mut)]
-    let mut file_builder = SubmenuBuilder::new(app, "File")
+    let file_builder = SubmenuBuilder::new(app, "File")
         .item(&new_card)
         .item(&new_deck)
         .separator();
     #[cfg(not(target_os = "macos"))]
-    {
-        file_builder = file_builder.item(&settings).separator();
-    }
+    let file_builder = file_builder.item(&settings).separator();
     let file_submenu = file_builder
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
@@ -88,11 +85,9 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
 
-    let mut menu_builder = MenuBuilder::new(app);
+    let menu_builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
-    {
-        menu_builder = menu_builder.item(&app_submenu);
-    }
+    let menu_builder = menu_builder.item(&app_submenu);
     menu_builder
         .item(&file_submenu)
         .item(&edit_submenu)
