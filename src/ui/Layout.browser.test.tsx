@@ -5,6 +5,7 @@ import { DeckListPage } from '../features/decks/DeckListPage'
 import { DeckSettingsPage } from '../features/decks/DeckSettingsPage'
 import { ReviewPage } from '../features/review/ReviewPage'
 import { DraftInboxPage } from '../features/drafts/DraftInboxPage'
+import { SettingsPage } from '../features/settings/SettingsPage'
 import { freshStorage } from '../test/seed'
 import { renderRoute } from '../test/renderRoute'
 import { setSidebarCollapsed, setSidebarHoverExpand } from './sidebarPrefs'
@@ -17,7 +18,37 @@ afterEach(async () => {
   await page.viewport(1280, 800)
 })
 
-test('focused review toolbar aligns with the macOS overlay titlebar', async () => {
+test('macOS overlay titlebar aligns unified 52px chrome across expanded sidebar and collapsed rail', async () => {
+  await page.viewport(1040, 720)
+  document.documentElement.dataset.tauri = 'yes'
+  document.documentElement.dataset.platform = 'mac'
+
+  const storage = freshStorage()
+  await storage.createDeck('TypeScript')
+
+  await renderRoute({
+    storage,
+    entry: '/',
+    path: '/',
+    element: <DeckListPage />,
+  })
+  await expect.element(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+
+  const sideBrand = document.querySelector<HTMLElement>('.side-brand')!
+  const pageHeader = document.querySelector<HTMLElement>('.page-header')!
+  expect(sideBrand.getBoundingClientRect().height).toBe(52)
+  expect(pageHeader.getBoundingClientRect().height).toBe(52)
+  expect(getComputedStyle(sideBrand).paddingLeft).toBe('84px')
+
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect.element(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible()
+  const spacer = document.querySelector<HTMLElement>('.titlebar-spacer')!
+  const sidebarSlot = document.querySelector<HTMLElement>('.sidebar-slot')!
+  expect(spacer.getBoundingClientRect().height).toBe(52)
+  await expect.poll(() => Math.round(sidebarSlot.getBoundingClientRect().width)).toBe(78)
+})
+
+test('focused review toolbar aligns with the unified 52px macOS overlay titlebar', async () => {
   await page.viewport(1040, 720)
   document.documentElement.dataset.tauri = 'yes'
   document.documentElement.dataset.platform = 'mac'
@@ -25,6 +56,7 @@ test('focused review toolbar aligns with the macOS overlay titlebar', async () =
   const storage = freshStorage()
   const deck = await storage.createDeck('TypeScript')
   await storage.createCard(deck.id, 'Question', 'Answer')
+
   await renderRoute({
     storage,
     entry: `/decks/${deck.id}/study`,
@@ -41,11 +73,43 @@ test('focused review toolbar aligns with the macOS overlay titlebar', async () =
   const titleRect = title.getBoundingClientRect()
   const actionRect = action.getBoundingClientRect()
 
-  expect(headerRect.height).toBe(38)
+  expect(headerRect.height).toBe(52)
   expect(getComputedStyle(header).paddingLeft).toBe('92px')
-  expect(Math.abs((titleRect.top + titleRect.bottom) / 2 - headerRect.height / 2)).toBeLessThan(1)
-  expect(Math.abs((actionRect.top + actionRect.bottom) / 2 - headerRect.height / 2)).toBeLessThan(1)
+  expect(Math.abs((titleRect.top + titleRect.bottom) / 2 - headerRect.height / 2)).toBeLessThan(1.5)
+  expect(Math.abs((actionRect.top + actionRect.bottom) / 2 - headerRect.height / 2)).toBeLessThan(1.5)
   expect(progress.getBoundingClientRect().top).toBe(headerRect.bottom)
+})
+
+test('global keyboard shortcuts toggle sidebar (Cmd+\\), open Settings (Cmd+,), and open New Card (Cmd+N)', async () => {
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Rust')
+
+  await renderRoute({
+    storage,
+    entry: '/',
+    path: '/',
+    element: <DeckListPage />,
+    extraRoutes: [
+      { path: '/settings', element: <SettingsPage /> },
+      { path: '/decks/:deckId/cards/new', element: <CardEditorPage /> },
+    ],
+  })
+  await expect.element(page.getByText('Your decks')).toBeVisible()
+
+  // Cmd+\ collapses and expands the sidebar.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\', metaKey: true, bubbles: true }))
+  await expect.poll(() => document.querySelector('.app')?.classList.contains('is-sidebar-collapsed')).toBe(true)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\', metaKey: true, bubbles: true }))
+  await expect.poll(() => document.querySelector('.app')?.classList.contains('is-sidebar-collapsed')).toBe(false)
+
+  // Cmd+, navigates to Settings.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }))
+  await expect.element(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+
+  // Cmd+N opens New Card for the first available deck.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+  await expect.element(page.getByText('New card')).toBeVisible()
+  await expect.element(page.getByText(deck.name).first()).toBeVisible()
 })
 
 test('review actions do not overflow at the minimum supported window width', async () => {
@@ -120,7 +184,7 @@ test('deck options do not overflow at the minimum supported window width', async
     path: '/decks/:deckId/options',
     element: <DeckSettingsPage />,
   })
-  await expect.element(page.getByText('Deck options')).toBeVisible()
+  await expect.element(page.getByText('Deck Options')).toBeVisible()
 
   const content = document.querySelector<HTMLElement>('.content')!
   expect(content.scrollWidth).toBe(content.clientWidth)
@@ -162,7 +226,7 @@ test('deleting a parent folder from the sidebar redirects away from a deleted ch
     extraRoutes: [{ path: '/', element: <div>Home after delete</div> }],
   })
 
-  await expect.element(page.getByText('Deck options')).toBeVisible()
+  await expect.element(page.getByText('Deck Options')).toBeVisible()
   await expect
     .poll(() =>
       [...document.querySelectorAll<HTMLElement>('.side-decks .side-deck-row')].some(

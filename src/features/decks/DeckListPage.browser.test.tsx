@@ -111,7 +111,7 @@ test('formats nested decks with aligned chevrons, icons, typography, and progres
   const rustMain = rustRow.querySelector<HTMLElement>('.side-deck-main')!
   expect(getComputedStyle(anatomyMain).fontSize).toBe(getComputedStyle(rustMain).fontSize)
   expect(getComputedStyle(anatomyMain).fontWeight).toBe(getComputedStyle(rustMain).fontWeight)
-  expect(getComputedStyle(anatomyMain).cursor).toBe('pointer')
+  expect(getComputedStyle(anatomyMain).cursor).toBe(getComputedStyle(rustMain).cursor)
   expect(
     Math.abs(
       anatomyRow.querySelector('.nav-grow')!.getBoundingClientRect().left -

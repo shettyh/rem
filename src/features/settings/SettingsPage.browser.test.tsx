@@ -215,7 +215,7 @@ test('presents local storage first and keeps per-deck export behind choose decks
   await storage.createDeck('Spanish')
   renderSettings(storage)
 
-  await expect.element(page.getByRole('heading', { name: 'Data & storage' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Data & Storage' })).toBeVisible()
   await expect.element(page.getByText('Active')).toBeVisible()
   await expect.element(page.getByRole('button', { name: 'Export all' })).toBeEnabled()
   await expect.element(page.getByText(`rem version ${packageInfo.version}`)).toBeVisible()
@@ -261,9 +261,34 @@ test('updates and persists card text size preference', async () => {
   expect(document.documentElement.dataset.cardSize).toBe('large')
   expect(localStorage.getItem('rem-card-text-size')).toBe('large')
 
-  await page.getByRole('button', { name: 'Standard' }).click()
+  await page.getByRole('button', { name: 'Medium' }).click()
   expect(document.documentElement.dataset.cardSize).toBeUndefined()
   expect(localStorage.getItem('rem-card-text-size')).toBe('standard')
+})
+
+test('updates and persists 3-way System / Light / Dark appearance in sync with sidebar toggle', async () => {
+  localStorage.removeItem('rem-theme')
+  try {
+    const storage = freshStorage()
+    renderSettings(storage)
+
+    const appearanceGroup = page.getByRole('group', { name: 'Appearance' })
+    await appearanceGroup.getByRole('button', { name: 'Dark' }).click()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('rem-theme')).toBe('dark')
+
+    await appearanceGroup.getByRole('button', { name: 'Light' }).click()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('rem-theme')).toBe('light')
+
+    await appearanceGroup.getByRole('button', { name: 'System' }).click()
+    expect(document.documentElement.dataset.themePref).toBe('system')
+    expect(localStorage.getItem('rem-theme')).toBe('system')
+  } finally {
+    localStorage.removeItem('rem-theme')
+    delete document.documentElement.dataset.theme
+    delete document.documentElement.dataset.themePref
+  }
 })
 
 test('defaults sidebar hover auto-expand to on and persists toggling', async () => {
@@ -271,7 +296,7 @@ test('defaults sidebar hover auto-expand to on and persists toggling', async () 
   const storage = freshStorage()
   renderSettings(storage)
 
-  const toggle = page.getByRole('checkbox', { name: /Auto-expand collapsed sidebar on hover/ })
+  const toggle = page.getByRole('switch', { name: /Auto-expand collapsed sidebar on hover/ })
   await expect.element(toggle).toBeChecked()
 
   await toggle.click()
@@ -617,7 +642,7 @@ test('checks for updates, downloads with progress, and prompts to restart', asyn
   })
   renderSettings(storage, undefined, updaterClient)
 
-  await expect.element(page.getByRole('heading', { name: 'App & updates' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'App & Updates' })).toBeVisible()
   await page.getByRole('button', { name: 'Check for updates' }).click()
 
   await expect.element(page.getByText('Version v0.19.0 is available.')).toBeVisible()
@@ -651,7 +676,7 @@ test('defaults automatic updates to on and persists toggling', async () => {
   const updaterClient = makeMockUpdaterClient()
   renderSettings(storage, undefined, updaterClient)
 
-  const toggle = page.getByRole('checkbox', { name: /Automatic updates/ })
+  const toggle = page.getByRole('switch', { name: /Automatic updates/ })
   await expect.element(toggle).toBeChecked()
 
   await toggle.click()
@@ -709,7 +734,7 @@ test('skips automatic background update checks when automatic updates are disabl
       updaterStartupDelayMs: 10,
     })
 
-    await expect.element(page.getByRole('checkbox', { name: /Automatic updates/ })).not.toBeChecked()
+    await expect.element(page.getByRole('switch', { name: /Automatic updates/ })).not.toBeChecked()
     await new Promise((r) => setTimeout(r, 60))
     expect(updaterClient.check).not.toHaveBeenCalled()
     expect(downloadAndInstall).not.toHaveBeenCalled()
@@ -760,10 +785,10 @@ test('hides daily study reminder controls when reminder client is unsupported', 
   const unsupportedClient = makeMockReminderClient({ supported: false })
   renderSettings(storage, undefined, undefined, false, {}, { reminderClient: unsupportedClient })
 
-  await expect.element(page.getByRole('heading', { name: 'Reading & interface' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Reading & Interface' })).toBeVisible()
   await expect.element(page.getByRole('heading', { name: 'Reminders' })).not.toBeInTheDocument()
   await expect
-    .element(page.getByRole('checkbox', { name: /Daily study reminder/ }))
+    .element(page.getByRole('switch', { name: /Daily study reminder/ }))
     .not.toBeInTheDocument()
 })
 
@@ -776,7 +801,7 @@ test('defaults daily study reminder to off, persists toggling/time, and ignores 
     renderSettings(storage, undefined, undefined, false, {}, { reminderClient })
 
     await expect.element(page.getByRole('heading', { name: 'Reminders' })).toBeVisible()
-    const toggle = page.getByRole('checkbox', { name: /Daily study reminder/ })
+    const toggle = page.getByRole('switch', { name: /Daily study reminder/ })
     await expect.element(toggle).not.toBeChecked()
     await expect.element(page.getByLabelText('Reminder time')).not.toBeInTheDocument()
 

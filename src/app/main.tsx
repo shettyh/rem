@@ -8,9 +8,11 @@ import { UpdaterProvider } from '../data/UpdaterContext'
 import { FileOpenProvider } from '../data/FileOpenContext'
 import { ReminderProvider } from '../data/ReminderContext'
 import { applyCardTextSize, getStoredCardTextSize } from '../ui/cardTextSize'
+import { initThemeSync } from '../ui/theme'
 import '../ui/styles.css'
 
 applyCardTextSize(getStoredCardTextSize())
+initThemeSync()
 
 /** rem is a native app; the Tauri IPC bridge is always present inside the desktop window. */
 const isDesktop = '__TAURI_INTERNALS__' in window || '__TAURI__' in window

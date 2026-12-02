@@ -1,6 +1,7 @@
 mod cli;
 mod file_open;
 mod fsrs_sched;
+mod menu;
 mod relaunch;
 mod reminders;
 mod storage;
@@ -8,6 +9,16 @@ mod study;
 mod sync;
 
 use tauri::Manager;
+
+#[tauri::command]
+fn window_set_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<(), String> {
+    let target = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(target).map_err(|err| err.to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,6 +41,7 @@ pub fn run() {
             file_open::file_open_dismiss,
             reminders::reminder_notify_due,
             relaunch::app_relaunch,
+            window_set_theme,
             fsrs_sched::fsrs_optimize,
             study::study_start,
             study::study_reveal,
@@ -97,6 +109,30 @@ pub fn run() {
             app.state::<sync::SyncManager>()
                 .reconcile_poke_listener(app.handle(), &app.state::<rem_core::Collection>());
 
+            #[cfg(desktop)]
+            {
+                if let Ok(app_menu) = menu::build_app_menu(app.handle()) {
+                    let _ = app.set_menu(app_menu);
+                }
+            }
+
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                use tauri::window::{Effect, EffectState, EffectsBuilder};
+                let effects = EffectsBuilder::new()
+                    .effects([Effect::LiquidGlassRegular, Effect::Sidebar])
+                    .state(EffectState::FollowsWindowActiveState)
+                    .build();
+                let _ = window.set_effects(effects);
+            }
+
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                use tauri::window::{Effect, EffectsBuilder};
+                let effects = EffectsBuilder::new().effect(Effect::Mica).build();
+                let _ = window.set_effects(effects);
+            }
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -105,6 +141,12 @@ pub fn run() {
                 )?;
             }
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            #[cfg(desktop)]
+            menu::handle_menu_event(app, event);
+            #[cfg(not(desktop))]
+            let _ = (app, event);
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -192,5 +234,17 @@ mod tests {
             perms.iter().any(|p| p == "notification:default"),
             "capabilities/default.json must grant notification:default"
         );
+    }
+
+    #[test]
+    fn main_window_configures_native_overlay_titlebar_and_transparency() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let win = &base["app"]["windows"][0];
+        assert_eq!(win["titleBarStyle"], "Overlay");
+        assert_eq!(win["hiddenTitle"], true);
+        assert_eq!(win["transparent"], true);
+        assert_eq!(win["trafficLightPosition"]["x"], 16);
+        assert_eq!(win["trafficLightPosition"]["y"], 20);
     }
 }

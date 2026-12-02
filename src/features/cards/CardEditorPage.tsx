@@ -5,6 +5,7 @@ import { useStorage } from '../../data/StorageContext'
 import type { Deck } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { PageHeader } from '../../ui/PageHeader'
+import { formatShortcut } from '../../ui/platform'
 import { RichMarkdownEditor, type EditorHandle } from './RichMarkdownEditor'
 import { EditorToolbar } from './EditorToolbar'
 import { loadAssetUrl } from './assetUrl'
@@ -661,7 +662,9 @@ export function CardEditorPage() {
 
         <div className="editor-foot">
           <span className="editor-hint">
-            {editing ? '⌘⏎ Save · Esc Cancel' : '⌘⏎ Save · ⌘⇧⏎ Save & add another · Esc Cancel'}
+            {editing
+              ? `${formatShortcut({ mod: true, key: 'Enter' })} Save · Esc Cancel`
+              : `${formatShortcut({ mod: true, key: 'Enter' })} Save · ${formatShortcut({ mod: true, shift: true, key: 'Enter' })} Save & add another · Esc Cancel`}
           </span>
           {editing && reviewMeta && (
             <span className="editor-review-meta">

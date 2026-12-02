@@ -7,6 +7,7 @@ import type { Deck, DeckSettings } from '../../domain/models'
 import { PageHeader } from '../../ui/PageHeader'
 import { Stepper } from '../../ui/Stepper'
 import { SegToggle } from '../../ui/SegToggle'
+import { Switch } from '../../ui/Switch'
 import { parseSteps, parseStepsMs } from '../../domain/scheduler/steps'
 import {
   buildReviewHistories,
@@ -29,7 +30,7 @@ export function DeckSettingsPage() {
   const { deckId } = useParams()
   const storage = useStorage()
   const deck = useStorageQuery(() => (deckId ? storage.getDeck(deckId) : undefined), [deckId])
-  if (!deckId || deck === undefined) return null
+  if (!deckId || deck === undefined) return <PageHeader title="Deck Options" />
   // Remount on deck change so local form state re-seeds from storage.
   return <DeckSettingsForm key={deck.id} deck={deck} storage={storage} />
 }
@@ -137,7 +138,7 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
       <button className="back-link" aria-label="Back to deck" onClick={() => navigate(`/decks/${deck.id}`)}>
         ‹ {deck.name}
       </button>
-      <span className="header-title-text">Deck options</span>
+      <span className="header-title-text">Deck Options</span>
     </>
   )
 
@@ -265,9 +266,10 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
                 <div className="ds-row-sub">Order new cards enter the queue.</div>
               </div>
               <SegToggle
+                ariaLabel="Insertion order"
                 value={settings.insertionOrder}
                 onChange={(v) => set('insertionOrder', v)}
-                options={[{ value: 'sequential', label: 'SEQ' }, { value: 'random', label: 'RANDOM' }]}
+                options={[{ value: 'sequential', label: 'Sequential' }, { value: 'random', label: 'Random' }]}
               />
             </div>
           </div>
@@ -315,9 +317,10 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
                 <div className="ds-row-sub">What happens when a leech is found.</div>
               </div>
               <SegToggle
+                ariaLabel="Leech action"
                 value={settings.leechAction}
                 onChange={(v) => set('leechAction', v)}
-                options={[{ value: 'tag', label: 'TAG' }, { value: 'suspend', label: 'SUSPEND' }]}
+                options={[{ value: 'tag', label: 'Tag' }, { value: 'suspend', label: 'Suspend' }]}
               />
             </div>
           </div>
@@ -325,33 +328,31 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
           {/* STUDY BEHAVIOR */}
           <div className="ds-label">Study</div>
           <div className="ds-card">
-            <div className="ds-row">
+            <label className="ds-row ds-row--toggle">
               <div>
                 <div className="ds-row-title">Bury related siblings</div>
                 <div className="ds-row-sub">Defer sibling cloze and reversed cards until tomorrow after studying one.</div>
               </div>
-              <SegToggle
-                value={settings.buryRelated ? 'on' : 'off'}
-                onChange={(v) => set('buryRelated', v === 'on')}
-                options={[{ value: 'off', label: 'OFF' }, { value: 'on', label: 'ON' }]}
+              <Switch
+                checked={settings.buryRelated}
+                onChange={(checked) => set('buryRelated', checked)}
               />
-            </div>
+            </label>
             <div className="ds-rule" />
-            <div className="ds-row">
+            <label className="ds-row ds-row--toggle">
               <div>
                 <div className="ds-row-title">Show answer timer</div>
                 <div className="ds-row-sub">Display a quiet elapsed timer while recalling each card.</div>
               </div>
-              <SegToggle
-                value={settings.showTimer ? 'on' : 'off'}
-                onChange={(v) => set('showTimer', v === 'on')}
-                options={[{ value: 'off', label: 'OFF' }, { value: 'on', label: 'ON' }]}
+              <Switch
+                checked={settings.showTimer}
+                onChange={(checked) => set('showTimer', checked)}
               />
-            </div>
+            </label>
           </div>
 
           {/* CUSTOM STUDY */}
-          <div id="custom-study" className="ds-label">Custom study</div>
+          <div id="custom-study" className="ds-label">Custom Study</div>
           <div className="ds-grid">
             {CUSTOM_STUDY_PRESETS.map((preset) => (
               <button

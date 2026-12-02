@@ -20,7 +20,7 @@ test('renders the General section and persists a rename on blur', async () => {
     element: <DeckSettingsPage />,
   })
 
-  await expect.element(page.getByText('Deck options')).toBeVisible()
+  await expect.element(page.getByText('Deck Options')).toBeVisible()
   await expect.element(page.getByText('Color', { exact: true })).not.toBeInTheDocument()
   await expect.element(page.getByText('Default schedule')).toBeVisible()
   await expect.element(page.getByText('0 recorded reviews')).toBeVisible()
@@ -75,7 +75,7 @@ test('persists daily-limit, new-card, and lapse edits', async () => {
   await page.getByLabelText('Increase New cards/day').click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.newPerDay).toBe(25)
 
-  await page.getByRole('button', { name: 'RANDOM' }).click()
+  await page.getByRole('button', { name: 'Random' }).click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.insertionOrder).toBe('random')
 
   const learn = page.getByLabelText('Learning steps')
@@ -83,7 +83,7 @@ test('persists daily-limit, new-card, and lapse edits', async () => {
   await learn.element().blur()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.learnSteps).toBe('1m 10m 1h')
 
-  await page.getByRole('button', { name: 'SUSPEND' }).click()
+  await page.getByRole('button', { name: 'Suspend' }).click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.leechAction).toBe('suspend')
 })
 
@@ -245,20 +245,15 @@ test('toggling buryRelated and showTimer persists to deck settings via updateDec
   await expect.element(page.getByText('Bury related siblings')).toBeVisible()
   await expect.element(page.getByText('Show answer timer')).toBeVisible()
 
-  const buryRow = page.getByText('Bury related siblings').element().closest<HTMLElement>('.ds-row')!
-  const timerRow = page.getByText('Show answer timer').element().closest<HTMLElement>('.ds-row')!
-
-  const buryOff = [...buryRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'OFF')!
-  const buryOn = [...buryRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'ON')!
-  const timerOn = [...timerRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'ON')!
-  const timerOff = [...timerRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'OFF')!
+  const burySwitch = page.getByRole('switch', { name: /Bury related siblings/ })
+  const timerSwitch = page.getByRole('switch', { name: /Show answer timer/ })
 
   // Default: buryRelated = true, showTimer = false
-  expect(buryOn.getAttribute('aria-pressed')).toBe('true')
-  expect(timerOff.getAttribute('aria-pressed')).toBe('true')
+  await expect.element(burySwitch).toBeChecked()
+  await expect.element(timerSwitch).not.toBeChecked()
 
   // Toggle buryRelated -> false
-  buryOff.click()
+  await burySwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.buryRelated).toBe(false)
   expect(updateSpy).toHaveBeenCalledWith(
     deck.id,
@@ -268,7 +263,7 @@ test('toggling buryRelated and showTimer persists to deck settings via updateDec
   )
 
   // Toggle showTimer -> true
-  timerOn.click()
+  await timerSwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.showTimer).toBe(true)
   expect(updateSpy).toHaveBeenCalledWith(
     deck.id,
@@ -278,8 +273,8 @@ test('toggling buryRelated and showTimer persists to deck settings via updateDec
   )
 
   // Toggle both back -> buryRelated: true, showTimer: false
-  buryOn.click()
+  await burySwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.buryRelated).toBe(true)
-  timerOff.click()
+  await timerSwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.showTimer).toBe(false)
 })

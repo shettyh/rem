@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useAssetState } from './assetUrl'
 import { parseAssetSrc } from './imageSrc'
+import { formatShortcut } from '../../ui/platform'
 import {
   MAX_OCCLUSION_MASKS,
   nextOcclusionMaskId,
@@ -657,7 +658,7 @@ export function OcclusionEditor({
             type="button"
             className="io-tool-btn"
             disabled={!canUndo}
-            title="Undo mask edit (⌘Z)"
+            title={`Undo mask edit (${formatShortcut({ mod: true, key: 'Z' })})`}
             onClick={undo}
           >
             Undo
@@ -666,7 +667,7 @@ export function OcclusionEditor({
             type="button"
             className="io-tool-btn"
             disabled={!canRedo}
-            title="Redo mask edit (⌘⇧Z)"
+            title={`Redo mask edit (${formatShortcut({ mod: true, shift: true, key: 'Z' })})`}
             onClick={redo}
           >
             Redo

@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '@tiptap/react'
 import { parseAssetSrc, buildAssetSrc, type ImageAlign } from './imageSrc'
+import { formatShortcut } from '../../ui/platform'
 
 /** Block types offered by the heading dropdown. */
 const BLOCKS = [
@@ -362,7 +363,7 @@ export function EditorToolbar({
         </Tool>
       )}
       {onCloze && (
-        <Tool label="Cloze deletion (⌘⇧C)" onRun={onCloze}>
+        <Tool label={`Cloze deletion (${formatShortcut({ mod: true, shift: true, key: 'C' })})`} onRun={onCloze}>
           {Icon.cloze}
         </Tool>
       )}

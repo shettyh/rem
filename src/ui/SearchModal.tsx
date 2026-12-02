@@ -245,7 +245,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
     }
   }, [open, storage])
 
-  // Intercept Escape in capture phase so underlying window listeners (e.g. CardEditorPage, Sheet)
+  // Intercept Escape in capture phase so underlying window listeners (e.g. CardEditorPage)
   // do not fire when dismissing the search modal.
   useEffect(() => {
     if (!open) return

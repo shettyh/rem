@@ -29,7 +29,7 @@ test('Options button opens the deck options screen', async () => {
   })
 
   await page.getByRole('button', { name: 'Options' }).click()
-  await expect.element(page.getByText('Deck options')).toBeVisible()
+  await expect.element(page.getByText('Deck Options')).toBeVisible()
 })
 
 test('Options shows alongside Add card when the deck has cards', async () => {
@@ -155,7 +155,7 @@ test('shows caught-up pill beside title, code snippet preview, and status filter
   })
 
   await expect.element(page.getByText('Caught up')).toBeVisible()
-  await expect.element(page.getByRole('button', { name: 'Custom study' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Custom Study' })).toBeVisible()
   await expect.element(page.getByText('fn main() {')).toBeVisible()
   await expect.element(page.getByText('rust', { exact: true })).toBeVisible()
 

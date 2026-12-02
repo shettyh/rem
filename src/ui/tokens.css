@@ -1,19 +1,25 @@
-/* Design tokens — the single source of truth for colors, spacing, type, motion.
-   Neutral application chrome with purple reserved for primary actions and focus.
-   Light values on :root; dark overrides under [data-theme='dark']. */
+/* Design tokens — pure native desktop materials & Quiet Paper study surfaces.
+   Light values on :root; dark overrides under [data-theme='dark'].
+   macOS Tauri windows opt into live sidebar vibrancy via --sidebar-material. */
 :root {
   /* color roles */
   --bg: #ffffff;            /* content area */
   --bg-inset: #f5f4f2;      /* subtle inset / hover wash */
-  --sidebar: #fafaf9;       /* sidebar */
+  --sidebar: #f6f5f3;       /* native sidebar fallback */
+  --sidebar-material: var(--sidebar);
+  --header-material: rgba(255, 255, 255, 0.84);
+  --popover-material: rgba(255, 255, 255, 0.92);
+  --glass-highlight: rgba(255, 255, 255, 0.7);
   --surface: #ffffff;
   --surface-inset: #f1f0ee;
-  --border: #eceae7;
-  --border-strong: #d9d6d2;
+  --seg-active-bg: #ffffff;
+  --border: #e7e5e2;
+  --border-strong: #d4d1cc;
   --text: #1c1917;
-  --muted: #6f6965;         /* secondary text */
-  --faint: #6f6965;         /* tertiary labels and counts */
-  --accent: #5a47e8;        /* purple — primary actions and focus only */
+  --muted: #65605c;         /* secondary text (>= 5.4:1 on all surfaces) */
+  --faint: #65605c;         /* tertiary labels and counts */
+  --accent: #5a47e8;        /* links, focus rings, active accents */
+  --accent-fill: #5a47e8;   /* prominent filled CTA buttons (6.0:1 with white) */
   --accent-hover: #4a39d6;
   --accent-soft: #f1f0ee;   /* neutral selected / chip background */
   --accent-text: #1c1917;
@@ -21,48 +27,52 @@
   --code-bg: #1e1e22;       /* code stays dark in both themes (github-dark) */
   --code-fg: #eceaf6;
   --selection: #f1f0ee;     /* sidebar/list selected row */
+  --switch-track: #d4d1cc;
 
-  /* grade + semantic roles */
-  --again: #dc2a2f;
-  --hard: #d97914;
-  --good: #1e9b5e;
+  /* grade + semantic roles (all >= 4.7:1 on light surfaces) */
+  --again: #c8232c;
+  --hard: #a35200;
+  --good: #137a47;
   --easy: var(--accent);
-  --danger: #dc2a2f;
+  --danger: #c8232c;
+  --danger-fill: #c8232c;
 
   /* spacing scale */
   --space-1: 4px;  --space-2: 8px;  --space-3: 12px; --space-4: 16px;
   --space-5: 24px; --space-6: 32px; --space-7: 48px; --space-8: 64px;
 
-  /* type scale */
+  /* native system typography scale */
   --text-xs: 12px; --text-sm: 13px; --text-base: 14px;
   --text-lg: 17px; --text-xl: 21px; --text-2xl: 26px;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Helvetica, Arial,
-    'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'PingFang SC', 'PingFang TC',
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Noto Sans',
+    Helvetica, Arial, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'PingFang SC', 'PingFang TC',
     'Apple SD Gothic Neo', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Malgun Gothic',
     'Noto Sans CJK JP', 'Noto Sans CJK SC', 'Noto Sans CJK TC', 'Noto Sans CJK KR', sans-serif;
-  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', 'Hiragino Mincho ProN',
+  --font-serif: ui-serif, 'New York', Georgia, 'Times New Roman', 'Hiragino Mincho ProN',
     'Songti SC', 'Songti TC', 'AppleMyungjo', 'Yu Mincho', 'SimSun', 'Batang',
     'Noto Serif CJK JP', 'Noto Serif CJK SC', 'Noto Serif CJK TC', 'Noto Serif CJK KR', serif;
-  --font-mono: 'Space Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Space Mono',
     'Liberation Mono', 'DejaVu Sans Mono', 'Hiragino Sans', 'PingFang SC', 'Apple SD Gothic Neo',
     'BIZ UDGothic', 'Noto Sans Mono CJK JP', 'Noto Sans Mono CJK SC', 'Noto Sans Mono CJK KR',
     monospace;
 
-  /* shell metrics */
-  --sidebar-w: 264px;
+  /* shell metrics — unified 52px macOS toolbar grid */
+  --sidebar-w: 256px;
   --sidebar-rail-w: 60px;
-  --titlebar-h: 38px;       /* drag strip / traffic-light inset on macOS */
-  --page-header-h: 48px;    /* routed-screen toolbar */
+  --titlebar-h: 52px;       /* macOS unified titlebar / traffic-light band */
+  --page-header-h: 52px;    /* routed-screen toolbar */
 
   /* radii / shadow / motion */
-  --radius-sm: 5px; --radius-md: 8px; --radius-lg: 12px; --radius-xl: 12px;
+  --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px; --radius-xl: 14px;
   --radius: var(--radius-md);
   --shadow-sm: none;
-  --shadow-md: 0 24px 60px rgba(20, 18, 30, 0.18);
+  --shadow-control: 0 1px 2px rgba(20, 18, 30, 0.08), 0 0.5px 1px rgba(20, 18, 30, 0.06);
+  --shadow-popover: 0 12px 32px rgba(20, 18, 30, 0.14), 0 2px 6px rgba(20, 18, 30, 0.08);
+  --shadow-md: 0 24px 60px rgba(20, 18, 30, 0.18), 0 4px 12px rgba(20, 18, 30, 0.08);
   --shadow: var(--shadow-sm);
   --reveal-ms: 180ms;
 
-  /* study & editor card text scale (adjustable via Settings) */
+  /* study & editor card text scale (adjustable via Settings or Review toolbar) */
   --card-q-size: clamp(26px, 3vw, 30px);
   --card-q-revealed-size: 20px;
   --card-a-size: 21px;
@@ -70,6 +80,10 @@
   --card-code-size: 16px;
 
   color-scheme: light;
+}
+
+html[data-tauri='yes'][data-platform='mac'] {
+  --sidebar-material: rgba(246, 245, 243, 0.72);
 }
 
 [data-card-size='compact'] {
@@ -91,28 +105,53 @@
 [data-theme='dark'] {
   --bg: #161413;
   --bg-inset: #201e1c;
-  --sidebar: #0e0c0b;
-  --surface: #1b1918;
-  --surface-inset: #24211f;
-  --border: #2b2825;
-  --border-strong: #3c3835;
+  --sidebar: #11100f;
+  --sidebar-material: var(--sidebar);
+  --header-material: rgba(22, 20, 19, 0.82);
+  --popover-material: rgba(30, 28, 27, 0.9);
+  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --surface: #1c1a19;
+  --surface-inset: #262321;
+  --seg-active-bg: #36322f;
+  --border: #2e2a27;
+  --border-strong: #413c38;
   --text: #fafaf9;
-  --muted: #b0aaa5;
+  --muted: #b3ada8;
   --faint: #a8a29e;
-  --accent: #8174ff;
-  --accent-hover: #9288ff;
-  --accent-soft: #24211f;
+  --accent: #8e82ff;        /* 5.9:1 on dark bg for links & inline accents */
+  --accent-fill: #5f4ee8;   /* 5.6:1 with crisp white --on-accent */
+  --accent-hover: #6d5df0;
+  --accent-soft: #262321;
   --accent-text: #fafaf9;
-  --on-accent: #161413;
+  --on-accent: #ffffff;
   --code-bg: #0e0c0b;
   --code-fg: #eceaf6;
-  --selection: #24211f;
-  --again: #e5484d;
-  --hard: #e8922e;
-  --good: #2fa86b;
-  --danger: #e5484d;
+  --selection: #262321;
+  --switch-track: #413c38;
+  --again: #f2666b;
+  --hard: #eda045;
+  --good: #3dc07c;
+  --danger: #f2666b;
+  --danger-fill: #c8232c;
   --shadow-sm: none;
-  --shadow-md: 0 24px 60px rgba(0, 0, 0, 0.5);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --shadow-md: 0 24px 60px rgba(0, 0, 0, 0.58), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
 
   color-scheme: dark;
+}
+
+html[data-tauri='yes'][data-platform='mac'][data-theme='dark'] {
+  --sidebar-material: rgba(18, 16, 15, 0.66);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  html[data-tauri='yes'][data-platform='mac'],
+  [data-theme='dark'],
+  html[data-tauri='yes'][data-platform='mac'][data-theme='dark'] {
+    --sidebar-material: var(--sidebar);
+    --header-material: var(--bg);
+    --popover-material: var(--surface);
+  }
 }

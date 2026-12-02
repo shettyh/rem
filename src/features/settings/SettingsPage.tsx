@@ -16,6 +16,7 @@ import { useStorageQuery } from '../../data/useStorageQuery'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { PageHeader } from '../../ui/PageHeader'
 import { SegToggle } from '../../ui/SegToggle'
+import { Switch } from '../../ui/Switch'
 import {
   applyCardTextSize,
   getStoredCardTextSize,
@@ -25,6 +26,12 @@ import {
   getSidebarHoverExpand,
   setSidebarHoverExpand,
 } from '../../ui/sidebarPrefs'
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  subscribeTheme,
+  type ThemePreference,
+} from '../../ui/theme'
 import packageInfo from '../../../package.json'
 import {
   collectBackup,
@@ -147,9 +154,16 @@ export function SettingsPage() {
   const [showDeckPicker, setShowDeckPicker] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [cardTextSize, setCardTextSize] = useState<CardTextSize>(() => getStoredCardTextSize())
+  const [appearance, setAppearance] = useState<ThemePreference>(() => getStoredThemePreference())
   const [sidebarHoverExpand, setSidebarHoverExpandState] = useState<boolean>(() =>
     getSidebarHoverExpand(),
   )
+
+  useEffect(() => {
+    return subscribeTheme(() => {
+      setAppearance(getStoredThemePreference())
+    })
+  }, [])
 
   // Cloud sync UI state
   const [desiredMode, setDesiredMode] = useState<SyncMode>('local')
@@ -238,6 +252,11 @@ export function SettingsPage() {
   function updateCardTextSize(next: CardTextSize) {
     applyCardTextSize(next)
     setCardTextSize(next)
+  }
+
+  function updateAppearance(next: ThemePreference) {
+    applyThemePreference(next)
+    setAppearance(next)
   }
 
   function updateSidebarHoverExpand(enabled: boolean) {
@@ -558,7 +577,7 @@ export function SettingsPage() {
       <div className="settings-body">
         <section className="settings-group" aria-labelledby="data-storage-heading">
           <div className="settings-group-heading">
-            <h2 id="data-storage-heading">Data &amp; storage</h2>
+            <h2 id="data-storage-heading">Data &amp; Storage</h2>
             <p>Your collection lives on this device and remains available without sync.</p>
           </div>
 
@@ -1252,22 +1271,40 @@ export function SettingsPage() {
 
         <section className="settings-group" aria-labelledby="reading-heading">
           <div className="settings-group-heading">
-            <h2 id="reading-heading">Reading &amp; interface</h2>
-            <p>Tune study typography and navigation behavior to your screen.</p>
+            <h2 id="reading-heading">Reading &amp; Interface</h2>
+            <p>Tune appearance, study typography, and navigation behavior to your screen.</p>
           </div>
 
           <div className="settings-panel">
             <div className="settings-action-row settings-action-row--first">
               <div className="settings-action-copy">
+                <strong>Appearance</strong>
+                <span>Follow macOS/system appearance or lock to Light or Dark.</span>
+              </div>
+              <SegToggle
+                ariaLabel="Appearance"
+                value={appearance}
+                onChange={updateAppearance}
+                options={[
+                  { value: 'system', label: 'System' },
+                  { value: 'light', label: 'Light' },
+                  { value: 'dark', label: 'Dark' },
+                ]}
+              />
+            </div>
+
+            <div className="settings-action-row">
+              <div className="settings-action-copy">
                 <strong>Card text size</strong>
                 <span>Adjusts question, answer, code, and editor text proportionally.</span>
               </div>
               <SegToggle
+                ariaLabel="Card text size"
                 value={cardTextSize}
                 onChange={updateCardTextSize}
                 options={[
-                  { value: 'compact', label: 'Compact' },
-                  { value: 'standard', label: 'Standard' },
+                  { value: 'compact', label: 'Small' },
+                  { value: 'standard', label: 'Medium' },
                   { value: 'large', label: 'Large' },
                 ]}
               />
@@ -1278,10 +1315,9 @@ export function SettingsPage() {
                 <strong>Auto-expand collapsed sidebar on hover</strong>
                 <small>Float the full sidebar over content when hovering the collapsed icon rail.</small>
               </span>
-              <input
-                type="checkbox"
+              <Switch
                 checked={sidebarHoverExpand}
-                onChange={(e) => updateSidebarHoverExpand(e.target.checked)}
+                onChange={updateSidebarHoverExpand}
               />
             </label>
           </div>
@@ -1292,7 +1328,7 @@ export function SettingsPage() {
         {updater?.supported && (
           <section className="settings-group" aria-labelledby="app-updates-heading">
             <div className="settings-group-heading">
-              <h2 id="app-updates-heading">App &amp; updates</h2>
+              <h2 id="app-updates-heading">App &amp; Updates</h2>
               <p>Keep rem and its bundled terminal CLI up to date.</p>
             </div>
 
@@ -1392,10 +1428,9 @@ export function SettingsPage() {
                     restart.
                   </small>
                 </span>
-                <input
-                  type="checkbox"
+                <Switch
                   checked={updater.autoUpdateEnabled}
-                  onChange={(e) => updater.setAutoUpdateEnabled(e.target.checked)}
+                  onChange={(checked) => updater.setAutoUpdateEnabled(checked)}
                 />
               </label>
 
