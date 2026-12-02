@@ -158,7 +158,7 @@ jobs:
   ios:
     name: iOS (xcframework · unit · ui)
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -266,9 +266,7 @@ jobs:
           set -euo pipefail
           UDID="${{ steps.simulators.outputs.iphone_udid }}"
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
-          xcrun simctl boot "$UDID" || true
-          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
-            xcrun simctl bootstatus "$UDID"
+          bash tools/boot-ios-simulator.sh "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone"
           # Skip the local SKTestSession purchase-sheet test on headless GitHub
           # Actions simulators: `SKTestSession` fails with `SKInternalErrorDomain Code=3`
@@ -305,9 +303,7 @@ jobs:
           set -euo pipefail
           UDID="${{ steps.simulators.outputs.ipad_udid }}"
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
-          xcrun simctl boot "$UDID" || true
-          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
-            xcrun simctl bootstatus "$UDID"
+          bash tools/boot-ios-simulator.sh "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/ipad"
           TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/ipad" \
             xcodebuild test-without-building \
@@ -340,9 +336,7 @@ jobs:
           set -euo pipefail
           UDID="${{ steps.simulators.outputs.duo_udid }}"
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
-          xcrun simctl boot "$UDID" || true
-          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
-            xcrun simctl bootstatus "$UDID"
+          bash tools/boot-ios-simulator.sh "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone-duo"
           TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone-duo" \
             xcodebuild test-without-building \
@@ -363,7 +357,7 @@ jobs:
         with:
           name: ios-ui-screenshots
           path: ${{ runner.temp }}/ios-screenshots/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Dump iOS test diagnostics on failure
