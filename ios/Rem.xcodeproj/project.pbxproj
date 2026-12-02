@@ -44,10 +44,12 @@
 		7556F594E668E98E3AD6A61C /* ImageLightboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E11D38FDBD7F3BF4C3891B /* ImageLightboxView.swift */; };
 		7847E21ADEB515B1E9B67B67 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23A9B47C22CFA16FA06F8D2 /* TodayView.swift */; };
 		7A94A2D36DF3DB2CA4B9D5CC /* ShareCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02C300B8347104754ED68AD /* ShareCaptureView.swift */; };
+		7BAA4CD0971C6DBC9EF88BD5 /* NativeUXSweepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38155900D1A5F6AE82740AC /* NativeUXSweepTests.swift */; };
 		81401AD06D3E3EC74CE48206 /* FirstRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39DE67B932E46F12BFE3E215 /* FirstRunView.swift */; };
 		862619F48CAC7CA61693437B /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7C6EFCE09D515EB7EB3A1D /* SearchView.swift */; };
 		8CF14AAF03B1A4832A829AF3 /* RemTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ABC582F7419B4F3FEFD0AA8 /* RemTokens.swift */; };
 		8F95503130FFDB3AE23777A6 /* RemShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 546BA5F0BA2799E2D26112CC /* RemShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9221EE49B1B3B33377579C14 /* UXSweepUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBC7495B26641FE8DAC8F221 /* UXSweepUITests.swift */; };
 		925291074923DABA518B0351 /* RemWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DED21D267FC48B1F4ABE706F /* RemWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		9586A4D03F68B7E927B2FC07 /* AuthenticationServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1D83B33D3DD6D4646C9D8E7 /* AuthenticationServices.framework */; };
 		9AAEB4BD8DCC064FC16EF4AF /* ImageOcclusionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534AC0D3F195EC3564582F59 /* ImageOcclusionView.swift */; };
@@ -186,6 +188,7 @@
 		B6F2429A3C21B7147D7B9238 /* AssetImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetImageCache.swift; sourceTree = "<group>"; };
 		B9D0EEF3129F4028DB95E9EE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C04D30181B2381A4DF9FEA2B /* CustomStudySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomStudySheet.swift; sourceTree = "<group>"; };
+		C38155900D1A5F6AE82740AC /* NativeUXSweepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeUXSweepTests.swift; sourceTree = "<group>"; };
 		CC0B6EAAC09D301BB681E301 /* rem_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rem_ffi.swift; sourceTree = "<group>"; };
 		D02C300B8347104754ED68AD /* ShareCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCaptureView.swift; sourceTree = "<group>"; };
 		D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureSheet.swift; sourceTree = "<group>"; };
@@ -205,6 +208,7 @@
 		EEEE13BB2D2C63F8A1B520C0 /* DeckImportPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckImportPresenter.swift; sourceTree = "<group>"; };
 		F6E951584C63B81DB41AF6FB /* ClozeAndMathRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClozeAndMathRenderer.swift; sourceTree = "<group>"; };
 		F749CF6B24D6F7974B71A8D7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FBC7495B26641FE8DAC8F221 /* UXSweepUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UXSweepUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -310,6 +314,7 @@
 			isa = PBXGroup;
 			children = (
 				7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */,
+				FBC7495B26641FE8DAC8F221 /* UXSweepUITests.swift */,
 			);
 			path = RemAppUITests;
 			sourceTree = "<group>";
@@ -419,6 +424,7 @@
 		67368321CC746AE59269C5EE /* RemAppTests */ = {
 			isa = PBXGroup;
 			children = (
+				C38155900D1A5F6AE82740AC /* NativeUXSweepTests.swift */,
 				B297A224C7F01BD19A9EB8D7 /* RemAppTests.swift */,
 				18A6D33582069099CCD9E1EF /* RemExtensionsTests.swift */,
 				D71278DB08B3D3BDFAEBD87B /* RemPremium.storekit */,
@@ -790,6 +796,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7BAA4CD0971C6DBC9EF88BD5 /* NativeUXSweepTests.swift in Sources */,
 				A0D4DA45C4654480420C62C6 /* RemAppTests.swift in Sources */,
 				1FE6A63576098E11A6317112 /* RemExtensionsTests.swift in Sources */,
 			);
@@ -812,6 +819,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D8793EC488184CC1A064BABF /* RemAppUITests.swift in Sources */,
+				9221EE49B1B3B33377579C14 /* UXSweepUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
