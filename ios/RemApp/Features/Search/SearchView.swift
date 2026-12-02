@@ -574,7 +574,7 @@ struct RemNativeSearchBar: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UISearchBar {
-        let bar = UISearchBar(frame: .zero)
+        let bar = FocusableSearchBar(frame: .zero)
         bar.searchBarStyle = .minimal
         bar.placeholder = prompt
         bar.autocapitalizationType = .none
@@ -584,6 +584,11 @@ struct RemNativeSearchBar: UIViewRepresentable {
         bar.backgroundImage = UIImage()
         bar.tintColor = UIColor(RemColor.accent)
         bar.delegate = context.coordinator
+        let coordinator = context.coordinator
+        bar.onMovedToWindow = { [weak bar] in
+            guard let bar else { return }
+            coordinator.focusIfNeeded(bar)
+        }
         return bar
     }
 
@@ -607,20 +612,7 @@ struct RemNativeSearchBar: UIViewRepresentable {
 
         let currentlyFocused = uiView.isFirstResponder || textField.isFirstResponder
         if isFocused && !currentlyFocused {
-            if uiView.window != nil && !context.coordinator.didRequestFocusInCurrentCycle {
-                context.coordinator.didRequestFocusInCurrentCycle = true
-                Task { @MainActor in
-                    defer { context.coordinator.didRequestFocusInCurrentCycle = false }
-                    guard context.coordinator.parent.isFocused,
-                          uiView.window != nil,
-                          !(uiView.isFirstResponder || uiView.searchTextField.isFirstResponder) else {
-                        return
-                    }
-                    if !uiView.becomeFirstResponder() {
-                        _ = uiView.searchTextField.becomeFirstResponder()
-                    }
-                }
-            }
+            context.coordinator.focusIfNeeded(uiView)
         } else if !isFocused && currentlyFocused {
             uiView.resignFirstResponder()
             textField.resignFirstResponder()
@@ -634,9 +626,23 @@ struct RemNativeSearchBar: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UISearchBar, coordinator: Coordinator) {
+        if let focusable = uiView as? FocusableSearchBar {
+            focusable.onMovedToWindow = nil
+        }
         uiView.delegate = nil
         uiView.resignFirstResponder()
         uiView.searchTextField.resignFirstResponder()
+    }
+
+    private final class FocusableSearchBar: UISearchBar {
+        var onMovedToWindow: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onMovedToWindow?()
+            }
+        }
     }
 
     final class Coordinator: NSObject, UISearchBarDelegate {
@@ -645,6 +651,31 @@ struct RemNativeSearchBar: UIViewRepresentable {
 
         init(parent: RemNativeSearchBar) {
             self.parent = parent
+        }
+
+        @MainActor
+        func focusIfNeeded(_ uiView: UISearchBar) {
+            let currentlyFocused = uiView.isFirstResponder || uiView.searchTextField.isFirstResponder
+            guard parent.isFocused,
+                  !currentlyFocused,
+                  uiView.window != nil,
+                  !didRequestFocusInCurrentCycle else {
+                return
+            }
+            didRequestFocusInCurrentCycle = true
+            Task { @MainActor [weak self, weak uiView] in
+                guard let self else { return }
+                defer { self.didRequestFocusInCurrentCycle = false }
+                guard let uiView,
+                      self.parent.isFocused,
+                      uiView.window != nil,
+                      !(uiView.isFirstResponder || uiView.searchTextField.isFirstResponder) else {
+                    return
+                }
+                if !uiView.becomeFirstResponder() {
+                    _ = uiView.searchTextField.becomeFirstResponder()
+                }
+            }
         }
 
         func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {

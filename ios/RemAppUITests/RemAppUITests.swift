@@ -1,10 +1,16 @@
 import XCTest
 
 final class RemAppUITests: XCTestCase {
-    private static let uiTimeout: TimeInterval = 8
+    private static let uiTimeout: TimeInterval = 10
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+    }
+
+    override func tearDownWithError() throws {
+        if XCUIDevice.shared.orientation != .portrait {
+            XCUIDevice.shared.orientation = .portrait
+        }
     }
 
     // MARK: - Launch & Navigation Helpers
@@ -27,203 +33,170 @@ final class RemAppUITests: XCTestCase {
         return app.windows.firstMatch.frame.width >= 660
     }
 
-    /// Finds the sidebar list container in regular-width `.tabViewStyle(.sidebarAdaptable)`.
-    private func sidebarContainer(in app: XCUIApplication) -> XCUIElement {
-        for collection in app.collectionViews.allElementsBoundByIndex {
-            if collection.exists
-                && collection.frame.minX < 40
-                && collection.frame.width >= 180
-                && collection.frame.width <= 420
-                && collection.frame.height >= 240
-            {
-                return collection
-            }
-        }
-        for outline in app.outlines.allElementsBoundByIndex {
-            if outline.exists
-                && outline.frame.minX < 40
-                && outline.frame.width >= 180
-                && outline.frame.width <= 420
-            {
-                return outline
-            }
-        }
-        return app.collectionViews.firstMatch
-    }
-
-    private func isSidebarOpen(in app: XCUIApplication) -> Bool {
-        let newDeckAnchor = app.descendants(matching: .any)["sidebar.newDeckButton"].firstMatch
-        if newDeckAnchor.exists && newDeckAnchor.isHittable && newDeckAnchor.frame.maxX <= 440 {
-            return true
-        }
-        let rustDeckAnchor = app.descendants(matching: .any)["sidebar.deck.Rust"].firstMatch
-        if rustDeckAnchor.exists && rustDeckAnchor.isHittable && rustDeckAnchor.frame.maxX <= 440 {
-            return true
-        }
-        for collection in app.collectionViews.allElementsBoundByIndex {
-            if collection.exists
-                && collection.isHittable
-                && collection.frame.minX < 40
-                && collection.frame.width >= 180
-                && collection.frame.width <= 420
-                && collection.frame.height >= 240
-                && collection.staticTexts["Decks"].exists
-            {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Ensures the iPad / regular-width `.sidebarAdaptable` sidebar is visible before interacting with sidebar deck items.
-    @discardableResult
-    private func ensureSidebarVisible(in app: XCUIApplication) -> XCUIElement {
-        if isSidebarOpen(in: app) {
-            return sidebarContainer(in: app)
-        }
-
-        let toggleCandidates: [XCUIElement] = [
-            app.buttons["Show Sidebar"],
-            app.buttons["Toggle Sidebar"],
-            app.buttons["ToggleSidebar"],
-            app.buttons["Sidebar"],
-            app.buttons.matching(
-                NSPredicate(format: "label CONTAINS[cd] 'sidebar' OR identifier CONTAINS[cd] 'sidebar'")
-            ).firstMatch,
-        ]
-
-        var toggled = false
-        for toggle in toggleCandidates {
-            if toggle.exists && toggle.isHittable {
-                toggle.tap()
-                toggled = true
-                break
-            }
-        }
-
-        if !toggled {
-            // Fall back to the leading top-bar button (system `.sidebarAdaptable` sidebar toggle).
-            if let leadingNavButton = app.navigationBars.buttons.allElementsBoundByIndex.first(where: {
-                $0.exists && $0.isHittable && $0.frame.minX < 120
-            }) {
-                leadingNavButton.tap()
-                toggled = true
-            }
-        }
-
-        let sidebarAnchor = app.descendants(matching: .any)["sidebar.newDeckButton"].firstMatch
-        if !toggled || !sidebarAnchor.waitForExistence(timeout: 3) {
-            // Final fallback: edge-swipe from left to reveal the floating sidebar.
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: end)
-        }
-
-        let deadline = Date().addingTimeInterval(Self.uiTimeout)
-        while Date() < deadline {
-            if isSidebarOpen(in: app) {
-                return sidebarContainer(in: app)
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        XCTAssertTrue(
-            isSidebarOpen(in: app),
-            "Sidebar should open and expose the sidebar Decks section"
-        )
-        return sidebarContainer(in: app)
-    }
-
-    private func tapSidebarItem(
-        in app: XCUIApplication,
-        identifier: String,
-        fallbackLabel: String
-    ) {
-        let sidebar = ensureSidebarVisible(in: app)
-        if sidebar.exists {
-            let byId = sidebar.descendants(matching: .any)[identifier].firstMatch
-            if byId.exists && byId.isHittable {
-                byId.tap()
-                return
-            }
-            let byLabel = sidebar.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
-            ).firstMatch
-            if byLabel.exists && byLabel.isHittable {
-                byLabel.tap()
-                return
-            }
-        }
-
-        let globalById = app.descendants(matching: .any)[identifier].firstMatch
-        if globalById.waitForExistence(timeout: 2) && globalById.isHittable {
-            globalById.tap()
-            return
-        }
-
-        let sidebarLabelMatches = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
-        ).allElementsBoundByIndex
-        if let inSidebarColumn = sidebarLabelMatches.first(where: { $0.exists && $0.isHittable && $0.frame.maxX <= 420 }) {
-            inSidebarColumn.tap()
-            return
-        }
-
-        let anyLabel = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[cd] %@", fallbackLabel)
-        ).firstMatch
-        XCTAssertTrue(
-            anyLabel.waitForExistence(timeout: Self.uiTimeout),
-            "Sidebar item '\(fallbackLabel)' should exist"
-        )
-        anyLabel.tap()
-    }
-
-    /// Selects a primary tab (`Today`, `Decks`, `Stats`, `Search`) across both compact bottom
-    /// tab bar and regular-width floating top tab bar pill / sidebar.
-    private func tapPrimaryTab(
+    /// Finds a primary tab (`Today`, `Decks`, `Stats`, `Search`) across both compact bottom
+    /// tab bar and regular-width floating top tab bar pill / rail.
+    private func primaryTabElement(
         in app: XCUIApplication,
         identifier: String,
         label: String
-    ) {
-        let candidates: [XCUIElement] = [
-            app.tabBars.buttons[label],
+    ) -> XCUIElement? {
+        let directCandidates: [XCUIElement] = [
             app.tabBars.buttons[identifier],
+            app.tabBars.buttons[label],
             app.buttons[identifier],
-            app.buttons[label],
             app.descendants(matching: .any)[identifier].firstMatch,
         ]
-        for candidate in candidates {
+        for candidate in directCandidates {
             if candidate.exists && candidate.isHittable {
-                candidate.tap()
-                return
+                return candidate
             }
+        }
+
+        // On iPadOS / regular-width floating top tab bar pills, tabs may surface as buttons or
+        // static texts inside the top tab chrome (`minY < 140`) or tab bar with a badge suffix
+        // (e.g. "Today, 99+").
+        let predicate = NSPredicate(
+            format: "identifier == %@ OR label ==[cd] %@ OR label BEGINSWITH[cd] %@",
+            identifier,
+            label,
+            "\(label),"
+        )
+        let tabBarMatches = app.tabBars.buttons.matching(predicate).allElementsBoundByIndex
+        if let match = tabBarMatches.first(where: { $0.exists && $0.isHittable }) {
+            return match
+        }
+
+        let buttonMatches = app.buttons.matching(predicate).allElementsBoundByIndex
+        if let topButton = buttonMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
+            return topButton
+        }
+        if let anyButton = buttonMatches.first(where: { $0.exists && $0.isHittable }) {
+            return anyButton
         }
 
         if isRegularLayout(app) {
-            // In iPadOS floating top tab bar pills, tabs may surface as static texts or buttons near the top edge.
-            let topBarMatches = app.buttons.matching(
-                NSPredicate(format: "label ==[cd] %@ OR identifier == %@", label, identifier)
-            ).allElementsBoundByIndex
-            if let topButton = topBarMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
-                topButton.tap()
+            let textMatches = app.staticTexts.matching(predicate).allElementsBoundByIndex
+            if let topText = textMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
+                return topText
+            }
+        }
+        return nil
+    }
+
+    private func tapPrimaryTab(
+        in app: XCUIApplication,
+        identifier: String,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        while Date() < deadline {
+            if let element = primaryTabElement(in: app, identifier: identifier, label: label) {
+                element.tap()
                 return
             }
-            let topTextMatches = app.staticTexts.matching(identifier: label).allElementsBoundByIndex
-            if let topText = topTextMatches.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
-                topText.tap()
-                return
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        XCTFail(
+            "Primary tab '\(label)' (\(identifier)) should exist and be hittable",
+            file: file,
+            line: line
+        )
+    }
+
+    private func assertFourTopLevelTabsWithoutOverflow(
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let requiredTabs: [(id: String, label: String)] = [
+            ("tab.today", "Today"),
+            ("tab.decks", "Decks"),
+            ("tab.stats", "Stats"),
+            ("tab.search", "Search"),
+        ]
+        for tab in requiredTabs {
+            let deadline = Date().addingTimeInterval(Self.uiTimeout)
+            var found = false
+            while Date() < deadline {
+                if primaryTabElement(in: app, identifier: tab.id, label: tab.label) != nil {
+                    found = true
+                    break
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             }
-            // Fallback: select from the `.sidebarAdaptable` sidebar.
-            tapSidebarItem(in: app, identifier: identifier, fallbackLabel: label)
-            return
+            XCTAssertTrue(
+                found,
+                "Expected top-level tab '\(tab.label)' (\(tab.id)) to be visible and hittable",
+                file: file,
+                line: line
+            )
         }
 
-        let tabButton = app.tabBars.buttons[label]
-        XCTAssertTrue(
-            tabButton.waitForExistence(timeout: Self.uiTimeout),
-            "Primary tab '\(label)' should exist"
+        // Strictly no `More` overflow tab anywhere in tab chrome.
+        let moreTabButton = app.tabBars.buttons["More"]
+        XCTAssertFalse(
+            moreTabButton.exists,
+            "Tab bar must never overflow into a 'More' tab",
+            file: file,
+            line: line
         )
-        tabButton.tap()
+        let moreTopButton = app.buttons.matching(
+            NSPredicate(format: "label ==[cd] 'More'")
+        ).allElementsBoundByIndex.first(where: { $0.exists && $0.frame.minY < 140 })
+        XCTAssertNil(
+            moreTopButton,
+            "Top tab bar must never show a 'More' overflow button",
+            file: file,
+            line: line
+        )
+
+        // If a UITabBar is surfaced, it must have at most 4 buttons and never inject dynamic deck tabs.
+        let tabBar = app.tabBars.firstMatch
+        if tabBar.exists {
+            let tabBarButtons = tabBar.buttons.allElementsBoundByIndex
+            XCTAssertLessThanOrEqual(
+                tabBarButtons.count,
+                4,
+                "UITabBar must have at most 4 top-level tabs (found \(tabBarButtons.count): \(tabBarButtons.map(\.label)))",
+                file: file,
+                line: line
+            )
+            for button in tabBarButtons {
+                let lowered = button.label.lowercased()
+                XCTAssertFalse(
+                    lowered.contains("anatomy") || lowered.contains("muscles") || lowered.contains("greys"),
+                    "Dynamic deck tab '\(button.label)' leaked into top-level UITabBar",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    private func assertSettingsButtonReachable(
+        in app: XCUIApplication,
+        context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let byId = app.buttons["toolbar.settingsButton"].firstMatch
+        let fallback = app.navigationBars.buttons["Settings"].firstMatch
+        let exists = byId.waitForExistence(timeout: Self.uiTimeout) || fallback.waitForExistence(timeout: 2)
+        XCTAssertTrue(
+            exists,
+            "Settings toolbar button must be reachable on \(context)",
+            file: file,
+            line: line
+        )
+        let resolved = byId.exists ? byId : fallback
+        XCTAssertTrue(
+            resolved.isHittable,
+            "Settings toolbar button must be hittable on \(context)",
+            file: file,
+            line: line
+        )
     }
 
     private func openSettingsSheet(in app: XCUIApplication) {
@@ -252,6 +225,40 @@ final class RemAppUITests: XCTestCase {
             "Settings sheet Done button should exist"
         )
         fallback.tap()
+    }
+
+    private func tapDeckRow(
+        named deckLabel: String,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let buttonPredicate = NSPredicate(
+            format: "label CONTAINS[cd] %@ AND NOT (label BEGINSWITH[cd] 'Expand ') AND NOT (label BEGINSWITH[cd] 'Collapse ')",
+            deckLabel
+        )
+        let matchingButton = app.buttons.matching(buttonPredicate).firstMatch
+        if matchingButton.waitForExistence(timeout: Self.uiTimeout) && matchingButton.isHittable {
+            matchingButton.tap()
+            return
+        }
+        let matchingCell = app.cells.containing(
+            NSPredicate(format: "label CONTAINS[cd] %@", deckLabel)
+        ).firstMatch
+        if matchingCell.waitForExistence(timeout: 3) && matchingCell.isHittable {
+            matchingCell.tap()
+            return
+        }
+        let matchingText = app.staticTexts.matching(
+            NSPredicate(format: "label ==[cd] %@", deckLabel)
+        ).firstMatch
+        XCTAssertTrue(
+            matchingText.waitForExistence(timeout: Self.uiTimeout),
+            "Expected deck row '\(deckLabel)' to appear",
+            file: file,
+            line: line
+        )
+        matchingText.tap()
     }
 
     private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -370,21 +377,12 @@ final class RemAppUITests: XCTestCase {
             "Search field should appear immediately after selecting Search tab"
         )
         XCTAssertTrue(searchField.isHittable, "Search field should be hittable on Search tab")
+        XCTAssertTrue(
+            waitForKeyboardFocus(on: searchField, timeout: 5),
+            "Search field should auto-focus on first tap of Search tab across both compact and regular widths"
+        )
+        assertSettingsButtonReachable(in: app, context: "Search tab")
 
-        if isRegularLayout(app) {
-            if !waitForKeyboardFocus(on: searchField, timeout: 2) {
-                searchField.tap()
-            }
-            XCTAssertTrue(
-                waitForKeyboardFocus(on: searchField, timeout: 4),
-                "Search field should acquire focus on regular-width Search tab"
-            )
-        } else {
-            XCTAssertTrue(
-                waitForKeyboardFocus(on: searchField, timeout: 4),
-                "Search field should focus automatically on first tap of Search tab without requiring a second tap"
-            )
-        }
         searchField.typeText("Pin")
 
         let matchingResult = app.descendants(matching: .any).matching(
@@ -396,17 +394,16 @@ final class RemAppUITests: XCTestCase {
         )
     }
 
-    // MARK: - 3. iPad SidebarAdaptable & DeckDetail No Clipping
+    // MARK: - 3. Unified 4-Tab Decks Navigation & DeckDetail Inline Filter No Clipping
 
-    func testIPadSplitViewAndDeckDetailNoClipping() throws {
+    func testIPadSplitViewAndDeckDetailNoClipping() {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
-        guard isRegularLayout(app) else {
-            throw XCTSkip("SidebarAdaptable sidebar + detail clipping check applies to regular-width iPad layouts")
-        }
+        assertFourTopLevelTabsWithoutOverflow(in: app)
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
 
-        tapSidebarItem(in: app, identifier: "sidebar.deck.Rust", fallbackLabel: "Rust")
-
+        let windowFrame = app.windows.firstMatch.frame
         let firstCard = app.buttons["deckDetail.cardRow"].firstMatch
         XCTAssertTrue(
             firstCard.waitForExistence(timeout: Self.uiTimeout),
@@ -414,54 +411,39 @@ final class RemAppUITests: XCTestCase {
         )
         XCTAssertTrue(firstCard.isHittable, "First card row should be hittable")
         XCTAssertGreaterThan(firstCard.frame.width, 200, "Card row should have full readable width")
+        XCTAssertGreaterThanOrEqual(
+            firstCard.frame.minX,
+            windowFrame.minX,
+            "Card row clipped left of window"
+        )
+        XCTAssertLessThanOrEqual(
+            firstCard.frame.maxX,
+            windowFrame.maxX + 1,
+            "Card row clipped right of window"
+        )
 
-        let sidebar = sidebarContainer(in: app)
-        if isSidebarOpen(in: app) && sidebar.exists && sidebar.isHittable && sidebar.frame.width >= 180 {
-            XCTAssertGreaterThanOrEqual(
-                firstCard.frame.minX,
-                sidebar.frame.maxX - 2,
-                "Card row (minX=\(firstCard.frame.minX)) is clipped behind sidebar (maxX=\(sidebar.frame.maxX))"
-            )
-        }
-
-        // Verify modern DeckDetailView toolbar actions are present.
+        // Verify DeckDetailView actions are present.
         XCTAssertTrue(
             app.buttons["deckDetail.studyButton"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
-            "Prominent Study toolbar button should appear in DeckDetailView"
+            "Study button should appear in DeckDetailView"
         )
         XCTAssertTrue(
             app.buttons["deckDetail.newCardButton"].firstMatch.exists,
             "New card toolbar button should appear in DeckDetailView"
         )
 
-        // Unified native `.searchable` (minimized on iOS 26+ regular width): at most 1 search bar.
-        XCTAssertLessThanOrEqual(
-            app.searchFields.count,
-            1,
-            "Expected at most 1 navigation search bar in DeckDetailView (found \(app.searchFields.count))"
-        )
-
-        var filterField = app.searchFields.firstMatch
-        if !filterField.exists || !filterField.isHittable {
-            let minimizedSearchButton = app.navigationBars.buttons.matching(
-                NSPredicate(format: "label CONTAINS[cd] 'search' OR label CONTAINS[cd] 'filter'")
-            ).firstMatch
-            if minimizedSearchButton.waitForExistence(timeout: 3) && minimizedSearchButton.isHittable {
-                minimizedSearchButton.tap()
-            } else {
-                let anySearchButton = app.buttons.matching(
-                    NSPredicate(format: "label == 'Search' OR label CONTAINS[cd] 'Filter cards'")
-                ).allElementsBoundByIndex.last(where: { $0.exists && $0.isHittable })
-                anySearchButton?.tap()
-            }
-            filterField = app.searchFields.firstMatch
-        }
-
+        // Inline RemNativeSearchBar: strictly 1 UISearchBar when deck has direct cards.
+        let filterField = app.searchFields.firstMatch
         XCTAssertTrue(
             filterField.waitForExistence(timeout: Self.uiTimeout),
-            "Native DeckDetailView search field should appear when filtering cards"
+            "Inline DeckDetailView card filter field should appear when deck has direct cards"
         )
-        XCTAssertTrue(filterField.isHittable, "DeckDetailView search field should be hittable")
+        XCTAssertEqual(
+            app.searchFields.count,
+            1,
+            "Expected exactly 1 inline filter field in DeckDetailView (found \(app.searchFields.count))"
+        )
+        XCTAssertTrue(filterField.isHittable, "DeckDetailView inline filter field should be hittable")
         filterField.tap()
         filterField.typeText("Pin")
 
@@ -481,7 +463,7 @@ final class RemAppUITests: XCTestCase {
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation], timeout: Self.uiTimeout),
             .completed,
-            "Non-matching card should be filtered out by deck search"
+            "Non-matching card should be filtered out by inline deck filter"
         )
     }
 
@@ -561,6 +543,7 @@ final class RemAppUITests: XCTestCase {
         let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
 
         // Open Settings sheet from the trailing toolbar gear button.
+        assertSettingsButtonReachable(in: app, context: "Today tab")
         openSettingsSheet(in: app)
 
         let appleButton = app.buttons["settings.signInAppleButton"]
@@ -604,24 +587,149 @@ final class RemAppUITests: XCTestCase {
         tapPrimaryTab(in: app, identifier: "tab.stats", label: "Stats")
 
         let emptyHistoryTitle = app.staticTexts["No review history yet"]
-        let reviewsLabel = app.staticTexts["Reviews"]
-        if emptyHistoryTitle.waitForExistence(timeout: Self.uiTimeout) {
-            XCTAssertGreaterThan(emptyHistoryTitle.frame.width, 80)
-        } else {
-            let recallLabel = app.staticTexts["Recall rate"]
-            let activityLabel = app.staticTexts["Review activity"]
-            let gradeDistLabel = app.staticTexts["Grade distribution"]
-
-            XCTAssertTrue(reviewsLabel.waitForExistence(timeout: Self.uiTimeout), "Reviews KPI should render")
-            XCTAssertTrue(recallLabel.waitForExistence(timeout: Self.uiTimeout), "Recall rate KPI should render")
-            XCTAssertTrue(activityLabel.waitForExistence(timeout: Self.uiTimeout), "Review activity card should render")
-            XCTAssertTrue(gradeDistLabel.waitForExistence(timeout: Self.uiTimeout), "Grade distribution card should render")
-            XCTAssertGreaterThan(activityLabel.frame.width, 40)
-        }
-
         XCTAssertTrue(
-            app.buttons["toolbar.settingsButton"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
-            "Settings toolbar button should remain accessible from Stats"
+            emptyHistoryTitle.waitForExistence(timeout: Self.uiTimeout),
+            "Stats should render empty review history state on fresh fixture without review logs"
         )
+        XCTAssertGreaterThan(emptyHistoryTitle.frame.width, 80)
+
+        assertSettingsButtonReachable(in: app, context: "Stats tab")
+    }
+
+    // MARK: - 6. Large-Collection (188 Nested Decks / >1,000 Due) PR #326 Regression E2E
+
+    func testLargeCollectionFourTabsNavigationFilterRotationAndSearch() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(arguments: ["--uitesting", "--seed-large-fixture"])
+
+        // 1. Verify Today loads promptly with 4-digit due collection and strictly 4 top-level tabs
+        //    (NO More overflow tab, NO dynamic folder/deck tabs).
+        let startReview = app.buttons["today.startReviewButton"].firstMatch
+        XCTAssertTrue(
+            startReview.waitForExistence(timeout: Self.uiTimeout),
+            "Today should finish loading 188-deck / 1,420-due collection without hanging"
+        )
+        assertFourTopLevelTabsWithoutOverflow(in: app)
+        assertSettingsButtonReachable(in: app, context: "Today tab (large collection)")
+
+        // 2. Verify Settings button is reachable across all 4 tabs (Stats, Search, Decks).
+        tapPrimaryTab(in: app, identifier: "tab.stats", label: "Stats")
+        assertSettingsButtonReachable(in: app, context: "Stats tab (large collection)")
+
+        tapPrimaryTab(in: app, identifier: "tab.search", label: "Search")
+        assertSettingsButtonReachable(in: app, context: "Search tab (large collection)")
+
+        // Verify Search tab works on regular & compact widths against 1,420 seeded cards.
+        let globalSearchField = app.searchFields.firstMatch
+        XCTAssertTrue(
+            globalSearchField.waitForExistence(timeout: Self.uiTimeout),
+            "Search field should appear on Search tab in large collection"
+        )
+        XCTAssertTrue(globalSearchField.isHittable, "Search field should be hittable")
+        if !waitForKeyboardFocus(on: globalSearchField, timeout: 4) {
+            XCTFail("Search field should acquire keyboard focus automatically on Search tab")
+        }
+        globalSearchField.typeText("trapezius")
+
+        let trapeziusHit = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[cd] 'trapezius'")
+        ).firstMatch
+        XCTAssertTrue(
+            trapeziusHit.waitForExistence(timeout: Self.uiTimeout),
+            "Global Search should find 'trapezius' card across 188-deck collection"
+        )
+
+        // 3. Switch to Decks tab, navigate into nested parent deck (0 direct cards -> filter hidden),
+        //    then drill into leaf deck (`Anatomy::Greys::back::muscles`) and exercise inline card filter.
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        assertSettingsButtonReachable(in: app, context: "Decks tab (large collection)")
+        assertFourTopLevelTabsWithoutOverflow(in: app)
+
+        tapDeckRow(named: "Anatomy", in: app)
+        let greysSubdeck = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Greys'")
+        ).firstMatch
+        XCTAssertTrue(
+            greysSubdeck.waitForExistence(timeout: Self.uiTimeout),
+            "Anatomy DeckDetailView should display 'Greys' subdeck"
+        )
+        XCTAssertEqual(
+            app.searchFields.count,
+            0,
+            "Inline card filter must stay hidden when parent deck has 0 direct cards"
+        )
+
+        tapDeckRow(named: "Greys", in: app)
+        tapDeckRow(named: "back", in: app)
+        tapDeckRow(named: "muscles", in: app)
+
+        let leafCard = app.buttons["deckDetail.cardRow"].firstMatch
+        XCTAssertTrue(
+            leafCard.waitForExistence(timeout: Self.uiTimeout),
+            "Nested leaf deck 'muscles' should load its 10 direct cards"
+        )
+        XCTAssertTrue(leafCard.isHittable, "Leaf deck card row should be hittable")
+
+        let inlineFilter = app.searchFields.firstMatch
+        XCTAssertTrue(
+            inlineFilter.waitForExistence(timeout: Self.uiTimeout),
+            "Inline card filter should appear for leaf deck with direct cards"
+        )
+        XCTAssertEqual(app.searchFields.count, 1, "Expected exactly 1 inline card filter in DeckDetailView")
+        inlineFilter.tap()
+        inlineFilter.typeText("trapezius")
+
+        let trapeziusCard = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'trapezius'")
+        ).firstMatch
+        XCTAssertTrue(
+            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            "Inline filter should retain matching 'trapezius' card"
+        )
+        let latissimusCard = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'latissimus'")
+        ).firstMatch
+        let gonePredicate = NSPredicate(format: "exists == false")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gonePredicate, object: latissimusCard)], timeout: Self.uiTimeout),
+            .completed,
+            "Inline filter should hide non-matching 'latissimus' card"
+        )
+
+        // 4. Portrait <-> Landscape rotation stress inside DeckDetailView + RootTabView (must not crash
+        //    or produce overflow tabs).
+        let portraitSize = app.windows.firstMatch.frame.size
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let rotatedToLandscape = NSPredicate { _, _ in
+            let current = app.windows.firstMatch.frame.size
+            return current.width > current.height
+        }
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rotatedToLandscape, object: nil)], timeout: Self.uiTimeout),
+            .completed,
+            "App window should rotate cleanly to landscape (portrait was \(portraitSize))"
+        )
+        XCTAssertTrue(
+            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            "Filtered card must remain visible after rotating to landscape"
+        )
+        assertFourTopLevelTabsWithoutOverflow(in: app)
+
+        XCUIDevice.shared.orientation = .portrait
+        let rotatedBackToPortrait = NSPredicate { _, _ in
+            let current = app.windows.firstMatch.frame.size
+            return current.height > current.width
+        }
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rotatedBackToPortrait, object: nil)], timeout: Self.uiTimeout),
+            .completed,
+            "App window should rotate cleanly back to portrait"
+        )
+        XCTAssertTrue(
+            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            "Filtered card must remain visible after rotating back to portrait"
+        )
+        assertFourTopLevelTabsWithoutOverflow(in: app)
+        assertNoErrorToast(in: app)
     }
 }

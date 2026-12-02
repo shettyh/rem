@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -223,20 +223,21 @@ jobs:
           duos.sort()
           _, iphone_name, iphone_udid, iphone_rt = iphones[0]
           _, _, ipad_name, ipad_udid, ipad_rt = ipads[0]
-          print("\t".join(("iphone", iphone_udid, iphone_name, iphone_rt)))
-          print("\t".join(("ipad", ipad_udid, ipad_name, ipad_rt)))
+          print("|".join(("iphone", iphone_udid, iphone_name, iphone_rt)))
+          print("|".join(("ipad", ipad_udid, ipad_name, ipad_rt)))
           if duos:
               _, duo_name, duo_udid, duo_rt = duos[0]
-              print("\t".join(("duo", duo_udid, duo_name, duo_rt)))
+              print("|".join(("duo", duo_udid, duo_name, duo_rt)))
           else:
-              print("\t".join(("duo", "", "", "")))
+              print("|".join(("duo", "", "", "")))
           ')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
-          while IFS=$'\t' read -r role udid name runtime; do
+          # Select and export UDIDs here without pre-booting all simulators at once; each test
+          # step boots only its own simulator with a bounded timeout and shuts it down on exit
+          # so concurrent simulator daemons never exhaust runner memory or stall `bootstatus`.
+          while IFS='|' read -r role udid name runtime; do
             if [ -n "$udid" ]; then
               echo "Selected $role simulator: $name ($runtime, UDID: $udid)"
-              xcrun simctl boot "$udid" || true
-              xcrun simctl bootstatus "$udid" -b
             else
               echo "Optional $role simulator not available on runner; skipping."
             fi
@@ -260,6 +261,11 @@ jobs:
       - name: Test on iPhone simulator (RemAppTests + RemAppUITests)
         run: |
           set -euo pipefail
+          UDID="${{ steps.simulators.outputs.iphone_udid }}"
+          trap 'xcrun simctl shutdown "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID" || true
+          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
+            xcrun simctl bootstatus "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone"
           # Skip the local SKTestSession purchase-sheet test on headless GitHub
           # Actions simulators: `SKTestSession` fails with `SKInternalErrorDomain Code=3`
@@ -272,7 +278,7 @@ jobs:
               -scheme RemApp \
               -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-              -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+              -destination "id=$UDID" \
               -resultBundlePath "$RUNNER_TEMP/RemAppTests-iphone.xcresult" \
               -only-testing:RemAppTests \
               -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
@@ -284,7 +290,7 @@ jobs:
             -scheme RemApp \
             -configuration Debug \
             -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-            -destination "id=${{ steps.simulators.outputs.iphone_udid }}" \
+            -destination "id=$UDID" \
             -resultBundlePath "$RUNNER_TEMP/RemAppUITests-iphone.xcresult" \
             -only-testing:RemAppUITests \
             -test-timeouts-enabled YES \
@@ -293,6 +299,11 @@ jobs:
       - name: Test on iPad simulator (RemAppTests + RemAppUITests)
         run: |
           set -euo pipefail
+          UDID="${{ steps.simulators.outputs.ipad_udid }}"
+          trap 'xcrun simctl shutdown "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID" || true
+          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
+            xcrun simctl bootstatus "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/ipad"
           TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/ipad" \
             xcodebuild test-without-building \
@@ -300,7 +311,7 @@ jobs:
               -scheme RemApp \
               -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-              -destination "id=${{ steps.simulators.outputs.ipad_udid }}" \
+              -destination "id=$UDID" \
               -resultBundlePath "$RUNNER_TEMP/RemAppTests-ipad.xcresult" \
               -only-testing:RemAppTests \
               -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
@@ -312,7 +323,7 @@ jobs:
             -scheme RemApp \
             -configuration Debug \
             -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-            -destination "id=${{ steps.simulators.outputs.ipad_udid }}" \
+            -destination "id=$UDID" \
             -resultBundlePath "$RUNNER_TEMP/RemAppUITests-ipad.xcresult" \
             -only-testing:RemAppUITests \
             -test-timeouts-enabled YES \
@@ -322,6 +333,11 @@ jobs:
         if: ${{ steps.simulators.outputs.duo_udid != '' }}
         run: |
           set -euo pipefail
+          UDID="${{ steps.simulators.outputs.duo_udid }}"
+          trap 'xcrun simctl shutdown "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID" || true
+          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
+            xcrun simctl bootstatus "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/iphone-duo"
           TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/iphone-duo" \
             xcodebuild test-without-building \
@@ -329,7 +345,7 @@ jobs:
               -scheme RemApp \
               -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
-              -destination "id=${{ steps.simulators.outputs.duo_udid }}" \
+              -destination "id=$UDID" \
               -resultBundlePath "$RUNNER_TEMP/RemAppTests-duo.xcresult" \
               -only-testing:RemAppTests \
               -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \

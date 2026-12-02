@@ -1724,6 +1724,12 @@ final class RemAppTests: XCTestCase {
             horizontalSizeClass: .regular,
             verticalSizeClass: .regular
         )
+        static let ipadPortrait = RenderViewport(
+            name: "ipad-portrait",
+            size: CGSize(width: 834, height: 1194),
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular
+        )
         static let ipadLandscape = RenderViewport(
             name: "ipad-landscape",
             size: CGSize(width: 1194, height: 834),
@@ -1741,6 +1747,7 @@ final class RemAppTests: XCTestCase {
             .iphone,
             .duoLandscape,
             .duoPortrait,
+            .ipadPortrait,
             .ipadLandscape,
         ]
     }
@@ -1753,6 +1760,24 @@ final class RemAppTests: XCTestCase {
 
         var inspector: ViewTreeInspector {
             ViewTreeInspector(root: rootView)
+        }
+
+        func allViewControllers() -> [UIViewController] {
+            var result: [UIViewController] = []
+            var queue: [UIViewController] = [controller]
+            var seen = Set<ObjectIdentifier>()
+            var index = 0
+            while index < queue.count {
+                let current = queue[index]
+                index += 1
+                guard seen.insert(ObjectIdentifier(current)).inserted else { continue }
+                result.append(current)
+                queue.append(contentsOf: current.children)
+                if let presented = current.presentedViewController {
+                    queue.append(presented)
+                }
+            }
+            return result
         }
 
         func settle(_ ms: UInt64 = 250) async {
@@ -3837,12 +3862,10 @@ final class RemAppTests: XCTestCase {
         let appState = AppState(store: store)
         await appState.refreshAll()
 
-        // 1. rem://today clears BOTH isGlobalSearchPresented and globalSearchText.
+        // 1. rem://today clears globalSearchText and returns selectedTab to .today.
         appState.selectedTab = .search
-        appState.isGlobalSearchPresented = true
         appState.globalSearchText = "raft"
         XCTAssertTrue(appState.handleDeepLink(RemDeepLink.todayURL))
-        XCTAssertFalse(appState.isGlobalSearchPresented)
         XCTAssertEqual(appState.globalSearchText, "")
         XCTAssertEqual(appState.selectedTab, .today)
 
@@ -4166,40 +4189,40 @@ final class RemAppTests: XCTestCase {
         XCTAssertTrue(appState.canTriggerGlobalShortcuts)
 
         // 2b. Settings sheet presentation blocks global shortcuts, root alerts, and deep-link reviews,
-        // and assigning `selectedTab = .settings` redirects to the sheet while preserving the active tab.
+        // while preserving the active tab.
         appState.selectedTab = .stats
         appState.openSettings()
         XCTAssertTrue(appState.showSettingsSheet)
+        XCTAssertEqual(appState.selectedTab, .stats)
         XCTAssertFalse(appState.canTriggerGlobalShortcuts)
         XCTAssertTrue(appState.isRootAlertBlockedByModal)
         XCTAssertTrue(appState.hasActiveModalBlockingDeepLinkReview)
         appState.showSettingsSheet = false
         XCTAssertTrue(appState.canTriggerGlobalShortcuts)
-
-        appState.selectedTab = .settings
-        XCTAssertTrue(appState.showSettingsSheet)
         XCTAssertEqual(appState.selectedTab, .stats)
-        appState.showSettingsSheet = false
 
-        // 3. Compact <-> Regular size-class transitions preserve active deck selection.
+        // 3. Compact <-> Regular size-class transitions preserve active tab and valid deck path.
         appState.selectedTab = .decks
         appState.compactDecksNavPath = [deck.id]
         appState.activeDeckId = deck.id
         appState.syncForRegularWidth()
-        XCTAssertEqual(appState.sidebarSelection, .deck(deck.id))
+        XCTAssertEqual(appState.selectedTab, .decks)
+        XCTAssertEqual(appState.compactDecksNavPath, [deck.id])
+        XCTAssertEqual(appState.activeDeckId, deck.id)
 
-        appState.compactDecksNavPath = []
         appState.syncForCompactWidth()
         XCTAssertEqual(appState.selectedTab, .decks)
         XCTAssertEqual(appState.compactDecksNavPath, [deck.id])
+        XCTAssertEqual(appState.activeDeckId, deck.id)
 
-        // 4. Dismissing regular-width .searchable restores selectedTab from .search back to sidebar destination.
-        appState.sidebarSelection = .stats
-        appState.selectedTab = .search
-        appState.isGlobalSearchPresented = false
-        appState.globalSearchText = ""
-        appState.restoreTabAfterSearchDismissal()
+        // 4. Stale deleted deck IDs are pruned without switching away from the active tab.
+        appState.selectedTab = .stats
+        appState.compactDecksNavPath = [deck.id, "deleted-deck-id"]
+        appState.activeDeckId = "deleted-deck-id"
+        appState.syncForRegularWidth()
         XCTAssertEqual(appState.selectedTab, .stats)
+        XCTAssertEqual(appState.compactDecksNavPath, [deck.id])
+        XCTAssertNil(appState.activeDeckId)
     }
 
     @MainActor
@@ -4359,6 +4382,24 @@ final class RemAppTests: XCTestCase {
             ) { context, _ in
                 let inspector = context.inspector
                 let tabBars = inspector.views(ofType: UITabBar.self)
+                let tabControllers = context.allViewControllers().compactMap { $0 as? UITabBarController }
+                for tabController in tabControllers {
+                    XCTAssertEqual(
+                        tabController.tabs.count,
+                        4,
+                        "\(viewport.name): RootTabView must strictly expose 4 static tabs (Today, Decks, Stats, Search)"
+                    )
+                    let items = tabController.tabBar.items ?? []
+                    XCTAssertLessThanOrEqual(
+                        items.count,
+                        4,
+                        "\(viewport.name): UITabBar must never overflow past 4 tabs"
+                    )
+                    XCTAssertFalse(
+                        items.contains { ($0.title ?? "").localizedCaseInsensitiveContains("More") },
+                        "\(viewport.name): RootTabView must never trigger a More overflow tab"
+                    )
+                }
                 if viewport.horizontalSizeClass == .compact {
                     XCTAssertFalse(
                         tabBars.isEmpty,
@@ -4372,7 +4413,7 @@ final class RemAppTests: XCTestCase {
                     }
                     XCTAssertTrue(
                         visibleBottomTabBars.isEmpty,
-                        "\(viewport.name): regular RootTabView (.sidebarAdaptable) on iPad should use top floating tab bar rather than a bottom UITabBar"
+                        "\(viewport.name): regular RootTabView on iPad should use top floating tab bar rather than a bottom UITabBar"
                     )
                 }
             }
@@ -4797,10 +4838,13 @@ final class RemAppTests: XCTestCase {
 
         let appState = AppState(store: store)
         await appState.refreshAll()
-        appState.selectSidebarDeck(raftDeck.id)
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [raftDeck.id]
+        appState.activeDeckId = raftDeck.id
 
         let regularViewports: [RenderViewport] = [
             .ipadLandscape,
+            .ipadPortrait,
             .duoLandscape,
             .duoPortrait,
         ]
@@ -4814,12 +4858,19 @@ final class RemAppTests: XCTestCase {
             ) { context, image in
                 let inspector = context.inspector
 
-                // 1. At most 1 UISearchBar in navigation chrome (catches competing .searchable regression).
+                // 1. DeckDetailView uses an inline RemNativeSearchBar (NOT .searchable / UISearchController)
+                //    so UINavigationItem.searchController is NEVER attached inside UITabBarController
+                //    (prevents iOS 26/27 -[_UIAssertionBase _invalidate] crash).
+                let attachedSearchControllers = context.allViewControllers().compactMap { $0.navigationItem.searchController }
+                XCTAssertTrue(
+                    attachedSearchControllers.isEmpty,
+                    "DeckDetail in RootTabView(\(viewport.name)): found \(attachedSearchControllers.count) UISearchController(s) attached to navigationItem inside UITabBarController"
+                )
                 let searchBars = inspector.views(ofType: UISearchBar.self)
-                XCTAssertLessThanOrEqual(
+                XCTAssertEqual(
                     searchBars.count,
                     1,
-                    "DeckDetail in sidebarAdaptable(\(viewport.name)): found \(searchBars.count) UISearchBars (competing .searchable regression)"
+                    "DeckDetail in RootTabView(\(viewport.name)): expected exactly 1 inline card filter UISearchBar when deck has direct cards (found \(searchBars.count))"
                 )
 
                 // 2. Detail list cards sit cleanly inside safe area and never clip outside viewport.
@@ -4827,7 +4878,7 @@ final class RemAppTests: XCTestCase {
                     .filter { $0.bounds.width > 100 && $0.bounds.height > 100 }
                 let detailCollectionView = try XCTUnwrap(
                     collectionViews.max(by: { inspector.frameInRoot(of: $0).maxX < inspector.frameInRoot(of: $1).maxX }),
-                    "DeckDetail in sidebarAdaptable(\(viewport.name)): expected detail UICollectionView"
+                    "DeckDetail in RootTabView(\(viewport.name)): expected detail UICollectionView"
                 )
                 let detailFrameInRoot = inspector.frameInRoot(of: detailCollectionView)
                 let detailSafeLeading = detailCollectionView.safeAreaInsets.left
@@ -4841,7 +4892,15 @@ final class RemAppTests: XCTestCase {
                 }
                 XCTAssertFalse(
                     detailCardBoxes.isEmpty,
-                    "DeckDetail in sidebarAdaptable(\(viewport.name)): expected visible Raft cards inside detail safe area"
+                    "DeckDetail in RootTabView(\(viewport.name)): expected visible Raft cards inside detail safe area"
+                )
+
+                // 2b. Verify no duplicate summary subtitle on regular widths (especially < 960pt).
+                let subtitleMatches = textBoxes.filter { $0.text.localizedCaseInsensitiveContains("3 cards") }
+                XCTAssertLessThanOrEqual(
+                    subtitleMatches.count,
+                    1,
+                    "DeckDetail in RootTabView(\(viewport.name)): summary metadata subtitle rendered \(subtitleMatches.count) times (duplicate subtitle regression)"
                 )
 
                 // 3. On wide regular viewports (>= 900pt), the prominent Study action renders directly
@@ -4854,7 +4913,7 @@ final class RemAppTests: XCTestCase {
                         })?.frameInRoot
                     let resolvedStudyFrame = try XCTUnwrap(
                         studyFrame,
-                        "DeckDetail in sidebarAdaptable(\(viewport.name)): expected prominent Study toolbar button"
+                        "DeckDetail in RootTabView(\(viewport.name)): expected prominent Study toolbar button"
                     )
                     XCTAssertGreaterThanOrEqual(resolvedStudyFrame.minX, 0)
                     XCTAssertLessThanOrEqual(resolvedStudyFrame.maxX, viewport.size.width)
@@ -4931,6 +4990,7 @@ final class RemAppTests: XCTestCase {
             (.iphone, .light),
             (.duoLandscape, .light),
             (.duoLandscape, .dark),
+            (.ipadPortrait, .light),
             (.ipadLandscape, .light),
         ]
 
@@ -6072,27 +6132,35 @@ final class RemAppTests: XCTestCase {
         await settle(300)
         await setSizeClass(.regular, size: regularSize)
         await settle(350)
-        XCTAssertTrue(
-            appState.isGlobalSearchPresented,
-            "Expanding from compact Search tab to regular width should preserve active search presentation"
+        XCTAssertEqual(
+            appState.selectedTab,
+            .search,
+            "Expanding from compact Search tab to regular width should preserve selectedTab == .search"
         )
+        let regularSearchBars = findViews(ofType: UISearchBar.self, in: window)
+        XCTAssertFalse(regularSearchBars.isEmpty, "Regular-width SearchView should keep native UISearchBar mounted")
 
         // Scenario 2: Back to Compact -> Search with text -> expand to Regular
         await setSizeClass(.compact, size: compactSize)
-        XCTAssertEqual(appState.selectedTab, .search, "Folding from active global search should return to Search tab")
+        XCTAssertEqual(appState.selectedTab, .search, "Folding from regular Search tab should remain on Search tab")
         appState.globalSearchText = "Pin"
         await settle(350)
         await setSizeClass(.regular, size: regularSize)
         await settle(350)
         XCTAssertEqual(appState.globalSearchText, "Pin")
-        XCTAssertTrue(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.selectedTab, .search)
 
-        // Scenario 3: Dismiss search in Regular, navigate decks, click around rapidly
-        appState.isGlobalSearchPresented = false
+        // Scenario 3: Leave Search in Regular, navigate across tabs & nested decks, open/close Settings
         appState.globalSearchText = ""
+        appState.selectedTab = .today
         await settle(200)
-        for item: RemSidebarItem in [.today, .deck(deckA.id), .stats, .deck(deckB.id), .today] {
-            appState.sidebarSelection = item
+        for tab: RemTab in [.today, .decks, .stats, .search, .decks, .today] {
+            appState.selectedTab = tab
+            if tab == .decks {
+                appState.compactDecksNavPath = [deckA.id]
+                await settle(80)
+                appState.compactDecksNavPath = [deckB.id]
+            }
             await settle(80)
         }
         appState.openSettings()
@@ -6100,7 +6168,7 @@ final class RemAppTests: XCTestCase {
         appState.showSettingsSheet = false
         await settle(80)
 
-        // Scenario 4: Rapid compact <-> regular transitions while switching tabs/search
+        // Scenario 4: Rapid compact <-> regular transitions while switching tabs/search/decks
         for step in 0..<6 {
             let toRegular = (step % 2 == 0)
             if toRegular {
@@ -6108,11 +6176,13 @@ final class RemAppTests: XCTestCase {
                 appState.globalSearchText = step == 0 ? "" : "Cardio"
                 await settle(100)
                 await setSizeClass(.regular, size: regularSize)
+                XCTAssertEqual(appState.selectedTab, .search)
             } else {
-                appState.isGlobalSearchPresented = false
-                appState.sidebarSelection = .deck(deckA.id)
+                appState.selectedTab = .decks
+                appState.compactDecksNavPath = [deckA.id]
                 await settle(100)
                 await setSizeClass(.compact, size: compactSize)
+                XCTAssertEqual(appState.selectedTab, .decks)
             }
         }
     }
@@ -6138,43 +6208,41 @@ final class RemAppTests: XCTestCase {
 
         let appState = AppState(store: store)
         await appState.refreshAll()
+        appState.selectedTab = .search
         appState.globalSearchText = "Dijkstra"
 
-        // Verify GlobalSearchSheet renders cleanly in both light and dark modes on regular width.
-        let sheetSize = CGSize(width: 680, height: 640)
-        let lightSheet = await renderWithHostingController(
-            GlobalSearchSheet(appState: appState, onSelectDeck: { _ in }, onDismiss: {}),
-            size: sheetSize,
+        // Verify unified SearchView renders cleanly in both light and dark modes on regular width.
+        let regularSize = RenderViewport.ipadPortrait.size
+        let lightSearch = await renderWithHostingController(
+            SearchView(appState: appState),
+            size: regularSize,
             interfaceStyle: .light,
             horizontalSizeClass: .regular,
             verticalSizeClass: .regular,
             settleMs: 250
         )
-        let darkSheet = await renderWithHostingController(
-            GlobalSearchSheet(appState: appState, onSelectDeck: { _ in }, onDismiss: {}),
-            size: sheetSize,
+        let darkSearch = await renderWithHostingController(
+            SearchView(appState: appState),
+            size: regularSize,
             interfaceStyle: .dark,
             horizontalSizeClass: .regular,
             verticalSizeClass: .regular,
             settleMs: 250
         )
-        let lightLum = try inspectRenderedImage(lightSheet, expectedSize: sheetSize, label: "GlobalSearchSheet(light)")
-        let darkLum = try inspectRenderedImage(darkSheet, expectedSize: sheetSize, label: "GlobalSearchSheet(dark)")
+        let lightLum = try inspectRenderedImage(lightSearch, expectedSize: regularSize, label: "SearchView(regular,light)")
+        let darkLum = try inspectRenderedImage(darkSearch, expectedSize: regularSize, label: "SearchView(regular,dark)")
         XCTAssertGreaterThan(lightLum, darkLum + 40)
 
-        // Verify compact <-> regular search state handoff with empty and non-empty queries.
-        appState.globalSearchText = ""
-        appState.isGlobalSearchPresented = false
-        appState.sidebarSelection = .today
+        // Verify compact <-> regular width sync preserves selectedTab == .search and query text.
+        appState.globalSearchText = "Dijkstra"
         appState.selectedTab = .search
         appState.syncForRegularWidth()
-        XCTAssertTrue(appState.isGlobalSearchPresented)
-        XCTAssertEqual(appState.sidebarSelection, .today)
-
-        appState.selectedTab = .today
-        appState.syncForCompactWidth()
-        XCTAssertFalse(appState.isGlobalSearchPresented)
         XCTAssertEqual(appState.selectedTab, .search)
+        XCTAssertEqual(appState.globalSearchText, "Dijkstra")
+
+        appState.syncForCompactWidth()
+        XCTAssertEqual(appState.selectedTab, .search)
+        XCTAssertEqual(appState.globalSearchText, "Dijkstra")
     }
 
     @MainActor
@@ -6204,21 +6272,18 @@ final class RemAppTests: XCTestCase {
         appState.hasDismissedOnboarding = true
         await appState.refreshAll()
 
-        // Verify compact .decks tab does not bounce back to .today via didSet re-entrancy,
-        // and Cmd+2 picks a valid deck on regular width while staying on .decks for compact.
-        appState.selectedTab = .decks
-        XCTAssertEqual(appState.selectedTab, .decks)
+        // Verify Cmd+2 (`triggerKeyboardSelectTab(.decks)`) selects `.decks` without teleporting
+        // to an unvisited deck or bouncing back to `.today`.
+        appState.activeDeckId = nil
+        appState.compactDecksNavPath = []
+        appState.selectedTab = .today
         appState.triggerKeyboardSelectTab(.decks)
         XCTAssertEqual(appState.selectedTab, .decks)
-        if case .deck = appState.sidebarSelection {
-            // Expected on regular width when decks exist.
-        } else {
-            XCTFail("Expected Cmd+2 to select a deck in sidebar when decks exist, got \(String(describing: appState.sidebarSelection))")
-        }
+        XCTAssertNil(appState.activeDeckId, "Cmd+2 must not teleport activeDeckId to an unvisited deck")
+        XCTAssertTrue(appState.compactDecksNavPath.isEmpty, "Cmd+2 must not push an unvisited deck onto compactDecksNavPath")
 
-        // Regression test for Crash #4 (AnyNavigationPath.Error.comparisonTypeMismatch):
-        // Rapidly cycling RegularSplitRootView detail branches across Today, Deck, Stats, Settings,
-        // and legacy `.allDecks` fallback, plus presenting/dismissing GlobalSearchSheet, must never crash.
+        // Rapidly cycling all 4 unified tabs + pushing/popping DeckDetailView + presenting Settings
+        // on regular width must never crash.
         let regularSize = RenderViewport.duoLandscape.size
         let driver = SizeClassTransitionDriver(horizontal: .regular, vertical: .regular)
         let controller = UIHostingController(rootView: SizeClassTransitionHost(appState: appState, driver: driver))
@@ -6249,43 +6314,463 @@ final class RemAppTests: XCTestCase {
 
         await settle(250)
 
-        let cycle: [RemSidebarItem] = [
-            .today,
-            .deck(deckA.id),
-            .stats,
-            .deck(deckB.id),
-            .today,
-            .allDecks,
-            .stats,
-            .deck(deckA.id),
-            .today,
-        ]
-        for item in cycle {
-            appState.sidebarSelection = item
-            await settle(120)
+        let tabCycle: [RemTab] = [.today, .decks, .stats, .search, .decks, .today, .stats, .decks]
+        for (idx, tab) in tabCycle.enumerated() {
+            appState.selectedTab = tab
+            if tab == .decks {
+                appState.compactDecksNavPath = idx % 2 == 0 ? [deckA.id] : [deckB.id]
+            }
+            await settle(100)
         }
         appState.openSettings()
         await settle(120)
         appState.showSettingsSheet = false
         await settle(120)
 
-        // Open GlobalSearchSheet via keyboard shortcut, query, select a deck, and dismiss.
+        // Trigger Search via keyboard shortcut on regular width, query, and jump into deckA on Decks tab.
+        let prevSearchToken = appState.searchFocusRequestToken
         appState.triggerKeyboardSearch()
         await settle(250)
-        XCTAssertTrue(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.selectedTab, .search)
+        XCTAssertEqual(appState.searchFocusRequestToken, prevSearchToken + 1)
         appState.globalSearchText = "Pin"
         await settle(200)
-        appState.selectSidebarDeck(deckA.id)
-        appState.isGlobalSearchPresented = false
+
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [deckA.id]
+        appState.activeDeckId = deckA.id
         appState.globalSearchText = ""
         await settle(250)
-        XCTAssertEqual(appState.sidebarSelection, .deck(deckA.id))
-        XCTAssertFalse(appState.isGlobalSearchPresented)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        XCTAssertEqual(appState.compactDecksNavPath, [deckA.id])
 
-        // Delete active deck -> regular sidebar must fall back cleanly to `.today` (not `.allDecks`).
+        // Delete active deck -> stays on `.decks` tab (never bounces to `.today`),
+        // prunes deleted deck from nav path, and clears activeDeckId.
         await appState.deleteDeck(id: deckA.id)
         await settle(150)
-        XCTAssertEqual(appState.sidebarSelection, .today)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        XCTAssertTrue(appState.compactDecksNavPath.isEmpty)
+        XCTAssertNil(appState.activeDeckId)
+    }
+
+    // MARK: - PR #326 Regression & Large-Collection Invariant Tests
+
+    @MainActor
+    func testLargeCollectionRootTabViewFourTabsNoOverflowAndBadgeCap() async throws {
+        // 1. Unit assertions for RootTabView.formatDueBadge capping.
+        XCTAssertNil(RootTabView.formatDueBadge(0))
+        XCTAssertNil(RootTabView.formatDueBadge(-5))
+        XCTAssertEqual(RootTabView.formatDueBadge(1), "1")
+        XCTAssertEqual(RootTabView.formatDueBadge(99), "99")
+        XCTAssertEqual(RootTabView.formatDueBadge(100), "99+")
+        XCTAssertEqual(RootTabView.formatDueBadge(1964), "99+")
+
+        // 2. Seed realistic 188-deck / 1,420-due-card large collection and verify fast seeding.
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let seedStart = CFAbsoluteTimeGetCurrent()
+        try await RemApp.seedLargeUITestFixture(store: store)
+        let seedElapsed = CFAbsoluteTimeGetCurrent() - seedStart
+        XCTAssertLessThan(seedElapsed, 5.0, "Large fixture seeding took \(seedElapsed)s (expected fast single-tx import)")
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        appState.collapsedDeckPaths = []
+        await appState.refreshAll()
+        appState.selectedTab = .today
+
+        XCTAssertEqual(appState.decks.count, 188, "Large fixture should seed 188 nested decks")
+        XCTAssertEqual(appState.todaySummary?.totalDue, 1420, "Large fixture should have 1,420 due cards (>1,000)")
+        XCTAssertEqual(RootTabView.formatDueBadge(Int(appState.todaySummary?.totalDue ?? 0)), "99+")
+
+        // 3. Render RootTabView across compact and regular viewports (including iPad Portrait)
+        //    and assert strictly 4 static tabs, zero dynamic deck tabs, zero More overflow, and capped badge.
+        let viewports: [RenderViewport] = [
+            .iphone,
+            .duoPortrait,
+            .ipadPortrait,
+            .ipadLandscape,
+        ]
+        for viewport in viewports {
+            let image = try await renderAndInspectWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 320
+            ) { context, _ in
+                let tabControllers = context.allViewControllers().compactMap { $0 as? UITabBarController }
+                XCTAssertFalse(
+                    tabControllers.isEmpty,
+                    "\(viewport.name): expected hosted UITabBarController inside RootTabView"
+                )
+                for tabController in tabControllers {
+                    XCTAssertEqual(
+                        tabController.tabs.count,
+                        4,
+                        "\(viewport.name): RootTabView with 188 decks must strictly have 4 tabs (found \(tabController.tabs.count))"
+                    )
+                    let tabTitles = tabController.tabs.map(\.title)
+                    XCTAssertEqual(
+                        tabTitles.prefix(3),
+                        ["Today", "Decks", "Stats"],
+                        "\(viewport.name): first 3 tabs must be Today, Decks, Stats"
+                    )
+                    let todayTab = tabController.tabs.first
+                    XCTAssertEqual(
+                        todayTab?.badgeValue,
+                        "99+",
+                        "\(viewport.name): Today tab badge must be capped at '99+' for 1,420 due cards"
+                    )
+                    let barItems = tabController.tabBar.items ?? []
+                    XCTAssertLessThanOrEqual(
+                        barItems.count,
+                        4,
+                        "\(viewport.name): UITabBar item count must never exceed 4 (found \(barItems.count))"
+                    )
+                    XCTAssertFalse(
+                        barItems.contains { ($0.title ?? "").localizedCaseInsensitiveContains("More") },
+                        "\(viewport.name): UITabBar must never show a 'More' overflow tab"
+                    )
+                    for item in barItems {
+                        if let badge = item.badgeValue {
+                            XCTAssertEqual(badge, "99+", "\(viewport.name): unexpected uncapped badge '\(badge)'")
+                        }
+                    }
+                }
+            }
+            _ = try inspectRenderedImage(image, expectedSize: viewport.size, label: "LargeRootTabView(\(viewport.name))")
+            exportScreenshotIfConfigured(image, filename: "large-root-\(viewport.name)-light.png")
+        }
+    }
+
+    @MainActor
+    func testDeckTreeBuilderPrecomputedCountsAndLargeTreeLatency() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await RemApp.seedLargeUITestFixture(store: store)
+        let summary = try await store.getTodaySummary()
+        XCTAssertEqual(summary.decks.count, 188)
+
+        let roots = DeckTreeBuilder.build(from: summary.decks)
+        XCTAssertEqual(roots.count, 4, "Expected 4 top-level roots (Anatomy, Physiology, Pharmacology, Systems)")
+
+        let anatomyRoot = try XCTUnwrap(roots.first { $0.path == "Anatomy" })
+        XCTAssertEqual(anatomyRoot.subtreeDeckCount, 87)
+        XCTAssertEqual(anatomyRoot.subdeckCount, 86)
+        XCTAssertEqual(anatomyRoot.dueCount, 720)
+
+        let greysNode = try XCTUnwrap(anatomyRoot.children.first { $0.path == "Anatomy::Greys" })
+        XCTAssertEqual(greysNode.subtreeDeckCount, 43)
+        XCTAssertEqual(greysNode.subdeckCount, 42)
+        XCTAssertEqual(greysNode.dueCount, 360)
+
+        let greysBackNode = try XCTUnwrap(greysNode.children.first { $0.path == "Anatomy::Greys::back" })
+        XCTAssertEqual(greysBackNode.subtreeDeckCount, 7)
+        XCTAssertEqual(greysBackNode.subdeckCount, 6)
+        XCTAssertEqual(greysBackNode.dueCount, 60)
+
+        let greysMuscles = try XCTUnwrap(greysBackNode.children.first { $0.path == "Anatomy::Greys::back::muscles" })
+        XCTAssertEqual(greysMuscles.subtreeDeckCount, 1)
+        XCTAssertEqual(greysMuscles.subdeckCount, 0)
+        XCTAssertEqual(greysMuscles.dueCount, 10)
+
+        // Verify duplicate leaf names under separate parents coexist cleanly.
+        let netterMuscles = try XCTUnwrap(
+            DeckTreeBuilder.flatten(roots, collapsed: []).first { $0.path == "Anatomy::Netter::back::muscles" }
+        )
+        XCTAssertEqual(netterMuscles.label, "muscles")
+        XCTAssertNotEqual(netterMuscles.id, greysMuscles.id)
+
+        // Verify virtual folder nodes (node.deck == nil) have subtreeDeckCount == subdeckCount.
+        let virtualSummaries = [
+            DeckSummaryDto(
+                id: "d1",
+                name: "VirtualRoot::Branch::LeafA",
+                color: "#5a47e8",
+                totalCards: 5,
+                dueCount: 2,
+                newDueCount: 1,
+                masteredRatio: 0.0,
+                desiredRetention: 0.9
+            ),
+            DeckSummaryDto(
+                id: "d2",
+                name: "VirtualRoot::Branch::LeafB",
+                color: "#5a47e8",
+                totalCards: 7,
+                dueCount: 3,
+                newDueCount: 2,
+                masteredRatio: 0.0,
+                desiredRetention: 0.9
+            ),
+        ]
+        let virtualRoots = DeckTreeBuilder.build(from: virtualSummaries)
+        let virtualRoot = try XCTUnwrap(virtualRoots.first)
+        XCTAssertNil(virtualRoot.deck)
+        XCTAssertEqual(virtualRoot.subtreeDeckCount, 2)
+        XCTAssertEqual(virtualRoot.subdeckCount, 2)
+        XCTAssertEqual(virtualRoot.subtreeDeckIds.count, 2)
+
+        // Latency budget: 50 full build + flatten passes on 188 nested decks must average < 50ms/pass.
+        let iterations = 50
+        let start = CFAbsoluteTimeGetCurrent()
+        var totalFlattened = 0
+        for _ in 0..<iterations {
+            let built = DeckTreeBuilder.build(from: summary.decks)
+            let flat = DeckTreeBuilder.flatten(built, collapsed: [])
+            totalFlattened += flat.count
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        let avgMs = elapsedMs / Double(iterations)
+        XCTAssertEqual(totalFlattened, 188 * iterations)
+        XCTAssertLessThan(
+            avgMs,
+            50.0,
+            "DeckTreeBuilder build+flatten on 188 decks averaged \(String(format: "%.2f", avgMs))ms (budget < 50ms)"
+        )
+    }
+
+    @MainActor
+    func testDeckDetailViewNoSearchControllerInlineFilterAndNoDuplicateSubtitle() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await RemApp.seedLargeUITestFixture(store: store)
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        await appState.refreshAll()
+
+        let parentDeck = try XCTUnwrap(appState.decks.first { $0.name == "Anatomy::Greys::back" })
+        let leafDeck = try XCTUnwrap(appState.decks.first { $0.name == "Anatomy::Greys::back::muscles" })
+
+        // 1. Parent deck with 0 direct cards (6 subdecks): inline filter must be HIDDEN,
+        //    and ZERO UISearchControllers may be attached inside UITabBarController.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [parentDeck.id]
+        appState.activeDeckId = parentDeck.id
+
+        for viewport in [RenderViewport.duoPortrait, RenderViewport.ipadPortrait] {
+            _ = try await renderAndInspectWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 360
+            ) { context, image in
+                let attachedSearchControllers = context.allViewControllers().compactMap { $0.navigationItem.searchController }
+                XCTAssertTrue(
+                    attachedSearchControllers.isEmpty,
+                    "DeckDetailView(0-direct-cards, \(viewport.name)): must never attach UISearchController inside UITabBarController"
+                )
+                let searchBars = context.inspector.views(ofType: UISearchBar.self)
+                XCTAssertTrue(
+                    searchBars.isEmpty,
+                    "DeckDetailView(0-direct-cards, \(viewport.name)): inline card filter must stay hidden when deck has 0 direct cards (found \(searchBars.count))"
+                )
+                // Match the metadata subtitle pattern ("60 cards ·" / "60 due") rather than
+                // the body note "All 60 cards live in the subdecks above."
+                let textBoxes = context.inspector.recognizedTextBoxes(in: image)
+                let duplicateSubtitles = textBoxes.filter { box in
+                    box.text.localizedCaseInsensitiveContains("60 cards")
+                        && box.text.localizedCaseInsensitiveContains("60 due")
+                }
+                XCTAssertLessThanOrEqual(
+                    duplicateSubtitles.count,
+                    1,
+                    "DeckDetailView(0-direct-cards, \(viewport.name)): duplicate subtitle rendered \(duplicateSubtitles.count) times"
+                )
+            }
+        }
+
+        // 2. Leaf deck with 10 direct cards on regular widths < 960pt (duoPortrait 669pt & ipadPortrait 834pt):
+        //    ZERO UISearchController attached, inline RemNativeSearchBar visible (count == 1),
+        //    and no duplicate subtitle.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [leafDeck.id]
+        appState.activeDeckId = leafDeck.id
+
+        for viewport in [RenderViewport.duoPortrait, RenderViewport.ipadPortrait] {
+            _ = try await renderAndInspectWithHostingController(
+                RootTabView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 360
+            ) { context, image in
+                let attachedSearchControllers = context.allViewControllers().compactMap { $0.navigationItem.searchController }
+                XCTAssertTrue(
+                    attachedSearchControllers.isEmpty,
+                    "DeckDetailView(leaf, \(viewport.name)): must never attach UISearchController inside UITabBarController"
+                )
+                let searchBars = context.inspector.views(ofType: UISearchBar.self)
+                XCTAssertEqual(
+                    searchBars.count,
+                    1,
+                    "DeckDetailView(leaf, \(viewport.name)): expected 1 inline RemNativeSearchBar for direct cards (found \(searchBars.count))"
+                )
+                let textBoxes = context.inspector.recognizedTextBoxes(in: image)
+                let subtitleMatches = textBoxes.filter { $0.text.localizedCaseInsensitiveContains("10 cards") }
+                XCTAssertLessThanOrEqual(
+                    subtitleMatches.count,
+                    1,
+                    "DeckDetailView(leaf, \(viewport.name)): summary metadata subtitle rendered \(subtitleMatches.count) times"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testTodayViewRendersLargeCollectionLazilyWithoutHang() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await RemApp.seedLargeUITestFixture(store: store)
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        appState.collapsedDeckPaths = []
+        await appState.refreshAll()
+        XCTAssertEqual(appState.decks.count, 188)
+
+        for viewport in [RenderViewport.iphone, RenderViewport.ipadPortrait, RenderViewport.ipadLandscape] {
+            let start = CFAbsoluteTimeGetCurrent()
+            let lightImg = await renderWithHostingController(
+                TodayView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 250
+            )
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            XCTAssertLessThan(
+                elapsed,
+                5.0,
+                "TodayView(\(viewport.name)) with 188 expanded decks took \(String(format: "%.2f", elapsed))s (possible eager layout/shadow hang)"
+            )
+
+            let darkImg = await renderWithHostingController(
+                TodayView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 250
+            )
+            let lightLum = try inspectRenderedImage(lightImg, expectedSize: viewport.size, label: "LargeTodayView(\(viewport.name),light)")
+            let darkLum = try inspectRenderedImage(darkImg, expectedSize: viewport.size, label: "LargeTodayView(\(viewport.name),dark)")
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+            exportScreenshotIfConfigured(lightImg, filename: "large-today-\(viewport.name)-light.png")
+        }
+    }
+
+    @MainActor
+    func testAppStateNavigationInvariantsAndRegularSearchFocus() async throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = RemStore.nowMs()
+        let parent = try await store.createDeck(name: "Bio", color: "#1e9b5e", nowMs: now - 300)
+        let childA = try await store.createDeck(name: "Bio::Cells", color: "#1e9b5e", nowMs: now - 200)
+        let childB = try await store.createDeck(name: "Bio::Genetics", color: "#1e9b5e", nowMs: now - 100)
+        _ = try await store.createCard(deckId: childA.id, front: "Powerhouse?", back: "Mitochondria", tags: ["bio"], nowMs: now - 50)
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        await appState.refreshAll()
+
+        // 1. triggerKeyboardSelectTab(.decks) stays on .decks without teleporting activeDeckId or navPath.
+        appState.selectedTab = .today
+        appState.activeDeckId = nil
+        appState.compactDecksNavPath = []
+        appState.triggerKeyboardSelectTab(.decks)
+        XCTAssertEqual(appState.selectedTab, .decks)
+        XCTAssertNil(appState.activeDeckId)
+        XCTAssertTrue(appState.compactDecksNavPath.isEmpty)
+
+        // 2. Width sync preserves current tab across all 4 tabs.
+        for tab: RemTab in [.today, .decks, .stats, .search] {
+            appState.selectedTab = tab
+            appState.syncForRegularWidth()
+            XCTAssertEqual(appState.selectedTab, tab, "syncForRegularWidth must preserve \(tab)")
+            appState.syncForCompactWidth()
+            XCTAssertEqual(appState.selectedTab, tab, "syncForCompactWidth must preserve \(tab)")
+        }
+
+        // 3. Popping DecksView navPath back to root keeps selectedTab == .decks.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [childA.id]
+        appState.activeDeckId = childA.id
+        appState.compactDecksNavPath = []
+        XCTAssertEqual(appState.selectedTab, .decks)
+
+        // 4. Deleting a deck while on .decks keeps selectedTab == .decks and prunes deleted references.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [parent.id, childB.id]
+        appState.activeDeckId = childB.id
+        await appState.deleteDeck(id: childB.id)
+        XCTAssertEqual(appState.selectedTab, .decks, "deleteDeck must not kick user off .decks tab")
+        XCTAssertEqual(appState.compactDecksNavPath, [parent.id])
+        XCTAssertNil(appState.activeDeckId)
+
+        // 5. Deleting a deck tree while on .decks also keeps selectedTab == .decks.
+        appState.selectedTab = .decks
+        appState.compactDecksNavPath = [parent.id, childA.id]
+        appState.activeDeckId = childA.id
+        await appState.deleteDeckTree(path: "Bio")
+        XCTAssertEqual(appState.selectedTab, .decks, "deleteDeckTree must not kick user off .decks tab")
+        XCTAssertTrue(appState.compactDecksNavPath.isEmpty)
+        XCTAssertNil(appState.activeDeckId)
+
+        // 6. SearchView focuses on .regular width (no horizontalSizeClass != .regular guard).
+        let searchDeck = try await store.createDeck(name: "Systems::Rust", color: "#5a47e8", nowMs: now)
+        _ = try await store.createCard(deckId: searchDeck.id, front: "Pin<P>?", back: "Pinned memory.", tags: ["rust"], nowMs: now + 1)
+        await appState.refreshAll()
+
+        XCTAssertTrue(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: true))
+        XCTAssertFalse(SearchView.shouldAutoFocusOnTabReturn(navPathIsEmpty: false))
+
+        let tokenBefore = appState.searchFocusRequestToken
+        appState.triggerKeyboardSearch()
+        XCTAssertEqual(appState.selectedTab, .search)
+        XCTAssertEqual(appState.searchFocusRequestToken, tokenBefore + 1)
+        XCTAssertTrue(
+            SearchView.shouldConsumeSearchFocus(
+                selectedTab: appState.selectedTab,
+                pendingToken: appState.searchFocusRequestToken,
+                handledToken: tokenBefore
+            )
+        )
+
+        // Host SearchView directly in a key window on regular width and confirm UISearchBar acquires focus.
+        let regularSize = RenderViewport.ipadPortrait.size
+        let hostController = UIHostingController(
+            rootView: SearchView(appState: appState)
+                .environment(\.horizontalSizeClass, .regular)
+                .environment(\.verticalSizeClass, .regular)
+        )
+        hostController.traitOverrides.horizontalSizeClass = .regular
+        hostController.traitOverrides.verticalSizeClass = .regular
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: regularSize))
+        window.frame = CGRect(origin: .zero, size: regularSize)
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        window.rootViewController = hostController
+        window.makeKeyAndVisible()
+        defer {
+            hostController.view.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(350))
+        window.layoutIfNeeded()
+
+        let inspector = ViewTreeInspector(root: window)
+        let searchBars = inspector.views(ofType: UISearchBar.self)
+        let searchBar = try XCTUnwrap(searchBars.first, "SearchView on regular width must render RemNativeSearchBar")
+        XCTAssertTrue(
+            searchBar.isFirstResponder || searchBar.searchTextField.isFirstResponder,
+            "SearchView on regular width should auto-focus its UISearchBar after triggerKeyboardSearch()"
+        )
     }
 }
 
