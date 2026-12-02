@@ -44,12 +44,6 @@ final class NativeUXSweepTests: XCTestCase {
             horizontalSizeClass: .compact,
             verticalSizeClass: .regular
         )
-
-        static let extendedIPadMatrix: [SweepViewport] = [
-            .ipad13Landscape,
-            .ipadSplitHalf,
-            .ipadSlideOver,
-        ]
     }
 
     private func makeTempStore() throws -> (URL, RemStore) {
@@ -58,7 +52,12 @@ final class NativeUXSweepTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dbPath = dir.appendingPathComponent("collection.sqlite3").path
         let store = try RemStore(dbPath: dbPath, credentialStore: InMemoryCredentialStore())
-        addTeardownBlock {
+        addTeardownBlock { @MainActor [weak store] in
+            // Allow UIKit/SwiftUI teardown and cancelled `.task` closures to release
+            // AppState/RemStore before unlinking SQLite files in `dir`.
+            for _ in 0..<40 where store != nil {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
             try? FileManager.default.removeItem(at: dir)
         }
         return (dir, store)
@@ -161,6 +160,7 @@ final class NativeUXSweepTests: XCTestCase {
         contentSizeCategory: UIContentSizeCategory = .large,
         dynamicTypeSize: DynamicTypeSize = .large,
         settleMs: UInt64 = 240,
+        renderScale: CGFloat = 1.0,
         inspect: ((UIViewController, UIView, UIImage) throws -> Void)? = nil
     ) async throws -> UIImage {
         let wrapped = view
@@ -193,6 +193,8 @@ final class NativeUXSweepTests: XCTestCase {
             controller.view.endEditing(true)
             window.isHidden = true
             window.rootViewController = nil
+            window.windowScene = nil
+            CATransaction.flush()
         }
 
         controller.view.frame = CGRect(origin: .zero, size: viewport.size)
@@ -203,7 +205,7 @@ final class NativeUXSweepTests: XCTestCase {
         window.layoutIfNeeded()
 
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 2.0
+        format.scale = renderScale
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: viewport.size, format: format)
         let image = renderer.image { ctx in
@@ -521,8 +523,15 @@ final class NativeUXSweepTests: XCTestCase {
 
     // MARK: - 2. Extended iPad 13" Landscape & Split View / Slide Over Matrix
 
+    private var isExportingScreenshots: Bool {
+        guard let dirPath = ProcessInfo.processInfo.environment["REM_RENDER_SCREENSHOT_DIR"] else {
+            return false
+        }
+        return !dirPath.isEmpty
+    }
+
     @MainActor
-    func testIPad13LandscapeAndSplitViewLayoutInvariants() async throws {
+    private func assertExtendedIPadLayoutInvariants(for viewport: SweepViewport) async throws {
         let (_, store) = try makeTempStore()
         let now = RemStore.nowMs()
 
@@ -562,145 +571,165 @@ final class NativeUXSweepTests: XCTestCase {
         appState.selectedTab = .today
         appState.activeDeckId = rustDeck.id
 
-        for viewport in SweepViewport.extendedIPadMatrix {
-            // 1. RootTabView (light & dark): 4 static tabs, no overflow, no clipping.
-            let rootLight = try await hostAndInspect(
-                RootTabView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .light,
-                settleMs: 260
-            ) { controller, rootView, _ in
-                self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "RootTabView")
-                let tabControllers = self.allViewControllers(from: controller).compactMap { $0 as? UITabBarController }
-                for tabController in tabControllers {
-                    XCTAssertEqual(
-                        tabController.tabs.count,
-                        4,
-                        "\(viewport.name): RootTabView must strictly expose 4 static tabs"
-                    )
-                    let items = tabController.tabBar.items ?? []
-                    XCTAssertLessThanOrEqual(items.count, 4, "\(viewport.name): UITabBar must not overflow")
-                    XCTAssertFalse(
-                        items.contains { ($0.title ?? "").localizedCaseInsensitiveContains("More") },
-                        "\(viewport.name): UITabBar must never show a More tab"
-                    )
-                }
-            }
-            let rootDark = try await hostAndInspect(
-                RootTabView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .dark,
-                settleMs: 240
-            )
-            let rootLightLum = try inspectImageNonEmpty(rootLight, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),light)")
-            let rootDarkLum = try inspectImageNonEmpty(rootDark, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),dark)")
-            XCTAssertGreaterThan(rootLightLum, rootDarkLum + 30, "\(viewport.name): RootTabView light/dark separation")
-            exportScreenshotIfConfigured(rootLight, filename: "sweep-root-\(viewport.name)-light.png")
+        let exportScale: CGFloat = isExportingScreenshots ? 2.0 : 1.0
 
-            // 2. DecksView (master-detail on iPad regular, stack on Split View / Slide Over compact).
-            let decksLight = try await hostAndInspect(
-                DecksView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .light,
-                settleMs: 260
-            ) { _, rootView, _ in
-                self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DecksView")
-            }
-            let decksDark = try await hostAndInspect(
-                DecksView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .dark,
-                settleMs: 240
-            )
-            let decksLightLum = try inspectImageNonEmpty(decksLight, expectedSize: viewport.size, label: "DecksView(\(viewport.name),light)")
-            let decksDarkLum = try inspectImageNonEmpty(decksDark, expectedSize: viewport.size, label: "DecksView(\(viewport.name),dark)")
-            XCTAssertGreaterThan(decksLightLum, decksDarkLum + 30, "\(viewport.name): DecksView light/dark separation")
-            exportScreenshotIfConfigured(decksLight, filename: "sweep-decks-\(viewport.name)-light.png")
-
-            // 3. DeckDetailView.
-            let detailLight = try await hostAndInspect(
-                NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
-                viewport: viewport,
-                interfaceStyle: .light,
-                settleMs: 260
-            ) { _, rootView, _ in
-                self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DeckDetailView")
-            }
-            let detailDark = try await hostAndInspect(
-                NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
-                viewport: viewport,
-                interfaceStyle: .dark,
-                settleMs: 240
-            )
-            let detailLightLum = try inspectImageNonEmpty(detailLight, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),light)")
-            let detailDarkLum = try inspectImageNonEmpty(detailDark, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),dark)")
-            XCTAssertGreaterThan(detailLightLum, detailDarkLum + 30)
-
-            // 4. SearchView: assert readable-measure alignment on iPad 13" landscape (no 1,366pt full-bleed bar).
-            appState.globalSearchText = "Rust"
-            let searchLight = try await hostAndInspect(
-                SearchView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .light,
-                settleMs: 260
-            ) { _, rootView, _ in
-                self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "SearchView")
-                if viewport.name == SweepViewport.ipad13Landscape.name {
-                    let searchBars = self.visibleSubviews(in: rootView).compactMap { $0 as? UISearchBar }
-                    for bar in searchBars {
-                        let barFrame = bar.convert(bar.bounds, to: rootView)
-                        guard barFrame.width > 10 else { continue }
-                        XCTAssertLessThanOrEqual(
-                            barFrame.width,
-                            RemLayout.contentMeasure + 80.0,
-                            "SearchView(\(viewport.name)): UISearchBar stretched to \(barFrame.width)pt (expected readable measure <= \(RemLayout.contentMeasure + 80.0)pt)"
-                        )
-                    }
-                }
-            }
-            let searchDark = try await hostAndInspect(
-                SearchView(appState: appState),
-                viewport: viewport,
-                interfaceStyle: .dark,
-                settleMs: 240
-            )
-            let searchLightLum = try inspectImageNonEmpty(searchLight, expectedSize: viewport.size, label: "SearchView(\(viewport.name),light)")
-            let searchDarkLum = try inspectImageNonEmpty(searchDark, expectedSize: viewport.size, label: "SearchView(\(viewport.name),dark)")
-            XCTAssertGreaterThan(searchLightLum, searchDarkLum + 30)
-            exportScreenshotIfConfigured(searchLight, filename: "sweep-search-\(viewport.name)-light.png")
-            appState.globalSearchText = ""
-
-            // 5. TodayView, SettingsView, StatsView.
-            for (label, viewBuilder) in [
-                ("TodayView", AnyView(TodayView(appState: appState))),
-                ("SettingsView", AnyView(SettingsView(appState: appState, showsDoneButton: true))),
-                ("StatsView", AnyView(StatsView(appState: appState))),
-            ] {
-                let lightImg = try await hostAndInspect(
-                    viewBuilder,
-                    viewport: viewport,
-                    interfaceStyle: .light,
-                    settleMs: 240
-                ) { _, rootView, _ in
-                    self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: label)
-                }
-                let darkImg = try await hostAndInspect(
-                    viewBuilder,
-                    viewport: viewport,
-                    interfaceStyle: .dark,
-                    settleMs: 220
+        // 1. RootTabView (light & dark): 4 static tabs, no overflow, no clipping.
+        let rootLight = try await hostAndInspect(
+            RootTabView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .light,
+            settleMs: 260,
+            renderScale: exportScale
+        ) { controller, rootView, _ in
+            self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "RootTabView")
+            let tabControllers = self.allViewControllers(from: controller).compactMap { $0 as? UITabBarController }
+            for tabController in tabControllers {
+                XCTAssertEqual(
+                    tabController.tabs.count,
+                    4,
+                    "\(viewport.name): RootTabView must strictly expose 4 static tabs"
                 )
-                let lightLum = try inspectImageNonEmpty(lightImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),light)")
-                let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),dark)")
-                XCTAssertGreaterThan(lightLum, darkLum + 30, "\(label)(\(viewport.name)): light/dark luminance delta")
+                let items = tabController.tabBar.items ?? []
+                XCTAssertLessThanOrEqual(items.count, 4, "\(viewport.name): UITabBar must not overflow")
+                XCTAssertFalse(
+                    items.contains { ($0.title ?? "").localizedCaseInsensitiveContains("More") },
+                    "\(viewport.name): UITabBar must never show a More tab"
+                )
             }
         }
+        let rootDark = try await hostAndInspect(
+            RootTabView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .dark,
+            settleMs: 240
+        )
+        let rootLightLum = try inspectImageNonEmpty(rootLight, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),light)")
+        let rootDarkLum = try inspectImageNonEmpty(rootDark, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),dark)")
+        XCTAssertGreaterThan(rootLightLum, rootDarkLum + 30, "\(viewport.name): RootTabView light/dark separation")
+        exportScreenshotIfConfigured(rootLight, filename: "sweep-root-\(viewport.name)-light.png")
+
+        // 2. DecksView (master-detail on iPad regular, stack on Split View / Slide Over compact).
+        let decksLight = try await hostAndInspect(
+            DecksView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .light,
+            settleMs: 260,
+            renderScale: exportScale
+        ) { _, rootView, _ in
+            self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DecksView")
+        }
+        let decksDark = try await hostAndInspect(
+            DecksView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .dark,
+            settleMs: 240
+        )
+        let decksLightLum = try inspectImageNonEmpty(decksLight, expectedSize: viewport.size, label: "DecksView(\(viewport.name),light)")
+        let decksDarkLum = try inspectImageNonEmpty(decksDark, expectedSize: viewport.size, label: "DecksView(\(viewport.name),dark)")
+        XCTAssertGreaterThan(decksLightLum, decksDarkLum + 30, "\(viewport.name): DecksView light/dark separation")
+        exportScreenshotIfConfigured(decksLight, filename: "sweep-decks-\(viewport.name)-light.png")
+
+        // 3. DeckDetailView.
+        let detailLight = try await hostAndInspect(
+            NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
+            viewport: viewport,
+            interfaceStyle: .light,
+            settleMs: 260
+        ) { _, rootView, _ in
+            self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DeckDetailView")
+        }
+        let detailDark = try await hostAndInspect(
+            NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
+            viewport: viewport,
+            interfaceStyle: .dark,
+            settleMs: 240
+        )
+        let detailLightLum = try inspectImageNonEmpty(detailLight, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),light)")
+        let detailDarkLum = try inspectImageNonEmpty(detailDark, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),dark)")
+        XCTAssertGreaterThan(detailLightLum, detailDarkLum + 30)
+
+        // 4. SearchView: assert readable-measure alignment on iPad 13" landscape (no 1,366pt full-bleed bar).
+        appState.globalSearchText = "Rust"
+        let searchLight = try await hostAndInspect(
+            SearchView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .light,
+            settleMs: 260,
+            renderScale: exportScale
+        ) { _, rootView, _ in
+            self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "SearchView")
+            if viewport.name == SweepViewport.ipad13Landscape.name {
+                let searchBars = self.visibleSubviews(in: rootView).compactMap { $0 as? UISearchBar }
+                for bar in searchBars {
+                    let barFrame = bar.convert(bar.bounds, to: rootView)
+                    guard barFrame.width > 10 else { continue }
+                    XCTAssertLessThanOrEqual(
+                        barFrame.width,
+                        RemLayout.contentMeasure + 80.0,
+                        "SearchView(\(viewport.name)): UISearchBar stretched to \(barFrame.width)pt (expected readable measure <= \(RemLayout.contentMeasure + 80.0)pt)"
+                    )
+                }
+            }
+        }
+        let searchDark = try await hostAndInspect(
+            SearchView(appState: appState),
+            viewport: viewport,
+            interfaceStyle: .dark,
+            settleMs: 240
+        )
+        let searchLightLum = try inspectImageNonEmpty(searchLight, expectedSize: viewport.size, label: "SearchView(\(viewport.name),light)")
+        let searchDarkLum = try inspectImageNonEmpty(searchDark, expectedSize: viewport.size, label: "SearchView(\(viewport.name),dark)")
+        XCTAssertGreaterThan(searchLightLum, searchDarkLum + 30)
+        exportScreenshotIfConfigured(searchLight, filename: "sweep-search-\(viewport.name)-light.png")
+        appState.globalSearchText = ""
+
+        // 5. TodayView, SettingsView, StatsView.
+        for (label, viewBuilder) in [
+            ("TodayView", AnyView(TodayView(appState: appState))),
+            ("SettingsView", AnyView(SettingsView(appState: appState, showsDoneButton: true))),
+            ("StatsView", AnyView(StatsView(appState: appState))),
+        ] {
+            let lightImg = try await hostAndInspect(
+                viewBuilder,
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 240
+            ) { _, rootView, _ in
+                self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: label)
+            }
+            let darkImg = try await hostAndInspect(
+                viewBuilder,
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 220
+            )
+            let lightLum = try inspectImageNonEmpty(lightImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),light)")
+            let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),dark)")
+            XCTAssertGreaterThan(lightLum, darkLum + 30, "\(label)(\(viewport.name)): light/dark luminance delta")
+        }
+    }
+
+    @MainActor
+    func testIPad13LandscapeLayoutInvariants() async throws {
+        try await assertExtendedIPadLayoutInvariants(for: .ipad13Landscape)
+    }
+
+    @MainActor
+    func testIPadSplitHalfLayoutInvariants() async throws {
+        try await assertExtendedIPadLayoutInvariants(for: .ipadSplitHalf)
+    }
+
+    @MainActor
+    func testIPadSlideOverLayoutInvariants() async throws {
+        try await assertExtendedIPadLayoutInvariants(for: .ipadSlideOver)
     }
 
     // MARK: - 3. Dynamic Type (.accessibilityExtraLarge) Layout Invariants
 
     @MainActor
-    func testDynamicTypeAccessibilityExtraLargeNoClippingOrOverlap() async throws {
+    private func assertDynamicTypeAccessibilityExtraLargeNoClippingOrOverlap(
+        for viewport: SweepViewport
+    ) async throws {
         let (_, store) = try makeTempStore()
         let now = RemStore.nowMs()
 
@@ -718,81 +747,90 @@ final class NativeUXSweepTests: XCTestCase {
         appState.collapsedDeckPaths = []
         await appState.refreshAll()
 
-        let dynamicViewports: [SweepViewport] = [.iphone, .ipadPortrait]
-        for viewport in dynamicViewports {
-            let screens: [(String, AnyView)] = [
-                ("TodayView", AnyView(TodayView(appState: appState))),
-                ("DecksView", AnyView(DecksView(appState: appState))),
-                ("DeckDetailView", AnyView(NavigationStack { DeckDetailView(appState: appState, deckId: deck.id) })),
-                ("QuickCaptureSheet", AnyView(QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: nil, onSaved: nil))),
-                ("SettingsView", AnyView(SettingsView(appState: appState, showsDoneButton: true))),
-                ("PremiumPaywallSheet", AnyView(PremiumPaywallSheet(appState: appState))),
-            ]
+        let screens: [(String, AnyView)] = [
+            ("TodayView", AnyView(TodayView(appState: appState))),
+            ("DecksView", AnyView(DecksView(appState: appState))),
+            ("DeckDetailView", AnyView(NavigationStack { DeckDetailView(appState: appState, deckId: deck.id) })),
+            ("QuickCaptureSheet", AnyView(QuickCaptureSheet(appState: appState, initialDeckId: deck.id, editingCard: nil, onSaved: nil))),
+            ("SettingsView", AnyView(SettingsView(appState: appState, showsDoneButton: true))),
+            ("PremiumPaywallSheet", AnyView(PremiumPaywallSheet(appState: appState))),
+        ]
 
-            for (name, view) in screens {
-                let image = try await hostAndInspect(
-                    view,
-                    viewport: viewport,
-                    interfaceStyle: .light,
-                    contentSizeCategory: .accessibilityExtraLarge,
-                    dynamicTypeSize: .accessibility2,
-                    settleMs: 260
-                ) { _, rootView, _ in
-                    self.assertNoHorizontalClipping(
-                        in: rootView,
-                        viewport: viewport,
-                        context: "DynamicType-AXL.\(name)"
-                    )
-                }
-                _ = try inspectImageNonEmpty(
-                    image,
-                    expectedSize: viewport.size,
-                    label: "DynamicType-AXL.\(name)(\(viewport.name))"
-                )
-            }
-
-            // ReviewScreen under Accessibility Extra Large: verify zero clipping and non-overlapping header vs dock.
-            let reviewImg = try await hostAndInspect(
-                ReviewScreen(appState: appState, deckId: deck.id),
+        for (name, view) in screens {
+            let image = try await hostAndInspect(
+                view,
                 viewport: viewport,
                 interfaceStyle: .light,
                 contentSizeCategory: .accessibilityExtraLarge,
                 dynamicTypeSize: .accessibility2,
-                settleMs: 320
+                settleMs: 260
             ) { _, rootView, _ in
                 self.assertNoHorizontalClipping(
                     in: rootView,
                     viewport: viewport,
-                    context: "DynamicType-AXL.ReviewScreen"
+                    context: "DynamicType-AXL.\(name)"
                 )
-                let views = self.visibleSubviews(in: rootView)
-                if let navBar = views.compactMap({ $0 as? UINavigationBar }).first {
-                    let navFrame = navBar.convert(navBar.bounds, to: rootView)
-                    let bottomButtons = views
-                        .compactMap { $0 as? UIButton }
-                        .map { $0.convert($0.bounds, to: rootView) }
-                        .filter { $0.minY > viewport.size.height * 0.5 && $0.height >= 36 }
-                    for btnFrame in bottomButtons {
-                        XCTAssertGreaterThanOrEqual(
-                            btnFrame.minY,
-                            navFrame.maxY,
-                            "DynamicType-AXL.ReviewScreen(\(viewport.name)): bottom dock button overlapped nav bar"
-                        )
-                        XCTAssertLessThanOrEqual(
-                            btnFrame.maxY,
-                            viewport.size.height + 2.0,
-                            "DynamicType-AXL.ReviewScreen(\(viewport.name)): bottom dock button clipped below viewport"
-                        )
-                    }
-                }
             }
             _ = try inspectImageNonEmpty(
-                reviewImg,
+                image,
                 expectedSize: viewport.size,
-                label: "DynamicType-AXL.ReviewScreen(\(viewport.name))"
+                label: "DynamicType-AXL.\(name)(\(viewport.name))"
             )
-            exportScreenshotIfConfigured(reviewImg, filename: "sweep-axl-review-\(viewport.name).png")
         }
+
+        // ReviewScreen under Accessibility Extra Large: verify zero clipping and non-overlapping header vs dock.
+        let exportScale: CGFloat = isExportingScreenshots ? 2.0 : 1.0
+        let reviewImg = try await hostAndInspect(
+            ReviewScreen(appState: appState, deckId: deck.id),
+            viewport: viewport,
+            interfaceStyle: .light,
+            contentSizeCategory: .accessibilityExtraLarge,
+            dynamicTypeSize: .accessibility2,
+            settleMs: 320,
+            renderScale: exportScale
+        ) { _, rootView, _ in
+            self.assertNoHorizontalClipping(
+                in: rootView,
+                viewport: viewport,
+                context: "DynamicType-AXL.ReviewScreen"
+            )
+            let views = self.visibleSubviews(in: rootView)
+            if let navBar = views.compactMap({ $0 as? UINavigationBar }).first {
+                let navFrame = navBar.convert(navBar.bounds, to: rootView)
+                let bottomButtons = views
+                    .compactMap { $0 as? UIButton }
+                    .map { $0.convert($0.bounds, to: rootView) }
+                    .filter { $0.minY > viewport.size.height * 0.5 && $0.height >= 36 }
+                for btnFrame in bottomButtons {
+                    XCTAssertGreaterThanOrEqual(
+                        btnFrame.minY,
+                        navFrame.maxY,
+                        "DynamicType-AXL.ReviewScreen(\(viewport.name)): bottom dock button overlapped nav bar"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        btnFrame.maxY,
+                        viewport.size.height + 2.0,
+                        "DynamicType-AXL.ReviewScreen(\(viewport.name)): bottom dock button clipped below viewport"
+                    )
+                }
+            }
+        }
+        _ = try inspectImageNonEmpty(
+            reviewImg,
+            expectedSize: viewport.size,
+            label: "DynamicType-AXL.ReviewScreen(\(viewport.name))"
+        )
+        exportScreenshotIfConfigured(reviewImg, filename: "sweep-axl-review-\(viewport.name).png")
+    }
+
+    @MainActor
+    func testDynamicTypeAccessibilityExtraLargeCompactIPhoneNoClippingOrOverlap() async throws {
+        try await assertDynamicTypeAccessibilityExtraLargeNoClippingOrOverlap(for: .iphone)
+    }
+
+    @MainActor
+    func testDynamicTypeAccessibilityExtraLargeRegularIPadNoClippingOrOverlap() async throws {
+        try await assertDynamicTypeAccessibilityExtraLargeNoClippingOrOverlap(for: .ipadPortrait)
     }
 
     // MARK: - 4. Shared Extension & Widget Surface Render Smoke Checks
