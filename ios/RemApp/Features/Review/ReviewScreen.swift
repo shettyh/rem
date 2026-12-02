@@ -96,7 +96,6 @@ struct ReviewScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .remToastOverlay(appState: appState, enabled: editingCard == nil && !showCardInfo, bottomPadding: 12)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if viewState?.current != nil {
                     progressBar
@@ -107,6 +106,11 @@ struct ReviewScreen: View {
                     bottomDock(viewState: viewState)
                 }
             }
+            .remToastOverlay(
+                appState: appState,
+                enabled: editingCard == nil && !showCardInfo,
+                bottomPadding: viewState?.current != nil ? 92 : 16
+            )
             .background(RemColor.bg.ignoresSafeArea())
             .background {
                 reviewKeyboardShortcuts
