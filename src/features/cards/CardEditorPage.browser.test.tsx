@@ -42,9 +42,9 @@ describe('CardEditorPage', () => {
     front.focus()
     await userEvent.type(front, 'Capital of France')
     const tagsInput = screen.getByRole('textbox', { name: 'Tags', exact: true })
-    await userEvent.type(tagsInput, 'geography,')
+    await userEvent.fill(tagsInput, 'geography,')
     await expect.element(screen.getByRole('button', { name: 'Remove tag geography' })).toBeVisible()
-    await userEvent.type(tagsInput, 'capitals')
+    await userEvent.fill(tagsInput, 'capitals')
     await expect.element(tagsInput).toHaveValue('capitals')
     await userEvent.click(screen.getByText('Save card'))
 
@@ -272,7 +272,9 @@ describe('CardEditorPage', () => {
 
     await expect.element(screen.getByRole('button', { name: '+ ownership' })).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '+ ownership' }))
-    await userEvent.type(screen.getByRole('textbox', { name: 'Tags', exact: true }), 'basics{Enter}')
+    const tagsInput = screen.getByRole('textbox', { name: 'Tags', exact: true })
+    await userEvent.fill(tagsInput, 'basics')
+    await userEvent.type(tagsInput, '{Enter}')
     await expect.element(screen.getByRole('button', { name: 'Remove tag basics' })).toBeVisible()
 
     await userEvent.click(screen.getByText('Save card'))

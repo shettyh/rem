@@ -5084,15 +5084,40 @@ final class RemAppTests: XCTestCase {
                 // Transition to State 2: Reveal answer by triggering ReviewScreen's Space keyboard shortcut
                 let triggered = inspectorBefore.triggerKeyCommand(input: " ", from: context.controller)
                 XCTAssertTrue(triggered, "ReviewScreen(\(viewport.name)): failed to trigger Space reveal shortcut")
-                await context.settle(380)
 
-                // Keep toast active in case auto-dismiss fired
-                if appState.toastMessage == nil {
-                    appState.toastMessage = toastText
-                    await context.settle(220)
+                // Poll until async `studyReveal` FFI installs grade shortcuts ("1"..."4") and
+                // the spring transition finishes rendering the 4-button grade dock.
+                for _ in 0..<20 {
+                    await context.settle(120)
+                    let keyInputs = Set(context.inspector.findKeyCommands(from: context.controller).map(\.1.input))
+                    if keyInputs.contains("1") && keyInputs.contains("4") {
+                        break
+                    }
                 }
+                await context.settle(350)
 
-                let revealedImage = context.captureImage()
+                // Keep toast active in case auto-dismiss fired, and retry capture briefly if
+                // SwiftUI's reveal spring transition is still completing on a loaded CI runner.
+                var revealedImage = context.captureImage()
+                var inspectorAfter = context.inspector
+                var textBoxesAfter: [(text: String, frame: CGRect)] = []
+                for attempt in 0..<8 {
+                    if appState.toastMessage == nil {
+                        appState.toastMessage = toastText
+                        await context.settle(220)
+                    }
+                    revealedImage = context.captureImage()
+                    inspectorAfter = context.inspector
+                    textBoxesAfter = inspectorAfter.recognizedTextBoxes(in: revealedImage)
+                    let hasAgain = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Again") != nil
+                    let hasEasy = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Easy") != nil
+                    if hasAgain && hasEasy {
+                        break
+                    }
+                    if attempt < 7 {
+                        await context.settle(250)
+                    }
+                }
                 _ = try self.inspectRenderedImage(
                     revealedImage,
                     expectedSize: viewport.size,
@@ -5103,8 +5128,6 @@ final class RemAppTests: XCTestCase {
                     filename: "review-toast-revealed-\(viewport.name)-\(styleName).png"
                 )
 
-                let inspectorAfter = context.inspector
-                let textBoxesAfter = inspectorAfter.recognizedTextBoxes(in: revealedImage)
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
                 let toastAfter = try findToastFrame(in: inspectorAfter, textBoxes: textBoxesAfter, phase: "revealed")
 

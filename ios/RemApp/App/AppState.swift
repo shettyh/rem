@@ -57,11 +57,16 @@ struct DeckEditRequest: Identifiable {
 @Observable
 @MainActor
 final class AppState {
+    nonisolated static var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.arguments.contains("--uitesting")
+    }
+
     let store: RemStore
     let storeKit = StoreKitManager()
     private let authManager = AuthSessionManager()
     private let pokeClient = SyncPokeClient()
-    private let enableLivePokeClient = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    private let enableLivePokeClient = !AppState.isRunningUnderTests
     private var isSceneActive: Bool = false
     private var pendingPokeSeq: UInt64?
 
@@ -453,12 +458,14 @@ final class AppState {
             if !fetchedDecks.isEmpty || status.signedIn {
                 self.hasDismissedOnboarding = true
             }
-            await store.publishSharedSnapshots(
-                summary: summary,
-                decks: fetchedDecks,
-                defaultDeckId: defaultCaptureDeckId,
-                reloadWidgets: enableLivePokeClient
-            )
+            if !ProcessInfo.processInfo.arguments.contains("--uitesting") {
+                await store.publishSharedSnapshots(
+                    summary: summary,
+                    decks: fetchedDecks,
+                    defaultDeckId: defaultCaptureDeckId,
+                    reloadWidgets: enableLivePokeClient
+                )
+            }
             await rescheduleReminder()
             reconcilePokeConnection()
         } catch {
@@ -491,12 +498,14 @@ final class AppState {
                     self.compactDecksNavPath = pruned
                 }
             }
-            await store.publishSharedSnapshots(
-                summary: summary,
-                decks: fetchedDecks,
-                defaultDeckId: defaultCaptureDeckId,
-                reloadWidgets: enableLivePokeClient
-            )
+            if !ProcessInfo.processInfo.arguments.contains("--uitesting") {
+                await store.publishSharedSnapshots(
+                    summary: summary,
+                    decks: fetchedDecks,
+                    defaultDeckId: defaultCaptureDeckId,
+                    reloadWidgets: enableLivePokeClient
+                )
+            }
         } catch {
             // Best-effort background refresh; keep last-known snapshot on error.
         }

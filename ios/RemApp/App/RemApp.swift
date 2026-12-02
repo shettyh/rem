@@ -156,6 +156,7 @@ struct RemApp: App {
                 defaults.removeObject(forKey: "rem.ios.appearance")
                 defaults.removeObject(forKey: "rem.ios.cardTextSize")
                 defaults.removeObject(forKey: "rem.ios.hapticsEnabled")
+                defaults.removeObject(forKey: "rem.ios.reminderEnabled")
                 let state = AppState(store: store)
                 state.collapsedDeckPaths = []
                 if shouldSeedFixture || shouldSeedLargeFixture || isEmptyDB {
@@ -187,7 +188,7 @@ struct RemApp: App {
                 state.selectedTab = .decks
             }
             self.appState = state
-            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            if !AppState.isRunningUnderTests {
                 state.startStoreKitListener()
                 Task {
                     await state.ingestPendingShareCaptures(refreshIfChanged: false)

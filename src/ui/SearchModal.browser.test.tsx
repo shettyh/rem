@@ -267,7 +267,7 @@ test('search error surfaces Retry button and recovers cleanly', async () => {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
   const input = page.getByRole('combobox', { name: 'Search all cards' })
   await expect.element(input).toBeVisible()
-  await userEvent.type(input.element(), 'Ownership')
+  await userEvent.fill(input, 'Ownership')
 
   await expect.element(page.getByRole('alert')).toHaveTextContent('Search failed. Please try again.')
   await page.getByRole('button', { name: 'Retry' }).click()
