@@ -288,6 +288,7 @@ jobs:
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 120
 
+          xcrun simctl terminate "$UDID" com.shettyh.rem || true
           xcodebuild test-without-building \
             -project ios/Rem.xcodeproj \
             -scheme RemApp \
@@ -321,6 +322,7 @@ jobs:
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 120
 
+          xcrun simctl terminate "$UDID" com.shettyh.rem || true
           xcodebuild test-without-building \
             -project ios/Rem.xcodeproj \
             -scheme RemApp \

@@ -83,6 +83,27 @@ final class RemAppUITests: XCTestCase {
         return nil
     }
 
+    private func dismissKeyboardIfPresent(in app: XCUIApplication) {
+        guard app.keyboards.firstMatch.exists else { return }
+        for label in ["Search", "Done", "Return", "Hide keyboard", "Dismiss"] {
+            let key = app.keyboards.buttons[label].firstMatch
+            if key.exists && key.isHittable {
+                key.tap()
+                return
+            }
+        }
+        let searchField = app.searchFields.firstMatch
+        if searchField.exists && elementHasKeyboardFocus(searchField) {
+            searchField.typeText("\n")
+            return
+        }
+        if app.scrollViews.firstMatch.exists {
+            app.scrollViews.firstMatch.swipeDown()
+        } else if app.collectionViews.firstMatch.exists {
+            app.collectionViews.firstMatch.swipeDown()
+        }
+    }
+
     private func tapPrimaryTab(
         in app: XCUIApplication,
         identifier: String,
@@ -90,11 +111,16 @@ final class RemAppUITests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        var dismissedKeyboard = false
         let deadline = Date().addingTimeInterval(Self.uiTimeout)
         while Date() < deadline {
             if let element = primaryTabElement(in: app, identifier: identifier, label: label) {
                 element.tap()
                 return
+            }
+            if !dismissedKeyboard && app.keyboards.firstMatch.exists {
+                dismissedKeyboard = true
+                dismissKeyboardIfPresent(in: app)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }
@@ -116,6 +142,7 @@ final class RemAppUITests: XCTestCase {
             ("tab.stats", "Stats"),
             ("tab.search", "Search"),
         ]
+        var dismissedKeyboard = false
         for tab in requiredTabs {
             let deadline = Date().addingTimeInterval(Self.uiTimeout)
             var found = false
@@ -123,6 +150,10 @@ final class RemAppUITests: XCTestCase {
                 if primaryTabElement(in: app, identifier: tab.id, label: tab.label) != nil {
                     found = true
                     break
+                }
+                if !dismissedKeyboard && app.keyboards.firstMatch.exists {
+                    dismissedKeyboard = true
+                    dismissKeyboardIfPresent(in: app)
                 }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             }
