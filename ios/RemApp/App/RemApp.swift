@@ -52,6 +52,14 @@ struct RemApp: App {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
             }
+            CommandGroup(after: .importExport) {
+                Button("Sync Now") {
+                    guard let appState else { return }
+                    Task { await appState.syncNow(silent: false) }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(appState?.canTriggerGlobalShortcuts != true || appState?.isSyncing == true)
+            }
             CommandGroup(after: .textEditing) {
                 Button("Quick Search") {
                     appState?.triggerKeyboardSearch()
@@ -59,24 +67,11 @@ struct RemApp: App {
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
 
-                Button("Filter Deck") {
-                    appState?.triggerDeckFilterFocus()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(appState?.canTriggerGlobalShortcuts != true || appState?.activeDeckId == nil)
-
                 Button("Find in Collection") {
                     appState?.triggerKeyboardSearch()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(appState?.canTriggerGlobalShortcuts != true)
-
-                Button("Sync Now") {
-                    guard let appState else { return }
-                    Task { await appState.syncNow(silent: false) }
-                }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(appState?.canTriggerGlobalShortcuts != true || appState?.isSyncing == true)
             }
             CommandGroup(after: .sidebar) {
                 Button("Today") {

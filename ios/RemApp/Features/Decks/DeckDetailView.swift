@@ -180,6 +180,18 @@ struct DeckDetailView: View {
                 isPresented: $isFilterPresented
             )
         )
+        .background {
+            if snapshot.shouldShowSearchBar {
+                Button("Filter Deck") {
+                    isFilterPresented = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(!appState.canTriggerGlobalShortcuts)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .onChange(of: appState.deckFilterFocusRequestToken) { _, _ in
             guard snapshot.shouldShowSearchBar, appState.activeDeckId == deckId else { return }
             isFilterPresented = true
