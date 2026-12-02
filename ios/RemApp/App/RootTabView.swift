@@ -68,7 +68,6 @@ struct RootTabView: View {
         }) {
             SettingsView(appState: appState, showsDoneButton: true)
                 .presentationSizing(.form)
-                .presentationBackground(RemColor.groupedBg)
                 .remToastOverlay(appState: appState, enabled: true, bottomPadding: 16)
                 .preferredColorScheme(appState.appearance.colorScheme)
         }
@@ -86,6 +85,7 @@ struct RemSettingsToolbarButton: View {
         } label: {
             Image(systemName: "gearshape")
         }
+        .tint(.primary)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("toolbar.settingsButton")
     }
@@ -97,9 +97,11 @@ private struct AdaptiveTabBarChromeModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content
+                .tabViewStyle(.sidebarAdaptable)
                 .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             content
+                .tabViewStyle(.sidebarAdaptable)
         }
     }
 }

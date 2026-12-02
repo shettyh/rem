@@ -228,7 +228,7 @@ struct StatsView: View {
             }
             .background(RemColor.groupedBg.ignoresSafeArea())
             .navigationTitle("Stats")
-            .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.decks.isEmpty {
@@ -265,7 +265,7 @@ struct StatsView: View {
                                     : "line.3.horizontal.decrease.circle.fill"
                             )
                         }
-                        .tint(selectedDeckId == nil ? nil : RemColor.accent)
+                        .tint(selectedDeckId == nil ? .primary : RemColor.accent)
                         .accessibilityLabel("Filter stats by deck")
                         .accessibilityValue(selectedDeckName)
                         .accessibilityIdentifier("stats.deckFilterMenu")
@@ -339,27 +339,13 @@ struct StatsView: View {
         let message = isFiltered
             ? "Try a longer range or another deck."
             : "Complete reviews to start tracking your recall rate and daily momentum."
-        return RemCardSurface(padding: 28) {
-            VStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(RemColor.bgInset)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "chart.bar")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(RemColor.muted)
-                }
-                Text(title)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(RemColor.text)
+        return RemCardSurface(padding: 16) {
+            ContentUnavailableView {
+                Label(title, systemImage: "chart.bar")
+            } description: {
                 Text(message)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(RemColor.muted)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
         }
         .accessibilityIdentifier("stats.emptyHistoryCard")
     }

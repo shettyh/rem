@@ -3,6 +3,7 @@ import UIKit
 
 struct SearchView: View {
     @Bindable var appState: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var navPath: [String] = []
     @State private var isSearchFocused: Bool = false
     @State private var isViewVisible: Bool = false
@@ -24,26 +25,24 @@ struct SearchView: View {
                 immediateSearchToken: submitToken,
                 isActive: isViewVisible && appState.selectedTab == .search
             )
+            .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    RemNativeSearchBar(
-                        text: $appState.globalSearchText,
-                        isFocused: $isSearchFocused,
-                        prompt: "Search decks, cards, tags…",
-                        showsCancelButtonWhenFocused: true,
-                        onSubmit: {
-                            submitToken &+= 1
-                        }
-                    )
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-
-                    Divider().overlay(RemColor.border)
-                }
-                .background(RemColor.groupedBg)
+                RemNativeSearchBar(
+                    text: $appState.globalSearchText,
+                    isFocused: $isSearchFocused,
+                    prompt: "Search decks, cards, tags…",
+                    showsCancelButtonWhenFocused: false,
+                    onSubmit: {
+                        submitToken &+= 1
+                    }
+                )
+                .padding(.horizontal, horizontalSizeClass == .regular ? 12 : 10)
+                .padding(.vertical, 4)
+                .remReadableMeasure(RemLayout.contentMeasure)
+                .accessibilityIdentifier("search.barContainer")
             }
             .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     RemSettingsToolbarButton(appState: appState)
@@ -307,12 +306,10 @@ struct SearchResultsContent: View {
                                 )
                             }
                         } header: {
-                            Text("Jump to deck")
+                            Text("Jump to Deck")
                         } footer: {
                             Text("Search across all decks, cards, tags, and rationale.")
                         }
-                        .listRowBackground(RemColor.surface)
-                        .listRowSeparatorTint(RemColor.border)
                     } else {
                         if !filteredItems.isEmpty {
                             let searchHasSubdecks = filteredItems.contains { $0.hasSubdecks }
@@ -332,8 +329,6 @@ struct SearchResultsContent: View {
                                     Text(footer)
                                 }
                             }
-                            .listRowBackground(RemColor.surface)
-                            .listRowSeparatorTint(RemColor.border)
                         }
 
                         if isSearchPending || searchError != nil || !cardEntries.isEmpty {
@@ -380,14 +375,10 @@ struct SearchResultsContent: View {
                                     Text(footer)
                                 }
                             }
-                            .listRowBackground(RemColor.surface)
-                            .listRowSeparatorTint(RemColor.border)
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .background(RemColor.groupedBg)
                 .remReadableListMargins()
             }
         }

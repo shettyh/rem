@@ -69,11 +69,18 @@ final class AppState {
     var showSettingsSheet: Bool = false
     var globalSearchText: String = ""
     var searchFocusRequestToken: Int = 0
+    var deckFilterFocusRequestToken: Int = 0
     var activeDeckId: String?
     var compactDecksNavPath: [String] = []
+    var selectedDeckIdInDecksTab: String?
 
     func openSettings() {
         showSettingsSheet = true
+    }
+
+    func triggerDeckFilterFocus() {
+        guard canTriggerGlobalShortcuts, activeDeckId != nil else { return }
+        deckFilterFocusRequestToken &+= 1
     }
 
     func deckExists(_ deckId: String) -> Bool {
@@ -87,6 +94,9 @@ final class AppState {
     /// pruning any deleted deck references without switching tabs.
     func syncForRegularWidth() {
         pruneStaleDeckNavigation()
+        if selectedDeckIdInDecksTab == nil, let topId = compactDecksNavPath.last, deckExists(topId) {
+            selectedDeckIdInDecksTab = topId
+        }
     }
 
     /// Preserves the active tab and deck navigation path when transitioning to
@@ -94,12 +104,18 @@ final class AppState {
     /// pruning any deleted deck references without switching tabs.
     func syncForCompactWidth() {
         pruneStaleDeckNavigation()
+        if compactDecksNavPath.isEmpty, let selectedId = selectedDeckIdInDecksTab, deckExists(selectedId) {
+            compactDecksNavPath = [selectedId]
+        }
     }
 
     private func pruneStaleDeckNavigation() {
         guard !isLoading else { return }
         if let activeDeckId, !deckExists(activeDeckId) {
             self.activeDeckId = nil
+        }
+        if let selectedId = selectedDeckIdInDecksTab, !deckExists(selectedId) {
+            self.selectedDeckIdInDecksTab = nil
         }
         if !compactDecksNavPath.isEmpty {
             let pruned = compactDecksNavPath.filter { deckExists($0) }
@@ -408,6 +424,9 @@ final class AppState {
             if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
                 self.activeDeckId = nil
             }
+            if let selectedId = self.selectedDeckIdInDecksTab, !validDeckIds.contains(selectedId) {
+                self.selectedDeckIdInDecksTab = nil
+            }
             if !self.compactDecksNavPath.isEmpty {
                 let pruned = self.compactDecksNavPath.filter { validDeckIds.contains($0) }
                 if pruned.count != self.compactDecksNavPath.count {
@@ -462,6 +481,9 @@ final class AppState {
             let validDeckIds = Set(fetchedDecks.map(\.id))
             if let activeDeckId = self.activeDeckId, !validDeckIds.contains(activeDeckId) {
                 self.activeDeckId = nil
+            }
+            if let selectedId = self.selectedDeckIdInDecksTab, !validDeckIds.contains(selectedId) {
+                self.selectedDeckIdInDecksTab = nil
             }
             if !self.compactDecksNavPath.isEmpty {
                 let pruned = self.compactDecksNavPath.filter { validDeckIds.contains($0) }
@@ -1805,6 +1827,9 @@ final class AppState {
             if activeDeckId == id {
                 activeDeckId = nil
             }
+            if selectedDeckIdInDecksTab == id {
+                selectedDeckIdInDecksTab = nil
+            }
             compactDecksNavPath.removeAll { $0 == id }
             await refreshAll()
             showToast("Deck deleted")
@@ -1822,6 +1847,9 @@ final class AppState {
             let deletedSet = Set(deletedIds)
             if let activeDeckId, deletedSet.contains(activeDeckId) {
                 self.activeDeckId = nil
+            }
+            if let selectedId = selectedDeckIdInDecksTab, deletedSet.contains(selectedId) {
+                self.selectedDeckIdInDecksTab = nil
             }
             compactDecksNavPath.removeAll { deletedSet.contains($0) }
             await refreshAll()

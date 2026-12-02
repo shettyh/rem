@@ -97,8 +97,8 @@ struct ShareCaptureView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
-                        .foregroundStyle(RemSharedColor.muted)
+                    Button("Cancel", role: .cancel, action: onCancel)
+                        .foregroundStyle(.primary)
                         .disabled(model.isSaving || model.didSave)
                         .keyboardShortcut(.escape, modifiers: [])
                 }

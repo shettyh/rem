@@ -4858,19 +4858,19 @@ final class RemAppTests: XCTestCase {
             ) { context, image in
                 let inspector = context.inspector
 
-                // 1. DeckDetailView uses an inline RemNativeSearchBar (NOT .searchable / UISearchController)
-                //    so UINavigationItem.searchController is NEVER attached inside UITabBarController
-                //    (prevents iOS 26/27 -[_UIAssertionBase _invalidate] crash).
+                // 1. DeckDetailView uses native `.searchable` when the deck has direct cards,
+                //    attaching at most 1 native UISearchController in the detail column.
                 let attachedSearchControllers = context.allViewControllers().compactMap { $0.navigationItem.searchController }
-                XCTAssertTrue(
-                    attachedSearchControllers.isEmpty,
-                    "DeckDetail in RootTabView(\(viewport.name)): found \(attachedSearchControllers.count) UISearchController(s) attached to navigationItem inside UITabBarController"
+                XCTAssertEqual(
+                    attachedSearchControllers.count,
+                    1,
+                    "DeckDetail in RootTabView(\(viewport.name)): expected 1 native UISearchController when deck has direct cards (found \(attachedSearchControllers.count))"
                 )
                 let searchBars = inspector.views(ofType: UISearchBar.self)
                 XCTAssertEqual(
                     searchBars.count,
                     1,
-                    "DeckDetail in RootTabView(\(viewport.name)): expected exactly 1 inline card filter UISearchBar when deck has direct cards (found \(searchBars.count))"
+                    "DeckDetail in RootTabView(\(viewport.name)): expected exactly 1 card filter UISearchBar when deck has direct cards (found \(searchBars.count))"
                 )
 
                 // 2. Detail list cards sit cleanly inside safe area and never clip outside viewport.
@@ -4895,12 +4895,16 @@ final class RemAppTests: XCTestCase {
                     "DeckDetail in RootTabView(\(viewport.name)): expected visible Raft cards inside detail safe area"
                 )
 
-                // 2b. Verify no duplicate summary subtitle on regular widths (especially < 960pt).
-                let subtitleMatches = textBoxes.filter { $0.text.localizedCaseInsensitiveContains("3 cards") }
+                // 2b. Verify no duplicate summary subtitle in the detail pane (excluding the floating sidebar column).
+                let detailSubtitleMatches = textBoxes.filter { box in
+                    box.text.localizedCaseInsensitiveContains("3 cards")
+                        && box.text.localizedCaseInsensitiveContains("3 due")
+                        && box.frame.minX >= detailFrameInRoot.minX + detailSafeLeading - 2.0
+                }
                 XCTAssertLessThanOrEqual(
-                    subtitleMatches.count,
+                    detailSubtitleMatches.count,
                     1,
-                    "DeckDetail in RootTabView(\(viewport.name)): summary metadata subtitle rendered \(subtitleMatches.count) times (duplicate subtitle regression)"
+                    "DeckDetail in RootTabView(\(viewport.name)): summary metadata subtitle rendered \(detailSubtitleMatches.count) times in detail pane"
                 )
 
                 // 3. On wide regular viewports (>= 900pt), the prominent Study action renders directly
@@ -6583,11 +6587,12 @@ final class RemAppTests: XCTestCase {
             }
         }
 
-        // 2. Leaf deck with 10 direct cards on regular widths < 960pt (duoPortrait 669pt & ipadPortrait 834pt):
-        //    ZERO UISearchController attached, inline RemNativeSearchBar visible (count == 1),
-        //    and no duplicate subtitle.
+        // 2. Leaf deck with 10 direct cards on regular widths (duoPortrait 669pt & ipadPortrait 834pt):
+        //    native .searchable attaches 1 UISearchController + 1 UISearchBar, and no duplicate
+        //    subtitle inside the detail pane (excluding the adjacent NavigationSplitView sidebar).
         appState.selectedTab = .decks
         appState.compactDecksNavPath = [leafDeck.id]
+        appState.selectedDeckIdInDecksTab = leafDeck.id
         appState.activeDeckId = leafDeck.id
 
         for viewport in [RenderViewport.duoPortrait, RenderViewport.ipadPortrait] {
@@ -6598,22 +6603,26 @@ final class RemAppTests: XCTestCase {
                 settleMs: 360
             ) { context, image in
                 let attachedSearchControllers = context.allViewControllers().compactMap { $0.navigationItem.searchController }
-                XCTAssertTrue(
-                    attachedSearchControllers.isEmpty,
-                    "DeckDetailView(leaf, \(viewport.name)): must never attach UISearchController inside UITabBarController"
+                XCTAssertEqual(
+                    attachedSearchControllers.count,
+                    1,
+                    "DeckDetailView(leaf, \(viewport.name)): expected 1 native UISearchController for direct cards (found \(attachedSearchControllers.count))"
                 )
                 let searchBars = context.inspector.views(ofType: UISearchBar.self)
                 XCTAssertEqual(
                     searchBars.count,
                     1,
-                    "DeckDetailView(leaf, \(viewport.name)): expected 1 inline RemNativeSearchBar for direct cards (found \(searchBars.count))"
+                    "DeckDetailView(leaf, \(viewport.name)): expected 1 native search bar for direct cards (found \(searchBars.count))"
                 )
                 let textBoxes = context.inspector.recognizedTextBoxes(in: image)
-                let subtitleMatches = textBoxes.filter { $0.text.localizedCaseInsensitiveContains("10 cards") }
+                let subtitleMatches = textBoxes.filter { box in
+                    box.text.localizedCaseInsensitiveContains("10 cards")
+                        && box.text.localizedCaseInsensitiveContains("10 due")
+                }
                 XCTAssertLessThanOrEqual(
                     subtitleMatches.count,
                     1,
-                    "DeckDetailView(leaf, \(viewport.name)): summary metadata subtitle rendered \(subtitleMatches.count) times"
+                    "DeckDetailView(leaf, \(viewport.name)): summary metadata subtitle rendered \(subtitleMatches.count) times in detail pane"
                 )
             }
         }

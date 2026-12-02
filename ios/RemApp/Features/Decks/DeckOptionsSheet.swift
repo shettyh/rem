@@ -104,14 +104,13 @@ struct DeckOptionsSheet: View {
                 studyAndSiblingsSection
                 dangerZoneSection
             }
-            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            .background(RemColor.groupedBg)
-            .navigationTitle("Deck options")
+            .navigationTitle("Deck Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .foregroundStyle(.primary)
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -174,7 +173,7 @@ struct DeckOptionsSheet: View {
                         .buttonStyle(.plain)
                         .contentShape(Circle())
                         .hoverEffect(.highlight)
-                        .accessibilityLabel("Color \(hex)")
+                        .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
@@ -199,8 +198,6 @@ struct DeckOptionsSheet: View {
 
             personalizedSchedulingRow
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var personalizedSchedulingRow: some View {
@@ -278,8 +275,6 @@ struct DeckOptionsSheet: View {
                 }
             }
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var newCardsSection: some View {
@@ -315,8 +310,6 @@ struct DeckOptionsSheet: View {
         } footer: {
             Text("Space-separated intervals a new card steps through before graduating.")
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var lapsesSection: some View {
@@ -370,8 +363,6 @@ struct DeckOptionsSheet: View {
                 Text("Suspend").tag(LeechActionDto.suspend)
             }
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var studyAndSiblingsSection: some View {
@@ -400,8 +391,6 @@ struct DeckOptionsSheet: View {
         } header: {
             Text("Study & Siblings")
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var dangerZoneSection: some View {
@@ -417,7 +406,6 @@ struct DeckOptionsSheet: View {
         } footer: {
             Text(deleteCopy.message)
         }
-        .listRowBackground(RemColor.surface)
     }
 
     // MARK: - Helpers
