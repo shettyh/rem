@@ -36,7 +36,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 
 IOS_LIB="$ROOT_DIR/src-tauri/target/aarch64-apple-ios/$PROFILE/librem_ffi.a"
 SIM_LIB="$ROOT_DIR/src-tauri/target/aarch64-apple-ios-sim/$PROFILE/librem_ffi.a"

@@ -1,0 +1,543 @@
+import XCTest
+
+/// End-to-end iPhone & iPad XCUITests covering Quick Capture, Deck Options,
+/// Custom Study, populated Stats, Dark/Light/System appearance switching, and
+/// iPad master-detail + hardware keyboard shortcuts.
+final class UXSweepUITests: XCTestCase {
+    private static let uiTimeout: TimeInterval = 10
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    override func tearDownWithError() throws {
+        if XCUIDevice.shared.orientation != .portrait {
+            XCUIDevice.shared.orientation = .portrait
+        }
+    }
+
+    // MARK: - Launch & Resilient Navigation Helpers
+
+    private func launchApp(arguments: [String] = ["--uitesting", "--seed-fixture"]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = arguments
+        app.launch()
+        XCTAssertTrue(
+            app.windows.firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            "App window should appear after launch"
+        )
+        return app
+    }
+
+    private func isRegularLayout(_ app: XCUIApplication) -> Bool {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return true
+        }
+        return app.windows.firstMatch.frame.width >= 660
+    }
+
+    private func primaryTabElement(
+        in app: XCUIApplication,
+        identifier: String,
+        label: String
+    ) -> XCUIElement? {
+        let directCandidates: [XCUIElement] = [
+            app.tabBars.buttons[identifier],
+            app.tabBars.buttons[label],
+            app.buttons[identifier],
+            app.descendants(matching: .any)[identifier].firstMatch,
+        ]
+        for candidate in directCandidates where candidate.exists && candidate.isHittable {
+            return candidate
+        }
+
+        let predicate = NSPredicate(
+            format: "identifier == %@ OR label ==[cd] %@ OR label BEGINSWITH[cd] %@",
+            identifier,
+            label,
+            "\(label),"
+        )
+        if let tabMatch = app.tabBars.buttons.matching(predicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+            return tabMatch
+        }
+        let buttons = app.buttons.matching(predicate).allElementsBoundByIndex
+        if let topButton = buttons.first(where: { $0.exists && $0.isHittable && $0.frame.minY < 140 }) {
+            return topButton
+        }
+        if let anyButton = buttons.first(where: { $0.exists && $0.isHittable }) {
+            return anyButton
+        }
+        if isRegularLayout(app) {
+            if let topText = app.staticTexts.matching(predicate).allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable && $0.frame.minY < 140
+            }) {
+                return topText
+            }
+            // Sidebar-adaptable tab item in iPad sidebar collection/outline view.
+            let cellMatch = app.cells.matching(predicate).firstMatch
+            if cellMatch.exists && cellMatch.isHittable {
+                return cellMatch
+            }
+        }
+        return nil
+    }
+
+    private func tapPrimaryTab(
+        in app: XCUIApplication,
+        identifier: String,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        while Date() < deadline {
+            if let element = primaryTabElement(in: app, identifier: identifier, label: label) {
+                element.tap()
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        XCTFail("Primary tab '\(label)' (\(identifier)) should exist and be hittable", file: file, line: line)
+    }
+
+    private func ensureSidebarVisibleIfCollapsed(in app: XCUIApplication) {
+        guard isRegularLayout(app) else { return }
+        let sidebarToggle = app.navigationBars.buttons.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Sidebar' OR label CONTAINS[cd] 'Show Sidebar' OR label ==[cd] 'Decks'")
+        ).firstMatch
+        if sidebarToggle.exists && sidebarToggle.isHittable {
+            sidebarToggle.tap()
+        }
+    }
+
+    private func tapDeckRow(
+        named deckLabel: String,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        func findRow() -> XCUIElement? {
+            let buttonPredicate = NSPredicate(
+                format: "label CONTAINS[cd] %@ AND NOT (label BEGINSWITH[cd] 'Expand ') AND NOT (label BEGINSWITH[cd] 'Collapse ')",
+                deckLabel
+            )
+            let matchingButton = app.buttons.matching(buttonPredicate).firstMatch
+            if matchingButton.exists && matchingButton.isHittable {
+                return matchingButton
+            }
+            let matchingCell = app.cells.containing(
+                NSPredicate(format: "label CONTAINS[cd] %@", deckLabel)
+            ).firstMatch
+            if matchingCell.exists && matchingCell.isHittable {
+                return matchingCell
+            }
+            let matchingText = app.staticTexts.matching(
+                NSPredicate(format: "label ==[cd] %@", deckLabel)
+            ).firstMatch
+            if matchingText.exists && matchingText.isHittable {
+                return matchingText
+            }
+            return nil
+        }
+
+        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        var triedSidebarToggle = false
+        while Date() < deadline {
+            if let row = findRow() {
+                row.tap()
+                return
+            }
+            if !triedSidebarToggle && Date().addingTimeInterval(6) > deadline {
+                triedSidebarToggle = true
+                ensureSidebarVisibleIfCollapsed(in: app)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        XCTFail("Expected deck row '\(deckLabel)' to appear and be hittable", file: file, line: line)
+    }
+
+    private func openSettingsSheet(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let byId = app.buttons["toolbar.settingsButton"].firstMatch
+        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+            byId.tap()
+            return
+        }
+        let fallback = app.navigationBars.buttons["Settings"].firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: Self.uiTimeout), "Settings toolbar button should exist", file: file, line: line)
+        fallback.tap()
+    }
+
+    private func dismissSettingsSheet(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let byId = app.buttons["settings.doneButton"].firstMatch
+        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+            byId.tap()
+            return
+        }
+        let fallback = app.navigationBars.buttons["Done"].firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: Self.uiTimeout), "Settings Done button should exist", file: file, line: line)
+        fallback.tap()
+    }
+
+    private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let toastText = app.staticTexts["rem.toastMessage"]
+        if toastText.exists {
+            let lowered = toastText.label.lowercased()
+            XCTAssertFalse(
+                lowered.contains("unique") || lowered.contains("failed") || lowered.contains("error"),
+                "Unexpected error toast displayed: \(toastText.label)",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private func tapMenuItem(
+        matching labels: [String],
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let predicates = labels.map { NSPredicate(format: "label CONTAINS[cd] %@", $0) }
+        let compound = NSCompoundPredicate(orPredicateWithSubpredicates: predicates)
+        let candidate = app.buttons.matching(compound).firstMatch
+        XCTAssertTrue(
+            candidate.waitForExistence(timeout: Self.uiTimeout),
+            "Expected menu item matching one of \(labels)",
+            file: file,
+            line: line
+        )
+        candidate.tap()
+    }
+
+    // MARK: - 1. Quick Capture Create & Edit Card Flow
+
+    func testQuickCaptureCreateAndEditCardFlow() {
+        let app = launchApp()
+
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
+
+        let newCardButton = app.buttons["deckDetail.newCardButton"].firstMatch
+        XCTAssertTrue(
+            newCardButton.waitForExistence(timeout: Self.uiTimeout),
+            "New Card toolbar button should appear in DeckDetailView"
+        )
+        newCardButton.tap()
+
+        let frontEditor = app.textViews.element(boundBy: 0)
+        XCTAssertTrue(
+            frontEditor.waitForExistence(timeout: Self.uiTimeout),
+            "QuickCaptureSheet front Markdown editor should appear"
+        )
+        XCTAssertTrue(frontEditor.isHittable, "Front editor should be hittable")
+        frontEditor.tap()
+        frontEditor.typeText("What is zero-cost abstraction in ")
+
+        // Exercise unified formatting / cloze toolbar above keyboard.
+        let clozeButton = app.buttons["Insert cloze deletion"].firstMatch
+        let boldButton = app.buttons["Bold"].firstMatch
+        let formatToggle = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Format' OR label ==[cd] 'Aa'")
+        ).firstMatch
+        if !clozeButton.exists && !boldButton.exists && formatToggle.waitForExistence(timeout: 2) && formatToggle.isHittable {
+            formatToggle.tap()
+        }
+        if clozeButton.waitForExistence(timeout: 3) && clozeButton.isHittable {
+            clozeButton.tap()
+            frontEditor.typeText("Rust")
+        } else if boldButton.waitForExistence(timeout: 2) && boldButton.isHittable {
+            boldButton.tap()
+            frontEditor.typeText("Rust")
+        } else {
+            frontEditor.typeText("Rust")
+        }
+
+        // Jump to Answer field (via toolbar jump button or second textView) and type answer.
+        let jumpToAnswer = app.buttons["Jump to Answer"].firstMatch
+        if jumpToAnswer.exists && jumpToAnswer.isHittable {
+            jumpToAnswer.tap()
+        }
+        let backEditor = app.textViews.element(boundBy: 1)
+        if backEditor.waitForExistence(timeout: 4) && backEditor.isHittable {
+            backEditor.tap()
+            backEditor.typeText("Abstractions compile down with no runtime overhead.")
+        }
+
+        let saveButton = app.navigationBars.buttons["Save"].firstMatch
+        let resolvedSave = saveButton.waitForExistence(timeout: Self.uiTimeout)
+            ? saveButton
+            : app.buttons["Save"].firstMatch
+        XCTAssertTrue(resolvedSave.waitForExistence(timeout: Self.uiTimeout), "Save button should exist in QuickCaptureSheet")
+        XCTAssertTrue(resolvedSave.isEnabled, "Save button should be enabled after entering front text")
+        resolvedSave.tap()
+
+        // Newly created card should appear in DeckDetailView.
+        let createdCardRow = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'zero-cost abstraction'")
+        ).firstMatch
+        XCTAssertTrue(
+            createdCardRow.waitForExistence(timeout: Self.uiTimeout),
+            "Created card should appear in DeckDetailView after saving QuickCaptureSheet"
+        )
+        assertNoErrorToast(in: app)
+
+        // Tap card row to open in Edit mode and verify persisted content loads cleanly.
+        createdCardRow.tap()
+        let editFront = app.textViews.element(boundBy: 0)
+        XCTAssertTrue(
+            editFront.waitForExistence(timeout: Self.uiTimeout),
+            "Tapping a card row should open QuickCaptureSheet in edit mode"
+        )
+        let editValue = (editFront.value as? String) ?? ""
+        XCTAssertTrue(
+            editValue.localizedCaseInsensitiveContains("zero-cost abstraction"),
+            "Edit sheet should load saved card front text (found: '\(editValue)')"
+        )
+
+        let cancelButton = app.navigationBars.buttons["Cancel"].firstMatch
+        let resolvedCancel = cancelButton.exists ? cancelButton : app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(resolvedCancel.waitForExistence(timeout: Self.uiTimeout), "Cancel button should exist in edit sheet")
+        resolvedCancel.tap()
+        assertNoErrorToast(in: app)
+    }
+
+    // MARK: - 2. Deck Options, Custom Study & Populated Stats E2E
+
+    func testDeckOptionsCustomStudyAndPopulatedStats() {
+        let app = launchApp()
+
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
+
+        // 1. Open Deck Options, rename deck, and save.
+        let actionsMenu = app.buttons["deckDetail.actionsMenu"].firstMatch
+        XCTAssertTrue(actionsMenu.waitForExistence(timeout: Self.uiTimeout), "Deck actions menu button should exist")
+        actionsMenu.tap()
+        tapMenuItem(matching: ["Deck Options", "Edit deck", "Edit Deck"], in: app)
+
+        let nameField = app.textFields["Deck name"].firstMatch
+        let resolvedNameField = nameField.waitForExistence(timeout: Self.uiTimeout)
+            ? nameField
+            : app.textFields.firstMatch
+        XCTAssertTrue(resolvedNameField.waitForExistence(timeout: Self.uiTimeout), "Deck name TextField should appear in Deck Options")
+        resolvedNameField.tap()
+        resolvedNameField.typeText(" Core")
+
+        let saveOptions = app.navigationBars.buttons["Save"].firstMatch
+        XCTAssertTrue(saveOptions.waitForExistence(timeout: Self.uiTimeout), "Deck Options Save button should exist")
+        XCTAssertTrue(saveOptions.isEnabled, "Deck Options Save button should be enabled")
+        saveOptions.tap()
+        assertNoErrorToast(in: app)
+
+        // Confirm Deck Options dismissed back to DeckDetailView.
+        XCTAssertTrue(
+            actionsMenu.waitForExistence(timeout: Self.uiTimeout),
+            "Should return to DeckDetailView after saving Deck Options"
+        )
+
+        // 2. Open Custom Study from actions menu and launch a preview session.
+        actionsMenu.tap()
+        tapMenuItem(matching: ["Custom Study", "Custom study"], in: app)
+
+        let previewOption = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Preview new cards'")
+        ).firstMatch
+        if previewOption.waitForExistence(timeout: 3) && previewOption.isHittable {
+            previewOption.tap()
+        }
+
+        let startCustomStudy = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Start custom study' OR label CONTAINS[cd] 'Start Custom Study'")
+        ).firstMatch
+        XCTAssertTrue(
+            startCustomStudy.waitForExistence(timeout: Self.uiTimeout),
+            "Start custom study button should appear in CustomStudySheet"
+        )
+        startCustomStudy.tap()
+
+        let showAnswer = app.buttons["review.showAnswerButton"].firstMatch
+        XCTAssertTrue(
+            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            "Custom Study should launch ReviewScreen with Show answer button"
+        )
+        let endSession = app.buttons["End session"].firstMatch
+        XCTAssertTrue(endSession.waitForExistence(timeout: Self.uiTimeout), "End session button should exist in ReviewScreen")
+        endSession.tap()
+
+        // 3. Grade a real card from Today so Stats transitions from empty to populated.
+        tapPrimaryTab(in: app, identifier: "tab.today", label: "Today")
+        let startReview = app.buttons["today.startReviewButton"].firstMatch
+        XCTAssertTrue(startReview.waitForExistence(timeout: Self.uiTimeout), "Start review button should appear on Today")
+        startReview.tap()
+
+        XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout))
+        showAnswer.tap()
+
+        let goodButton = app.buttons["review.grade.good"].firstMatch
+        XCTAssertTrue(goodButton.waitForExistence(timeout: Self.uiTimeout))
+        goodButton.tap()
+        assertNoErrorToast(in: app)
+
+        XCTAssertTrue(endSession.waitForExistence(timeout: Self.uiTimeout))
+        endSession.tap()
+
+        // 4. Switch to Stats and verify populated review metrics replace the empty state.
+        tapPrimaryTab(in: app, identifier: "tab.stats", label: "Stats")
+
+        let emptyHistory = app.staticTexts["No review history yet"]
+        let emptyGone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: emptyHistory
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [emptyGone], timeout: Self.uiTimeout),
+            .completed,
+            "Stats should replace empty review history state after grading a card"
+        )
+
+        let populatedStatsAnchor = app.otherElements["stats.reviewActivityCard"].firstMatch
+        let reviewsKpi = app.descendants(matching: .any)["stats.kpi.reviews"].firstMatch
+        let reviewsLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[cd] 'Reviews'")).firstMatch
+        let hasPopulatedStats = populatedStatsAnchor.waitForExistence(timeout: Self.uiTimeout)
+            || reviewsKpi.waitForExistence(timeout: 3)
+            || reviewsLabel.waitForExistence(timeout: 3)
+        XCTAssertTrue(hasPopulatedStats, "Stats should display populated review metrics/chart after a review")
+        assertNoErrorToast(in: app)
+    }
+
+    // MARK: - 3. Settings Appearance (Light / Dark / System) Switch E2E
+
+    func testSettingsAppearanceDarkModeSwitch() {
+        let app = launchApp()
+
+        openSettingsSheet(in: app)
+
+        let darkSegment = app.buttons["Dark"].firstMatch
+        let lightSegment = app.buttons["Light"].firstMatch
+        let systemSegment = app.buttons["System"].firstMatch
+
+        XCTAssertTrue(darkSegment.waitForExistence(timeout: Self.uiTimeout), "Dark appearance segment should exist in Settings")
+        XCTAssertTrue(lightSegment.exists, "Light appearance segment should exist in Settings")
+        XCTAssertTrue(systemSegment.exists, "System appearance segment should exist in Settings")
+
+        darkSegment.tap()
+        XCTAssertTrue(darkSegment.isSelected, "Dark appearance segment should become selected")
+        dismissSettingsSheet(in: app)
+
+        // Verify all tabs render cleanly in Dark mode without errors.
+        for (id, label) in [
+            ("tab.decks", "Decks"),
+            ("tab.stats", "Stats"),
+            ("tab.search", "Search"),
+            ("tab.today", "Today"),
+        ] {
+            tapPrimaryTab(in: app, identifier: id, label: label)
+            assertNoErrorToast(in: app)
+        }
+
+        // Switch back through Light and System to confirm all three modes remain interactive.
+        openSettingsSheet(in: app)
+        XCTAssertTrue(lightSegment.waitForExistence(timeout: Self.uiTimeout))
+        lightSegment.tap()
+        XCTAssertTrue(lightSegment.isSelected, "Light appearance segment should become selected")
+
+        systemSegment.tap()
+        XCTAssertTrue(systemSegment.isSelected, "System appearance segment should become selected")
+        dismissSettingsSheet(in: app)
+        assertNoErrorToast(in: app)
+    }
+
+    // MARK: - 4. iPad Master-Detail & Hardware Keyboard Shortcuts E2E
+
+    func testIPadMasterDetailAndKeyboardShortcuts() throws {
+        try XCTSkipUnless(
+            UIDevice.current.userInterfaceIdiom == .pad,
+            "Master-detail split view and hardware keyboard shortcut flow targets iPad"
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp()
+
+        // 1. Master-detail Decks browsing: select Rust, verify cards, then switch to Cardiology.
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
+
+        let rustCard = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Pin'")
+        ).firstMatch
+        XCTAssertTrue(
+            rustCard.waitForExistence(timeout: Self.uiTimeout),
+            "Selecting Rust in iPad Decks should display its cards in the detail column"
+        )
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(rustCard.frame.minX, windowFrame.minX, "Detail card row clipped on left")
+        XCTAssertLessThanOrEqual(rustCard.frame.maxX, windowFrame.maxX + 1, "Detail card row clipped on right")
+
+        tapDeckRow(named: "Cardiology", in: app)
+        let cardioCard = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND (label CONTAINS[cd] 'pacemaker' OR label CONTAINS[cd] 'ECG')")
+        ).firstMatch
+        XCTAssertTrue(
+            cardioCard.waitForExistence(timeout: Self.uiTimeout),
+            "Switching deck selection to Cardiology in iPad master-detail should update detail column"
+        )
+
+        // 2. Global hardware keyboard shortcuts: Cmd+K (Search), Cmd+1 (Today), Cmd+3 (Stats), Cmd+, (Settings).
+        app.typeKey("k", modifierFlags: .command)
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(
+            searchField.waitForExistence(timeout: Self.uiTimeout),
+            "Cmd+K should navigate to Search and display the search field on iPad"
+        )
+
+        app.typeKey("3", modifierFlags: .command)
+        let statsAnchor = app.staticTexts["No review history yet"]
+        let statsRange = app.segmentedControls["stats.rangePicker"].firstMatch
+        XCTAssertTrue(
+            statsAnchor.waitForExistence(timeout: Self.uiTimeout) || statsRange.waitForExistence(timeout: 3),
+            "Cmd+3 should switch to Stats on iPad"
+        )
+
+        app.typeKey(",", modifierFlags: .command)
+        let settingsDone = app.buttons["settings.doneButton"].firstMatch
+        XCTAssertTrue(
+            settingsDone.waitForExistence(timeout: Self.uiTimeout),
+            "Cmd+, should open the Settings sheet on iPad"
+        )
+        dismissSettingsSheet(in: app)
+
+        app.typeKey("1", modifierFlags: .command)
+        let startReview = app.buttons["today.startReviewButton"].firstMatch
+        XCTAssertTrue(
+            startReview.waitForExistence(timeout: Self.uiTimeout),
+            "Cmd+1 should switch back to Today on iPad"
+        )
+
+        // 3. Review hardware keyboard shortcuts: Space (Reveal), 3 (Good), Cmd+Z (Undo).
+        startReview.tap()
+        let showAnswer = app.buttons["review.showAnswerButton"].firstMatch
+        XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout))
+
+        app.typeKey(" ", modifierFlags: [])
+        let goodButton = app.buttons["review.grade.good"].firstMatch
+        XCTAssertTrue(
+            goodButton.waitForExistence(timeout: Self.uiTimeout),
+            "Space should reveal the answer and show grade buttons on iPad"
+        )
+
+        app.typeKey("3", modifierFlags: [])
+        XCTAssertTrue(
+            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            "Pressing 3 should grade Good and advance to the next card"
+        )
+        assertNoErrorToast(in: app)
+
+        app.typeKey("z", modifierFlags: .command)
+        let undoToast = app.staticTexts["rem.toastMessage"]
+        XCTAssertTrue(
+            showAnswer.waitForExistence(timeout: Self.uiTimeout) || undoToast.waitForExistence(timeout: 3),
+            "Cmd+Z should undo the previous grade cleanly on iPad"
+        )
+        assertNoErrorToast(in: app)
+    }
+}

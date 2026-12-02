@@ -1,6 +1,6 @@
 # rem — Current State & Future Vision
 
-_Last reviewed: 2026-11-29 · post-`v1.0.0` (OS `.apkg` handoff, CJK search, universal iPad/iPhone Duo, WidgetKit, and Share Sheet)_
+_Last reviewed: 2026-12-02 · post-`v1.2.0` (iOS 18+ universal iPhone/iPad native design language, 4-tab + iPad Split View navigation, desktop native chrome, and automated UX/WebKit/XCUITest coverage)_
 
 This document is the canonical product snapshot for post-1.0 planning.
 
@@ -59,7 +59,7 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
 - **Terminal CLI:** Bundled and standalone `rem` CLI for agent/script capture, draft triage
   (`rem draft review`), `.apkg` import, cloud sync, and lightweight, scope-frozen terminal study
   (`rem study`).
-- **iOS & iPadOS app:** Universal SwiftUI app (`ios/`, iOS 17+, `TARGETED_DEVICE_FAMILY: "1,2"`)
+- **iOS & iPadOS app:** Universal SwiftUI app (`ios/`, iOS 18.0+, `TARGETED_DEVICE_FAMILY: "1,2"`)
   for iPhone, foldable iPhone Duo, and iPad, backed by `rem-core` and `rem-sync` via UniFFI
   (`src-tauri/crates/rem-ffi` packaged as `RemCore.xcframework`), with companion WidgetKit
   (`RemWidgets`) and Share Sheet (`RemShareExtension`) targets.
@@ -114,17 +114,21 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
 
 ### iOS & iPadOS app (`ios/`)
 
-- Universal SwiftUI app (`TARGETED_DEVICE_FAMILY: "1,2"`, supporting all four iPad orientations for
-  Split View / Stage Manager and foldable poses) in Quiet Paper Light/Dark themes with
-  size-class-adaptive navigation (`RootTabView` `.tabViewStyle(.sidebarAdaptable)` transitioning
-  smoothly between compact tab bar and regular sidebar/pill without dropping active review or
-  capture state across fold/unfold transitions).
-- Reading-measure caps on wide canvases (`ReviewScreen`, `TodayView`), live container-bound geometry
-  for `ImageOcclusionView`, `ImageLightboxView`, and `QuickCaptureSheet`, and hardware keyboard
-  shortcuts (`Space`, `1`–`4`, `⌘Z`, `⌘N`, `⌘K`).
-- 5-section navigation (`Today`, `Decks`, `Search`, `Stats` with 7D/30D/90D charts + 7-day forecast,
-  `Settings`), toolbar `+` Quick Capture, full-screen review, local daily reminders, JSON backup
-  import/export, direct `.apkg` / `.colpkg` OS file handoff (`CFBundleDocumentTypes` /
+- Universal SwiftUI app (`TARGETED_DEVICE_FAMILY: "1,2"`, iOS 18.0+, supporting all four iPad
+  orientations for Split View / Stage Manager and foldable poses) built with pure native Apple
+  semantic colors, materials, and iOS 26+ Liquid Glass chrome (Light/Dark/High-Contrast/Elevated
+  sheets + Quiet Paper brand accent and grade tints).
+- Unified 4-tab root shell (`Today`, `Decks`, `Stats` with 7D/30D/90D charts + 7-day forecast,
+  `Search`) with `Settings` presented in a native form-sized modal sheet (`toolbar` gear / `⌘,`),
+  plus two-column `NavigationSplitView` master-detail deck browsing inside `Decks` on iPad regular
+  widths and single-column `NavigationStack` on compact widths without dropping active review or
+  capture state across size-class transitions.
+- Reading-measure caps on wide canvases (`ReviewScreen`, `TodayView`, `SearchView`), Dynamic Type
+  scaling, live container-bound geometry for `ImageOcclusionView`, `ImageLightboxView`, and
+  `QuickCaptureSheet`, and hardware keyboard shortcuts (`Space`, `1`–`4`, `⌘Z`, `S`, `⌘N`, `⌘K`,
+  `⌘1`–`⌘4`, `⌘F`, `⌘R`, `⌘,`).
+- Toolbar `+` Quick Capture, full-screen review, local daily reminders, JSON backup import/export,
+  direct `.apkg` / `.colpkg` OS file handoff (`CFBundleDocumentTypes` /
   `UTImportedTypeDeclarations` + `.onOpenURL`), native Sign in with Apple, Google OAuth, and
   StoreKit 2 `rem Premium` subscriptions.
 - Shared App Group SQLite container (`group.com.shettyh.rem`) with safe WAL checkpoint migration,
@@ -224,8 +228,9 @@ two billing providers (Polar + StoreKit 2).
   iOS `StatsView`. *(Remaining manual item: Windows Authenticode signing when release volume
   justifies certificate cost.)*
 - **Phase 2 (Native iPad, iPhone Duo, WidgetKit & Share Sheet):** Implemented universal iPhone +
-  iPhone Duo + iPad layout (`TARGETED_DEVICE_FAMILY: "1,2"`, `.sidebarAdaptable` navigation,
-  fold/unfold continuity, all four iPad orientations, reading-measure caps, live-bounds occlusion /
+  iPhone Duo + iPad layout (`TARGETED_DEVICE_FAMILY: "1,2"`, iOS 18.0+, unified 4-tab shell +
+  iPad `NavigationSplitView` deck browser, native Apple semantic colors & Liquid Glass chrome,
+  size-class continuity, all four iPad orientations, reading-measure caps, live-bounds occlusion /
   lightbox geometry, hardware keyboard shortcuts), App Group SQLite migration
   (`group.com.shettyh.rem`), WidgetKit Home/Lock Screen widgets (`RemWidgets`), and the system Share
   Sheet capture extension (`RemShareExtension`). *(Remaining manual item: register App Group
