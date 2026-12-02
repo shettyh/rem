@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 (2026-12-02)
+
+## What's Changed
+* feat(cli): add deck create command and support images and occlusion by @shettyh in https://github.com/shettyh/rem/pull/324
+* feat(ios): modernize iPhone, iPhone Duo, and iPad UI for iOS 18+ by @shettyh in https://github.com/shettyh/rem/pull/326
+* fix(ios): resolve PR #326 navigation, crash, perf, and test regressions by @shettyh in https://github.com/shettyh/rem/pull/327
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.1.2...v1.2.0
+
 ## 1.1.2 (2026-11-30)
 
 ## What's Changed
