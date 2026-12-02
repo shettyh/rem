@@ -155,36 +155,36 @@ struct RemDueWidgetView: View {
                 .padding(.bottom, 6)
 
                 Text("New day")
-                    .font(.system(size: 14.5, weight: .bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(RemSharedColor.text)
                     .lineLimit(1)
 
                 Text("Tap to check due")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(RemSharedColor.muted)
                     .lineLimit(1)
             } else if snapshot.totalDue > 0 {
                 Text("\(snapshot.totalDue)")
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(RemSharedColor.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
                 Text(snapshot.totalDue == 1 ? "card due" : "cards due")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(RemSharedColor.muted)
 
                 Spacer(minLength: 6)
 
                 HStack(spacing: 6) {
                     Image(systemName: "play.fill")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(RemSharedColor.accent)
                         .widgetAccentable()
                     Text(smallFooterText)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(RemSharedColor.faint)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(RemSharedColor.muted)
                         .lineLimit(1)
                 }
             } else if snapshot.isCaughtUp {
@@ -199,20 +199,20 @@ struct RemDueWidgetView: View {
                 .padding(.bottom, 6)
 
                 Text("All caught up")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(RemSharedColor.text)
                     .lineLimit(1)
 
                 Text(reviewedToday > 0 ? "\(reviewedToday) reviewed today" : "Nothing due today")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(RemSharedColor.muted)
                     .lineLimit(1)
             } else {
                 Text("Quiet study")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(RemSharedColor.text)
                 Text("Open rem to add or import a deck.")
-                    .font(.system(size: 11.5))
+                    .font(.caption2)
                     .foregroundStyle(RemSharedColor.muted)
                     .lineLimit(2)
                     .padding(.top, 2)

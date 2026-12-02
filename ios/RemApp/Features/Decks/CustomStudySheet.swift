@@ -63,8 +63,6 @@ struct CustomStudySheet: View {
                 } header: {
                     Text("Mode · \(deckName)")
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
 
                 Section {
                     Stepper(value: $amount, in: 1...999) {
@@ -82,15 +80,13 @@ struct CustomStudySheet: View {
                         .font(.caption)
                         .foregroundStyle(RemColor.muted)
                 }
-                .listRowBackground(RemColor.surface)
-                .listRowSeparatorTint(RemColor.border)
 
                 Section {
                     Button {
                         onStart(CustomStudySpec(mode: mode, amount: UInt32(amount)))
                         dismiss()
                     } label: {
-                        Text("Start custom study")
+                        Text("Start Custom Study")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
@@ -104,13 +100,12 @@ struct CustomStudySheet: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(RemColor.groupedBg)
             .navigationTitle("Custom Study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .foregroundStyle(.primary)
                         .keyboardShortcut(.escape, modifiers: [])
                 }
             }

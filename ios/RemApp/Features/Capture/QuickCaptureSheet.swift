@@ -280,16 +280,17 @@ struct QuickCaptureSheet: View {
             }
         } else {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button("Cancel", role: .cancel) {
                     dismissKeyboard()
                     dismiss()
                 }
+                .foregroundStyle(.primary)
                 .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
             }
             ToolbarItem(placement: .principal) {
                 deckPickerPill
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     syncOcclusionHeaderToFront()
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
@@ -300,14 +301,15 @@ struct QuickCaptureSheet: View {
                     }
                 } label: {
                     Image(systemName: isPreview ? "pencil" : "eye")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isPreview ? RemColor.accent : RemColor.muted)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isPreview ? RemColor.accent : .primary)
                 }
                 .hoverEffect(.highlight)
                 .help(isPreview ? "Edit card (⌘P)" : "Preview card (⌘P)")
                 .accessibilityLabel(isPreview ? "Edit card" : "Preview card")
                 .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut("p", modifiers: .command) : nil)
-
+            }
+            ToolbarItem(placement: .confirmationAction) {
                 Button(isSaving ? "Saving…" : "Save") {
                     Task { await save() }
                 }
@@ -321,17 +323,16 @@ struct QuickCaptureSheet: View {
     private func occlusionStatusPill(state: ImageOcclusionEditorState) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "rectangle.dashed")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(RemColor.accent)
             Text(state.maskCount == 0 ? "Draw masks" : state.compactSummaryText)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(RemColor.text)
                 .lineLimit(1)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 5)
-        .background(RemColor.bgInset, in: Capsule())
-        .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+        .modifier(NativeToolbarPillSurfaceModifier(interactive: false))
         .accessibilityLabel(state.statusSummaryText)
     }
 
@@ -402,15 +403,13 @@ struct QuickCaptureSheet: View {
                     .fill(Color(hexString: deck.color))
                     .frame(width: 7, height: 7)
                 Text(deck.name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(RemColor.text)
                     .lineLimit(1)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 5.5)
-            .background(RemColor.bgInset)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+            .modifier(NativeToolbarPillSurfaceModifier(interactive: false))
         } else {
             Menu {
                 ForEach(appState.decks, id: \.id) { deck in
@@ -430,18 +429,16 @@ struct QuickCaptureSheet: View {
                         .fill(Color(hexString: selectedDeck?.color ?? "#5a47e8"))
                         .frame(width: 7, height: 7)
                     Text(selectedDeck?.name ?? "Select deck")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.text)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(RemColor.muted)
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5.5)
-                .background(RemColor.bgInset)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
+                .modifier(NativeToolbarPillSurfaceModifier(interactive: true))
             }
         }
     }
@@ -471,14 +468,14 @@ struct QuickCaptureSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(isOcclusionNote ? "IMAGE OCCLUSION" : (isClozeNote ? "CLOZE TEXT" : "QUESTION"))
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .tracking(0.8)
-                    .foregroundStyle(RemColor.faint)
+                    .foregroundStyle(RemColor.muted)
                 Spacer()
                 if isOcclusionNote {
                     let count = occlusionIndices.count
                     Text("\(count) \(count == 1 ? "card" : "cards")")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(RemColor.muted)
                 }
             }
@@ -488,7 +485,7 @@ struct QuickCaptureSheet: View {
             if let doc = occlusionDoc {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Optional diagram title…", text: $occlusionHeaderText)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.headline)
                         .foregroundStyle(RemColor.text)
                         .focused($isOcclusionHeaderFocused)
                         .submitLabel(.done)
@@ -577,9 +574,9 @@ struct QuickCaptureSheet: View {
                 .padding(.vertical, compactHeight ? 10 : 16)
 
             Text((isClozeNote || isOcclusionNote) ? "EXTRA (OPTIONAL)" : "ANSWER")
-                .font(.system(size: 10.5, weight: .bold))
+                .font(.caption2.weight(.bold))
                 .tracking(0.8)
-                .foregroundStyle(RemColor.faint)
+                .foregroundStyle(RemColor.muted)
                 .padding(.bottom, compactHeight ? 6 : 8)
                 .id("back")
 
@@ -640,8 +637,8 @@ struct QuickCaptureSheet: View {
                 Button(role: .destructive) {
                     showDeleteConfirm = true
                 } label: {
-                    Text("Delete card")
-                        .font(.system(size: 14, weight: .semibold))
+                    Text("Delete Card")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(RemColor.danger)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -657,12 +654,12 @@ struct QuickCaptureSheet: View {
                 ForEach(tags, id: \.self) { tag in
                     HStack(spacing: 4) {
                         Text("#\(tag)")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                         Button {
                             tags.removeAll { $0 == tag }
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .bold))
+                                .font(.caption2.weight(.bold))
                         }
                     }
                     .foregroundStyle(RemColor.muted)
@@ -675,10 +672,10 @@ struct QuickCaptureSheet: View {
 
                 HStack(spacing: 2) {
                     Text(newTagText.isEmpty ? "+" : "#")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(RemColor.faint)
                     TextField("add tag", text: $newTagText)
-                        .font(.system(size: 12.5))
+                        .font(.caption)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($isTagFieldFocused)
@@ -703,9 +700,9 @@ struct QuickCaptureSheet: View {
         }()
         return VStack(alignment: .leading, spacing: 0) {
             Text(previewLabel)
-                .font(.system(size: 10.5, weight: .bold))
+                .font(.caption2.weight(.bold))
                 .tracking(0.8)
-                .foregroundStyle(RemColor.faint)
+                .foregroundStyle(RemColor.muted)
                 .padding(.bottom, 10)
 
             RemMarkdownView(
@@ -725,9 +722,9 @@ struct QuickCaptureSheet: View {
                     .padding(.vertical, 16)
 
                 Text(previewCloze != nil ? "EXTRA" : "ANSWER")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .tracking(0.8)
-                    .foregroundStyle(RemColor.faint)
+                    .foregroundStyle(RemColor.muted)
                     .padding(.bottom, 10)
 
                 RemMarkdownView(
@@ -1671,6 +1668,24 @@ private struct QuickCapturePresentationSizingModifier: ViewModifier {
             content.presentationSizing(.page)
         } else {
             content
+        }
+    }
+}
+
+private struct NativeToolbarPillSurfaceModifier: ViewModifier {
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if interactive {
+                content.glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                content.glassEffect(.regular, in: Capsule())
+            }
+        } else {
+            content
+                .background(RemColor.bgInset, in: Capsule())
+                .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 1))
         }
     }
 }

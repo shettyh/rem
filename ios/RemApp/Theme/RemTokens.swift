@@ -1,47 +1,48 @@
 import SwiftUI
 import UIKit
 
-/// Quiet Paper visual tokens mirrored directly from `src/ui/tokens.css`.
+/// Native Apple semantic visual tokens paired with rem's brand indigo accent and FSRS grade palette.
 enum RemColor {
-    static let bg = dynamic(light: 0xFFFFFF, dark: 0x161413)
-    static let bgInset = dynamic(light: 0xF5F4F2, dark: 0x201E1C)
-    static let groupedBg = dynamic(light: 0xF5F4F2, dark: 0x0E0C0B)
-    static let chrome = dynamic(light: 0xFAFAF9, dark: 0x0E0C0B)
-    static let surface = dynamic(light: 0xFFFFFF, dark: 0x1B1918)
-    static let surfaceInset = dynamic(light: 0xF1F0EE, dark: 0x24211F)
-    static let border = dynamic(light: 0xECEAE7, dark: 0x2B2825)
-    static let borderStrong = dynamic(light: 0xD9D6D2, dark: 0x3C3835)
-    static let text = dynamic(light: 0x1C1917, dark: 0xFAFAF9)
-    static let muted = dynamic(light: 0x6F6965, dark: 0xB0AAA5)
-    static let faint = dynamic(light: 0x6F6965, dark: 0xA8A29E)
+    static let bg = Color(uiColor: .systemBackground)
+    static let bgInset = Color(uiColor: .secondarySystemBackground)
+    static let groupedBg = Color(uiColor: .systemGroupedBackground)
+    static let chrome = Color(uiColor: .secondarySystemBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let surfaceInset = Color(uiColor: .tertiarySystemGroupedBackground)
+    static let border = Color(uiColor: .separator)
+    static let borderStrong = Color(uiColor: .opaqueSeparator)
+    static let text = Color(uiColor: .label)
+    static let muted = Color(uiColor: .secondaryLabel)
+    static let faint = Color(uiColor: .tertiaryLabel)
 
-    static let accent = dynamic(light: 0x5A47E8, dark: 0x8174FF)
-    static let accentHover = dynamic(light: 0x4A39D6, dark: 0x9288FF)
-    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x161413)
+    /// Brand indigo tuned to pass WCAG AA (>= 4.5:1) against white foregrounds AND OLED dark backgrounds.
+    static let accent = dynamic(light: 0x5A47E8, dark: 0x6F5DF4)
+    static let accentHover = dynamic(light: 0x4A39D6, dark: 0x8273FA)
+    static let onAccent = Color.white
     static let accentTint = dynamic(
-        light: UIColor(hex: 0x5A47E8, alpha: 0.10),
-        dark: UIColor(hex: 0x8174FF, alpha: 0.16)
+        light: UIColor(hex: 0x5A47E8, alpha: 0.11),
+        dark: UIColor(hex: 0x6F5DF4, alpha: 0.20)
     )
     /// High-contrast accent foreground for inline search highlights over `accentTint` (>= 4.5:1 in both modes).
-    static let searchHighlightText = dynamic(light: 0x4A39D6, dark: 0xB8AEFF)
+    static let searchHighlightText = dynamic(light: 0x4A39D6, dark: 0xC4BCFF)
 
-    static let codeBg = dynamic(light: 0x1E1E22, dark: 0x0E0C0B)
+    static let codeBg = dynamic(light: 0x1E1E22, dark: 0x141416)
     static let codeFg = Color(uiColor: UIColor(hex: 0xECEAF6))
 
-    static let again = dynamic(light: 0xDC2A2F, dark: 0xE5484D)
+    static let again = dynamic(light: 0xD7262B, dark: 0xFF5C61)
     static let againBg = dynamic(
-        light: UIColor(hex: 0xDC2A2F, alpha: 0.10),
-        dark: UIColor(hex: 0xE5484D, alpha: 0.16)
+        light: UIColor(hex: 0xD7262B, alpha: 0.11),
+        dark: UIColor(hex: 0xFF5C61, alpha: 0.18)
     )
-    static let hard = dynamic(light: 0xD97914, dark: 0xE8922E)
+    static let hard = dynamic(light: 0xC96D0D, dark: 0xF59F3D)
     static let hardBg = dynamic(
-        light: UIColor(hex: 0xD97914, alpha: 0.10),
-        dark: UIColor(hex: 0xE8922E, alpha: 0.16)
+        light: UIColor(hex: 0xC96D0D, alpha: 0.11),
+        dark: UIColor(hex: 0xF59F3D, alpha: 0.18)
     )
-    static let good = dynamic(light: 0x1E9B5E, dark: 0x2FA86B)
+    static let good = dynamic(light: 0x1B8E56, dark: 0x34C77B)
     static let goodBg = dynamic(
-        light: UIColor(hex: 0x1E9B5E, alpha: 0.10),
-        dark: UIColor(hex: 0x2FA86B, alpha: 0.16)
+        light: UIColor(hex: 0x1B8E56, alpha: 0.11),
+        dark: UIColor(hex: 0x34C77B, alpha: 0.18)
     )
     static let easy = accent
     static let easyBg = accentTint
@@ -55,6 +56,18 @@ enum RemColor {
         "#3ba0e8",
         "#6f6965"
     ]
+
+    static func deckColorAccessibilityName(for hex: String) -> String {
+        switch hex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "#5a47e8", "#5e6ad2": return "Indigo"
+        case "#1e9b5e": return "Green"
+        case "#d97914", "#d97757": return "Orange"
+        case "#dc2a2f": return "Red"
+        case "#3ba0e8", "#2f6fed": return "Blue"
+        case "#6f6965": return "Warm Gray"
+        default: return "Custom color"
+        }
+    }
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         dynamic(light: UIColor(hex: light), dark: UIColor(hex: dark))
@@ -168,9 +181,9 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 }
 
 enum RemRadius {
-    static let sm: CGFloat = 6
-    static let md: CGFloat = 10
-    static let lg: CGFloat = 14
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 20
 }
 
 enum RemLayout {
@@ -427,7 +440,8 @@ struct RemGradeButtonStyle: ButtonStyle {
 
         configuration.label
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
+            .frame(minHeight: 54)
+            .padding(.vertical, 6)
             .background(fillColor)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
@@ -524,8 +538,9 @@ struct RemPillBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.caption2.weight(.semibold))
             .foregroundStyle(fg)
+            .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(bg)

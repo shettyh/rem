@@ -1,29 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// Quiet Paper visual tokens shared across lightweight extensions (`RemWidgets`, `RemShareExtension`)
-/// without pulling in `RemApp`'s full view hierarchy or FFI types.
+/// Native Apple semantic visual tokens shared across lightweight extensions (`RemWidgets`, `RemShareExtension`)
+/// aligned with `RemColor` in `RemTokens.swift`.
 public enum RemSharedColor {
-    public static let bg = dynamic(light: 0xFFFFFF, dark: 0x161413)
-    public static let bgInset = dynamic(light: 0xF5F4F2, dark: 0x201E1C)
-    public static let surface = dynamic(light: 0xFFFFFF, dark: 0x1B1918)
-    public static let border = dynamic(light: 0xECEAE7, dark: 0x2B2825)
-    public static let borderStrong = dynamic(light: 0xD9D6D2, dark: 0x3C3835)
-    public static let text = dynamic(light: 0x1C1917, dark: 0xFAFAF9)
-    public static let muted = dynamic(light: 0x6F6965, dark: 0xB0AAA5)
-    public static let faint = dynamic(light: 0x8C8682, dark: 0x8F8984)
+    public static let bg = Color(uiColor: .systemBackground)
+    public static let bgInset = Color(uiColor: .secondarySystemBackground)
+    public static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    public static let border = Color(uiColor: .separator)
+    public static let borderStrong = Color(uiColor: .opaqueSeparator)
+    public static let text = Color(uiColor: .label)
+    public static let muted = Color(uiColor: .secondaryLabel)
+    public static let faint = Color(uiColor: .tertiaryLabel)
 
-    public static let accent = dynamic(light: 0x5A47E8, dark: 0x8174FF)
+    public static let accent = dynamic(light: 0x5A47E8, dark: 0x6F5DF4)
     public static let accentTint = dynamic(
         light: UIColor(remSharedHex: 0x5A47E8, alpha: 0.11),
-        dark: UIColor(remSharedHex: 0x8174FF, alpha: 0.18)
+        dark: UIColor(remSharedHex: 0x6F5DF4, alpha: 0.20)
     )
-    public static let good = dynamic(light: 0x1E9B5E, dark: 0x2FA86B)
+    public static let good = dynamic(light: 0x1B8E56, dark: 0x34C77B)
     public static let goodBg = dynamic(
-        light: UIColor(remSharedHex: 0x1E9B5E, alpha: 0.12),
-        dark: UIColor(remSharedHex: 0x2FA86B, alpha: 0.18)
+        light: UIColor(remSharedHex: 0x1B8E56, alpha: 0.11),
+        dark: UIColor(remSharedHex: 0x34C77B, alpha: 0.18)
     )
-    public static let hard = dynamic(light: 0xD97914, dark: 0xE8922E)
+    public static let hard = dynamic(light: 0xC96D0D, dark: 0xF59F3D)
 
     public static func fromHex(_ hexString: String, fallback: Color = accent) -> Color {
         let cleaned = hexString.trimmingCharacters(in: CharacterSet(charactersIn: "# "))

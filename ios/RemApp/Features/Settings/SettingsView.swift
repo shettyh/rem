@@ -39,7 +39,6 @@ struct SettingsView: View {
                 readingAndHabitSection
                 yourDataSection
             }
-            .modifier(SettingsGroupedScrollChromeModifier())
             .remReadableListMargins()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -123,8 +122,6 @@ struct SettingsView: View {
                 cloudSyncFooter
             }
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     @ViewBuilder
@@ -627,13 +624,15 @@ struct SettingsView: View {
                 Text("Card text size")
                     .foregroundStyle(RemColor.text)
                 Spacer()
-                Picker("Text size", selection: $appState.cardTextSize) {
+                Picker("Card text size", selection: $appState.cardTextSize) {
                     ForEach(CardTextSize.allCases) { size in
-                        Text(size.shortLabel).tag(size)
+                        Text(size.shortLabel)
+                            .accessibilityLabel(size.menuLabel)
+                            .tag(size)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 124)
+                .frame(width: 132)
             }
 
             HStack(spacing: 12) {
@@ -679,8 +678,6 @@ struct SettingsView: View {
                 .tint(RemColor.accent)
             }
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var yourDataSection: some View {
@@ -752,8 +749,6 @@ struct SettingsView: View {
         } footer: {
             legalFooter
         }
-        .listRowBackground(RemColor.surface)
-        .listRowSeparatorTint(RemColor.border)
     }
 
     private var legalFooter: some View {
@@ -790,29 +785,11 @@ struct SettingsView: View {
         @ViewBuilder first: () -> A,
         @ViewBuilder second: () -> B
     ) -> some View {
-        if horizontalSizeClass == .regular {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    first()
-                        .frame(minWidth: 220, maxWidth: .infinity)
-                    second()
-                        .frame(minWidth: 220, maxWidth: .infinity)
-                }
-                .frame(maxWidth: 720)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    first()
-                    second()
-                }
-                .frame(maxWidth: primaryActionMaxWidth)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                first()
-                second()
-            }
-            .frame(maxWidth: primaryActionMaxWidth)
-        }
+        AdaptiveButtonPairView(
+            isRegular: horizontalSizeClass == .regular,
+            first: first(),
+            second: second()
+        )
     }
 
     // MARK: - Helpers
@@ -954,7 +931,6 @@ struct CloudAccountView: View {
             signOutSection
             deleteAccountSection
         }
-        .modifier(SettingsGroupedScrollChromeModifier())
         .remReadableListMargins()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
@@ -1085,7 +1061,6 @@ struct CloudAccountView: View {
                 .disabled(appState.storeKit.isRestoring || appState.storeKit.isPurchasing)
             }
         }
-        .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
@@ -1131,7 +1106,6 @@ struct CloudAccountView: View {
                 }
             }
         }
-        .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
@@ -1144,7 +1118,6 @@ struct CloudAccountView: View {
                     .foregroundStyle(RemColor.text)
             }
         }
-        .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
@@ -1160,7 +1133,6 @@ struct CloudAccountView: View {
                 .font(.caption)
                 .foregroundStyle(RemColor.muted)
         }
-        .listRowBackground(RemColor.surface)
         .listRowSeparatorTint(RemColor.border)
     }
 
@@ -1265,20 +1237,42 @@ enum CloudSyncFormatter {
     }
 }
 
-private struct SettingsGroupedScrollChromeModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        let styled = content
-            .scrollContentBackground(.hidden)
-            .background(RemColor.groupedBg.ignoresSafeArea())
-            .containerBackground(RemColor.groupedBg, for: .navigation)
-            .toolbarBackground(RemColor.groupedBg, for: .navigationBar)
+private struct AdaptiveButtonPairView<First: View, Second: View>: View {
+    let isRegular: Bool
+    let first: First
+    let second: Second
 
-        if #available(iOS 26.0, *) {
-            styled
-                .scrollEdgeEffectStyle(.hard, for: .top)
-                .scrollEdgeEffectHidden(true, for: .bottom)
-        } else {
-            styled
+    @State private var containerWidth: CGFloat = 0
+
+    private var useHorizontalLayout: Bool {
+        containerWidth > 0 ? containerWidth >= 420 : isRegular
+    }
+
+    var body: some View {
+        Group {
+            if useHorizontalLayout {
+                HStack(spacing: 10) {
+                    first
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                    second
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                }
+                .frame(maxWidth: 720)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    first
+                    second
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width.rounded()
+        } action: { width in
+            if containerWidth != width {
+                containerWidth = width
+            }
         }
     }
 }
