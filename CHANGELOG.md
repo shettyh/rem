@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1 (2026-12-03)
+
+## What's Changed
+* ci(ios): raise per-test and job timeouts for heavy iOS simulator UI tests by @shettyh in https://github.com/shettyh/rem/pull/332
+* fix(ios): resolve CI simulator test flakes across iPhone, Duo, and iPad by @shettyh in https://github.com/shettyh/rem/pull/334
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.3.0...v1.3.1
+
 ## 1.3.0 (2026-12-02)
 
 ## What's Changed
