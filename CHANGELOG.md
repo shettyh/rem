@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 (2026-12-02)
+
+## What's Changed
+* feat(desktop,ios,test): native UX sweep across Desktop, iPhone, and iPad with automated coverage by @shettyh in https://github.com/shettyh/rem/pull/329
+* fix(ci,ios,web): resolve iOS UI test hang/tab occlusion, reveal flake, and WebKit tag input failure by @shettyh in https://github.com/shettyh/rem/pull/331
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.2.0...v1.3.0
+
 ## 1.2.0 (2026-12-02)
 
 ## What's Changed
