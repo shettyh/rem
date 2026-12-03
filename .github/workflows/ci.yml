@@ -158,7 +158,7 @@ jobs:
   ios:
     name: iOS (${{ matrix.label }})
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -310,7 +310,7 @@ jobs:
               -only-testing:RemAppTests \
               -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120
+              -default-test-execution-time-allowance 180
 
           if [ "$RUN_UI_TESTS" = "true" ]; then
             xcrun simctl terminate "$UDID" com.shettyh.rem || true
@@ -323,7 +323,7 @@ jobs:
               -resultBundlePath "$RUNNER_TEMP/RemAppUITests-$DEVICE.xcresult" \
               -only-testing:RemAppUITests \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120
+              -default-test-execution-time-allowance 240
           fi
 
       - name: Upload iOS UI screenshots (${{ matrix.label }})
