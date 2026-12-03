@@ -293,23 +293,20 @@ final class RemAppUITests: XCTestCase {
     }
 
     private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let toastText = app.staticTexts["rem.toastMessage"]
-        if toastText.exists {
-            let message = toastText.label
-            let lowered = message.lowercased()
-            XCTAssertFalse(
-                lowered.contains("unique") || lowered.contains("failed"),
-                "Unexpected error toast displayed: \(message)",
-                file: file,
-                line: line
+        // Scope to the toast accessibility identifier instead of scanning all
+        // StaticText nodes across the hierarchy, which can time out snapshotting
+        // dense iPad review views during transitions.
+        let toastText = app.staticTexts["rem.toastMessage"].firstMatch
+        guard toastText.exists else { return }
+        let errorToast = app.staticTexts
+            .matching(identifier: "rem.toastMessage")
+            .matching(
+                NSPredicate(format: "label CONTAINS[cd] 'unique' OR label CONTAINS[cd] 'failed' OR label CONTAINS[cd] 'error'")
             )
-        }
-        let uniqueToast = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[cd] 'UNIQUE' OR label CONTAINS[cd] 'failed'")
-        ).firstMatch
+            .firstMatch
         XCTAssertFalse(
-            uniqueToast.exists,
-            "Unexpected error text displayed: \(uniqueToast.exists ? uniqueToast.label : "")",
+            errorToast.exists,
+            "Unexpected error toast displayed: \(errorToast.exists ? errorToast.label : "error")",
             file: file,
             line: line
         )

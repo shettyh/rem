@@ -205,33 +205,30 @@ final class UXSweepUITests: XCTestCase {
     }
 
     private func assertNoErrorToast(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let toastText = app.staticTexts["rem.toastMessage"]
-        if toastText.exists {
-            let lowered = toastText.label.lowercased()
-            XCTAssertFalse(
-                lowered.contains("unique") || lowered.contains("failed") || lowered.contains("error"),
-                "Unexpected error toast displayed: \(toastText.label)",
-                file: file,
-                line: line
+        let toastText = app.staticTexts["rem.toastMessage"].firstMatch
+        guard toastText.exists else { return }
+        let errorToast = app.staticTexts
+            .matching(identifier: "rem.toastMessage")
+            .matching(
+                NSPredicate(format: "label CONTAINS[cd] 'unique' OR label CONTAINS[cd] 'failed' OR label CONTAINS[cd] 'error'")
             )
-        }
+            .firstMatch
+        XCTAssertFalse(
+            errorToast.exists,
+            "Unexpected error toast displayed: \(errorToast.exists ? errorToast.label : "error")",
+            file: file,
+            line: line
+        )
     }
 
-    /// Dismisses any non-error overlay toast (e.g. `"Card saved"`) and waits for it to
-    /// disappear so it never intercepts taps on rows near the bottom of compact screens.
+    /// Waits for any non-error overlay toast (e.g. `"Card saved"`) to auto-dismiss
+    /// so it never intercepts taps on rows near the bottom of compact screens.
+    /// Avoids tapping the toast directly because `AppState.showToast` auto-dismisses
+    /// after 2.6s, which races with `XCUIElement.tap()` if the toast vanishes mid-tap.
     private func dismissToastIfPresent(in app: XCUIApplication) {
         let toastMsg = app.staticTexts["rem.toastMessage"].firstMatch
         let toastContainer = app.descendants(matching: .any)["rem.toast"].firstMatch
         guard toastMsg.exists || toastContainer.exists else { return }
-
-        let okButton = app.buttons["OK"].firstMatch
-        if okButton.exists && okButton.isHittable {
-            okButton.tap()
-        } else if toastContainer.exists && toastContainer.isHittable {
-            toastContainer.tap()
-        } else if toastMsg.exists && toastMsg.isHittable {
-            toastMsg.tap()
-        }
 
         let gone = NSPredicate(format: "exists == false")
         _ = XCTWaiter.wait(

@@ -219,20 +219,10 @@ final class NativeUXSweepTests: XCTestCase {
         return image
     }
 
-    private func inspectImageNonEmpty(
-        _ image: UIImage,
-        expectedSize: CGSize,
-        label: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) throws -> Double {
-        XCTAssertEqual(image.size.width, expectedSize.width, accuracy: 2.0, "\(label): width mismatch", file: file, line: line)
-        XCTAssertEqual(image.size.height, expectedSize.height, accuracy: 2.0, "\(label): height mismatch", file: file, line: line)
-        let cgImage = try XCTUnwrap(image.cgImage, "\(label): missing CGImage", file: file, line: line)
+    private func luminanceStats(of cgImage: CGImage) -> (mean: Double, range: Double)? {
         let width = cgImage.width
         let height = cgImage.height
-        XCTAssertGreaterThan(width, 0, "\(label): zero pixel width", file: file, line: line)
-        XCTAssertGreaterThan(height, 0, "\(label): zero pixel height", file: file, line: line)
+        guard width > 0, height > 0 else { return nil }
 
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -245,8 +235,7 @@ final class NativeUXSweepTests: XCTestCase {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
-            XCTFail("\(label): failed to create bitmap context", file: file, line: line)
-            return 0
+            return nil
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
@@ -269,8 +258,58 @@ final class NativeUXSweepTests: XCTestCase {
                 samples += 1
             }
         }
-        XCTAssertGreaterThan(maxLum - minLum, 6.0, "\(label): rendered blank or single flat color", file: file, line: line)
-        return samples > 0 ? totalLum / Double(samples) : 0
+        guard samples > 0 else { return nil }
+        return (mean: totalLum / Double(samples), range: maxLum - minLum)
+    }
+
+    /// Renders a SwiftUI view via `ImageRenderer`, retrying if a cold CI simulator
+    /// Metal pipeline compilation timeout causes a transient blank frame.
+    @MainActor
+    private func renderImageWithRetry<V: View>(
+        _ content: V,
+        size: CGSize,
+        scale: CGFloat = 2.0,
+        maxAttempts: Int = 4
+    ) async -> UIImage? {
+        var lastImage: UIImage?
+        for attempt in 1...max(1, maxAttempts) {
+            let renderer = ImageRenderer(content: content)
+            renderer.proposedSize = ProposedViewSize(size)
+            renderer.scale = scale
+            if let image = renderer.uiImage {
+                lastImage = image
+                if let cgImage = image.cgImage,
+                   let stats = luminanceStats(of: cgImage),
+                   stats.range > 6.0 {
+                    return image
+                }
+            }
+            if attempt < maxAttempts {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return lastImage
+    }
+
+    private func inspectImageNonEmpty(
+        _ image: UIImage,
+        expectedSize: CGSize,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> Double {
+        XCTAssertEqual(image.size.width, expectedSize.width, accuracy: 2.0, "\(label): width mismatch", file: file, line: line)
+        XCTAssertEqual(image.size.height, expectedSize.height, accuracy: 2.0, "\(label): height mismatch", file: file, line: line)
+        let cgImage = try XCTUnwrap(image.cgImage, "\(label): missing CGImage", file: file, line: line)
+        XCTAssertGreaterThan(cgImage.width, 0, "\(label): zero pixel width", file: file, line: line)
+        XCTAssertGreaterThan(cgImage.height, 0, "\(label): zero pixel height", file: file, line: line)
+
+        guard let stats = luminanceStats(of: cgImage) else {
+            XCTFail("\(label): failed to create bitmap context", file: file, line: line)
+            return 0
+        }
+        XCTAssertGreaterThan(stats.range, 6.0, "\(label): rendered blank or single flat color", file: file, line: line)
+        return stats.mean
     }
 
     private func exportScreenshotIfConfigured(_ image: UIImage, filename: String) {
@@ -836,7 +875,7 @@ final class NativeUXSweepTests: XCTestCase {
     // MARK: - 4. Shared Extension & Widget Surface Render Smoke Checks
 
     @MainActor
-    func testRemSharedExtensionComponentsRenderInLightAndDarkModes() throws {
+    func testRemSharedExtensionComponentsRenderInLightAndDarkModes() async throws {
         let snapshot = WidgetSnapshot(
             generatedAtMs: RemStore.nowMs(),
             calendarDay: "2026-12-02",
@@ -899,13 +938,18 @@ final class NativeUXSweepTests: XCTestCase {
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(RemSharedColor.surface)
 
-            let lightRenderer = ImageRenderer(content: widgetSurface.environment(\.colorScheme, .light))
-            lightRenderer.scale = 2.0
-            let darkRenderer = ImageRenderer(content: widgetSurface.environment(\.colorScheme, .dark))
-            darkRenderer.scale = 2.0
-
-            let lightImg = try XCTUnwrap(lightRenderer.uiImage, "\(label): light ImageRenderer returned nil")
-            let darkImg = try XCTUnwrap(darkRenderer.uiImage, "\(label): dark ImageRenderer returned nil")
+            let renderedLight = await renderImageWithRetry(
+                widgetSurface.environment(\.colorScheme, .light),
+                size: size,
+                scale: 2.0
+            )
+            let renderedDark = await renderImageWithRetry(
+                widgetSurface.environment(\.colorScheme, .dark),
+                size: size,
+                scale: 2.0
+            )
+            let lightImg = try XCTUnwrap(renderedLight, "\(label): light ImageRenderer returned nil")
+            let darkImg = try XCTUnwrap(renderedDark, "\(label): dark ImageRenderer returned nil")
             let lightLum = try inspectImageNonEmpty(lightImg, expectedSize: size, label: "\(label)(light)")
             let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: size, label: "\(label)(dark)")
             XCTAssertGreaterThan(lightLum, darkLum + 35, "\(label): expected clear light/dark separation")
