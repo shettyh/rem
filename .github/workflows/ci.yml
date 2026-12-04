@@ -415,7 +415,7 @@ jobs:
       - name: Select latest stable Xcode
         run: bash tools/select-latest-xcode.sh
 
-      - name: Select and pre-boot ${{ matrix.label }} simulator
+      - name: Select available ${{ matrix.label }} simulator
         id: simulators
         env:
           TARGET_DEVICE: ${{ matrix.device }}
@@ -491,13 +491,6 @@ jobs:
           echo "target_udid=$target_udid" >> "$GITHUB_OUTPUT"
           echo "target_name=$target_name" >> "$GITHUB_OUTPUT"
 
-          # Kick off cold simulator boot & iOS Data Migration now so it runs in
-          # parallel with Rust & Xcode compilation (~2-3 min of free overlap).
-          if [ -n "$target_udid" ]; then
-            echo "Pre-booting simulator $target_udid in background..."
-            xcrun simctl boot "$target_udid" || true
-          fi
-
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         with:
@@ -518,6 +511,10 @@ jobs:
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         run: |
           set -euo pipefail
+          # Pre-boot the simulator AFTER Rust toolchain & RemCore compilation finish
+          # (avoiding CPU/IO contention with rustup/cargo on 3-vCPU runners) so cold
+          # simulator boot & iOS Data Migration overlap with `xcodebuild build-for-testing`.
+          xcrun simctl boot "${{ steps.simulators.outputs.target_udid }}" || true
           xcodebuild build-for-testing \
             -project ios/Rem.xcodeproj \
             -scheme RemApp \
