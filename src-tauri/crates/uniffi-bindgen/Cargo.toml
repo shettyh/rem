@@ -1,0 +1,15 @@
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+description = "Standalone UniFFI Swift bindings generator CLI for rem-ffi"
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { version = "0.32", features = ["cli"] }

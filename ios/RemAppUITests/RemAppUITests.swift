@@ -15,12 +15,56 @@ final class RemAppUITests: XCTestCase {
 
     // MARK: - Launch & Navigation Helpers
 
+    @discardableResult
+    private func waitUntilExists(_ element: XCUIElement, timeout: TimeInterval = uiTimeout) -> Bool {
+        if element.exists {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if element.exists {
+                return true
+            }
+        }
+        return element.exists
+    }
+
+    @discardableResult
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval = uiTimeout) -> Bool {
+        if !element.exists {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if !element.exists {
+                return true
+            }
+        }
+        return !element.exists
+    }
+
+    private func waitUntil(timeout: TimeInterval = uiTimeout, condition: () -> Bool) -> Bool {
+        if condition() {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if condition() {
+                return true
+            }
+        }
+        return condition()
+    }
+
     private func launchApp(arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(
-            app.windows.firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(app.windows.firstMatch, timeout: Self.uiTimeout),
             "App window should appear after launch"
         )
         return app
@@ -214,7 +258,7 @@ final class RemAppUITests: XCTestCase {
     ) {
         let byId = app.buttons["toolbar.settingsButton"].firstMatch
         let fallback = app.navigationBars.buttons["Settings"].firstMatch
-        let exists = byId.waitForExistence(timeout: Self.uiTimeout) || fallback.waitForExistence(timeout: 2)
+        let exists = waitUntil(timeout: Self.uiTimeout) { byId.exists || fallback.exists }
         XCTAssertTrue(
             exists,
             "Settings toolbar button must be reachable on \(context)",
@@ -232,13 +276,14 @@ final class RemAppUITests: XCTestCase {
 
     private func openSettingsSheet(in app: XCUIApplication) {
         let byId = app.buttons["toolbar.settingsButton"].firstMatch
-        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+        let fallback = app.navigationBars.buttons["Settings"].firstMatch
+        _ = waitUntil(timeout: Self.uiTimeout) { (byId.exists && byId.isHittable) || fallback.exists }
+        if byId.exists && byId.isHittable {
             byId.tap()
             return
         }
-        let fallback = app.navigationBars.buttons["Settings"].firstMatch
         XCTAssertTrue(
-            fallback.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(fallback, timeout: Self.uiTimeout),
             "Trailing Settings toolbar button should exist"
         )
         fallback.tap()
@@ -246,13 +291,14 @@ final class RemAppUITests: XCTestCase {
 
     private func dismissSettingsSheet(in app: XCUIApplication) {
         let doneById = app.buttons["settings.doneButton"].firstMatch
-        if doneById.waitForExistence(timeout: Self.uiTimeout) && doneById.isHittable {
+        let fallback = app.navigationBars.buttons["Done"].firstMatch
+        _ = waitUntil(timeout: Self.uiTimeout) { (doneById.exists && doneById.isHittable) || fallback.exists }
+        if doneById.exists && doneById.isHittable {
             doneById.tap()
             return
         }
-        let fallback = app.navigationBars.buttons["Done"].firstMatch
         XCTAssertTrue(
-            fallback.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(fallback, timeout: Self.uiTimeout),
             "Settings sheet Done button should exist"
         )
         fallback.tap()
@@ -269,22 +315,31 @@ final class RemAppUITests: XCTestCase {
             deckLabel
         )
         let matchingButton = app.buttons.matching(buttonPredicate).firstMatch
-        if matchingButton.waitForExistence(timeout: Self.uiTimeout) && matchingButton.isHittable {
-            matchingButton.tap()
-            return
-        }
         let matchingCell = app.cells.containing(
             NSPredicate(format: "label CONTAINS[cd] %@", deckLabel)
         ).firstMatch
-        if matchingCell.waitForExistence(timeout: 3) && matchingCell.isHittable {
-            matchingCell.tap()
-            return
-        }
         let matchingText = app.staticTexts.matching(
             NSPredicate(format: "label ==[cd] %@", deckLabel)
         ).firstMatch
+
+        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        while Date() < deadline {
+            if matchingButton.exists && matchingButton.isHittable {
+                matchingButton.tap()
+                return
+            }
+            if matchingCell.exists && matchingCell.isHittable {
+                matchingCell.tap()
+                return
+            }
+            if matchingText.exists && matchingText.isHittable {
+                matchingText.tap()
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        }
         XCTAssertTrue(
-            matchingText.waitForExistence(timeout: Self.uiTimeout),
+            matchingText.exists,
             "Expected deck row '\(deckLabel)' to appear",
             file: file,
             line: line
@@ -333,20 +388,16 @@ final class RemAppUITests: XCTestCase {
         let app = launchApp(arguments: ["--uitesting", "--empty-db"])
 
         let createFirstDeck = app.buttons["today.createFirstDeckButton"]
-        if createFirstDeck.waitForExistence(timeout: Self.uiTimeout) {
-            createFirstDeck.tap()
-        } else {
-            let fallback = app.buttons["Create first deck"]
-            XCTAssertTrue(
-                fallback.waitForExistence(timeout: Self.uiTimeout),
-                "Expected 'Create first deck' button on empty DB launch"
-            )
-            fallback.tap()
-        }
+        let fallbackCreate = app.buttons["Create first deck"]
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) { createFirstDeck.exists || fallbackCreate.exists },
+            "Expected 'Create first deck' button on empty DB launch"
+        )
+        (createFirstDeck.exists ? createFirstDeck : fallbackCreate).tap()
 
         let nameField = app.textFields["newDeck.nameField"]
         XCTAssertTrue(
-            nameField.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(nameField, timeout: Self.uiTimeout),
             "New deck name TextField should appear in sheet"
         )
         XCTAssertTrue(nameField.isHittable, "New deck name TextField should be hittable")
@@ -379,7 +430,7 @@ final class RemAppUITests: XCTestCase {
         nameField.typeText("Biology")
 
         let createButton = app.buttons["newDeck.createButton"]
-        XCTAssertTrue(createButton.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(createButton, timeout: Self.uiTimeout))
         XCTAssertTrue(createButton.isEnabled, "Create button should be enabled after entering deck name")
         createButton.tap()
 
@@ -387,7 +438,7 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS 'Biology'")
         ).firstMatch
         XCTAssertTrue(
-            biologyLabel.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(biologyLabel, timeout: Self.uiTimeout),
             "Newly created 'Biology' deck should appear after dismissing sheet"
         )
     }
@@ -401,7 +452,7 @@ final class RemAppUITests: XCTestCase {
 
         let searchField = app.searchFields.firstMatch
         XCTAssertTrue(
-            searchField.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(searchField, timeout: Self.uiTimeout),
             "Search field should appear immediately after selecting Search tab"
         )
         XCTAssertTrue(searchField.isHittable, "Search field should be hittable on Search tab")
@@ -417,7 +468,7 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS[cd] 'Pin<P>' OR label CONTAINS[cd] 'Rust'")
         ).firstMatch
         XCTAssertTrue(
-            matchingResult.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(matchingResult, timeout: Self.uiTimeout),
             "Search for 'Pin' should display matching card/deck result"
         )
     }
@@ -434,7 +485,7 @@ final class RemAppUITests: XCTestCase {
         let windowFrame = app.windows.firstMatch.frame
         let firstCard = app.buttons["deckDetail.cardRow"].firstMatch
         XCTAssertTrue(
-            firstCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(firstCard, timeout: Self.uiTimeout),
             "Rust deck cards should load in DeckDetailView"
         )
         XCTAssertTrue(firstCard.isHittable, "First card row should be hittable")
@@ -452,7 +503,7 @@ final class RemAppUITests: XCTestCase {
 
         // Verify DeckDetailView actions are present.
         XCTAssertTrue(
-            app.buttons["deckDetail.studyButton"].firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(app.buttons["deckDetail.studyButton"].firstMatch, timeout: Self.uiTimeout),
             "Study button should appear in DeckDetailView"
         )
         XCTAssertTrue(
@@ -463,7 +514,7 @@ final class RemAppUITests: XCTestCase {
         // Inline RemNativeSearchBar: strictly 1 UISearchBar when deck has direct cards.
         let filterField = app.searchFields.firstMatch
         XCTAssertTrue(
-            filterField.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(filterField, timeout: Self.uiTimeout),
             "Inline DeckDetailView card filter field should appear when deck has direct cards"
         )
         XCTAssertEqual(
@@ -479,18 +530,15 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Pin'")
         ).firstMatch
         XCTAssertTrue(
-            pinCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(pinCard, timeout: Self.uiTimeout),
             "Card matching 'Pin' should remain visible after filtering"
         )
 
         let sendCard = app.buttons.matching(
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Send differ'")
         ).firstMatch
-        let filteredOut = NSPredicate(format: "exists == false")
-        let expectation = XCTNSPredicateExpectation(predicate: filteredOut, object: sendCard)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [expectation], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntilGone(sendCard, timeout: Self.uiTimeout),
             "Non-matching card should be filtered out by inline deck filter"
         )
     }
@@ -502,7 +550,7 @@ final class RemAppUITests: XCTestCase {
 
         let startReview = app.buttons["today.startReviewButton"].firstMatch
         XCTAssertTrue(
-            startReview.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(startReview, timeout: Self.uiTimeout),
             "Start review button should appear on Today with seeded due cards"
         )
         startReview.tap()
@@ -515,12 +563,12 @@ final class RemAppUITests: XCTestCase {
         let undoButton = app.buttons["review.undoButton"]
 
         // Reveal and grade first card with Good (hits pre-existing UUID-keyed daily_stats row).
-        XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout), "Show answer button should appear")
+        XCTAssertTrue(waitUntilExists(showAnswer, timeout: Self.uiTimeout), "Show answer button should appear")
         XCTAssertTrue(showAnswer.isHittable)
         showAnswer.tap()
 
         for button in [againButton, hardButton, goodButton, easyButton] {
-            XCTAssertTrue(button.waitForExistence(timeout: Self.uiTimeout), "Grade button should exist")
+            XCTAssertTrue(waitUntilExists(button, timeout: Self.uiTimeout), "Grade button should exist")
             XCTAssertTrue(button.isHittable, "Grade button '\(button.identifier)' must be hittable")
         }
         assertNoErrorToast(in: app)
@@ -528,18 +576,18 @@ final class RemAppUITests: XCTestCase {
 
         // Wait for next card's Show answer button and ensure no UNIQUE / failed toast appeared.
         XCTAssertTrue(
-            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(showAnswer, timeout: Self.uiTimeout),
             "Next card should advance after grading Good"
         )
         assertNoErrorToast(in: app)
 
         // Exercise Undo against the pre-existing UUID-keyed daily_stats row.
-        XCTAssertTrue(undoButton.waitForExistence(timeout: Self.uiTimeout), "Undo button should appear after grading")
+        XCTAssertTrue(waitUntilExists(undoButton, timeout: Self.uiTimeout), "Undo button should appear after grading")
         XCTAssertTrue(undoButton.isHittable, "Undo button should be hittable")
         undoButton.tap()
 
         XCTAssertTrue(
-            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(showAnswer, timeout: Self.uiTimeout),
             "Card should return to unrevealed state after Undo"
         )
         assertNoErrorToast(in: app)
@@ -547,12 +595,12 @@ final class RemAppUITests: XCTestCase {
         // Grade three cards across Good, Again, Easy to verify repeated updates and hittability.
         let gradesToTest: [XCUIElement] = [goodButton, againButton, easyButton]
         for gradeButton in gradesToTest {
-            XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout))
+            XCTAssertTrue(waitUntilExists(showAnswer, timeout: Self.uiTimeout))
             XCTAssertTrue(showAnswer.isHittable)
             showAnswer.tap()
 
             for button in [againButton, hardButton, goodButton, easyButton] {
-                XCTAssertTrue(button.waitForExistence(timeout: Self.uiTimeout))
+                XCTAssertTrue(waitUntilExists(button, timeout: Self.uiTimeout))
                 XCTAssertTrue(button.isHittable, "Grade button '\(button.identifier)' must remain hittable")
             }
             assertNoErrorToast(in: app)
@@ -561,7 +609,7 @@ final class RemAppUITests: XCTestCase {
         }
 
         // Wait briefly for the final grade commit to settle and re-check for error toasts.
-        _ = showAnswer.waitForExistence(timeout: 2)
+        _ = waitUntilExists(showAnswer, timeout: 2)
         assertNoErrorToast(in: app)
     }
 
@@ -577,11 +625,11 @@ final class RemAppUITests: XCTestCase {
         let appleButton = app.buttons["settings.signInAppleButton"]
         let googleButton = app.buttons["settings.signInGoogleButton"]
         XCTAssertTrue(
-            appleButton.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(appleButton, timeout: Self.uiTimeout),
             "Continue with Apple button should exist in Settings sheet"
         )
         XCTAssertTrue(
-            googleButton.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(googleButton, timeout: Self.uiTimeout),
             "Continue with Google button should exist in Settings sheet"
         )
 
@@ -603,11 +651,8 @@ final class RemAppUITests: XCTestCase {
         // Dismiss Settings sheet via Done button.
         dismissSettingsSheet(in: app)
 
-        let dismissed = NSPredicate(format: "exists == false")
-        let dismissExpectation = XCTNSPredicateExpectation(predicate: dismissed, object: appleButton)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [dismissExpectation], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntilGone(appleButton, timeout: Self.uiTimeout),
             "Settings sheet should dismiss after tapping Done"
         )
 
@@ -616,7 +661,7 @@ final class RemAppUITests: XCTestCase {
 
         let emptyHistoryTitle = app.staticTexts["No review history yet"]
         XCTAssertTrue(
-            emptyHistoryTitle.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(emptyHistoryTitle, timeout: Self.uiTimeout),
             "Stats should render empty review history state on fresh fixture without review logs"
         )
         XCTAssertGreaterThan(emptyHistoryTitle.frame.width, 80)
@@ -634,7 +679,7 @@ final class RemAppUITests: XCTestCase {
         //    (NO More overflow tab, NO dynamic folder/deck tabs).
         let startReview = app.buttons["today.startReviewButton"].firstMatch
         XCTAssertTrue(
-            startReview.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(startReview, timeout: Self.uiTimeout),
             "Today should finish loading 188-deck / 1,420-due collection without hanging"
         )
         assertFourTopLevelTabsWithoutOverflow(in: app)
@@ -650,7 +695,7 @@ final class RemAppUITests: XCTestCase {
         // Verify Search tab works on regular & compact widths against 1,420 seeded cards.
         let globalSearchField = app.searchFields.firstMatch
         XCTAssertTrue(
-            globalSearchField.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(globalSearchField, timeout: Self.uiTimeout),
             "Search field should appear on Search tab in large collection"
         )
         XCTAssertTrue(globalSearchField.isHittable, "Search field should be hittable")
@@ -663,7 +708,7 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS[cd] 'trapezius'")
         ).firstMatch
         XCTAssertTrue(
-            trapeziusHit.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(trapeziusHit, timeout: Self.uiTimeout),
             "Global Search should find 'trapezius' card across 188-deck collection"
         )
 
@@ -678,7 +723,7 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS[cd] 'Greys'")
         ).firstMatch
         XCTAssertTrue(
-            greysSubdeck.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(greysSubdeck, timeout: Self.uiTimeout),
             "Anatomy DeckDetailView should display 'Greys' subdeck"
         )
         XCTAssertEqual(
@@ -693,14 +738,14 @@ final class RemAppUITests: XCTestCase {
 
         let leafCard = app.buttons["deckDetail.cardRow"].firstMatch
         XCTAssertTrue(
-            leafCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(leafCard, timeout: Self.uiTimeout),
             "Nested leaf deck 'muscles' should load its 10 direct cards"
         )
         XCTAssertTrue(leafCard.isHittable, "Leaf deck card row should be hittable")
 
         let inlineFilter = app.searchFields.firstMatch
         XCTAssertTrue(
-            inlineFilter.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(inlineFilter, timeout: Self.uiTimeout),
             "Inline card filter should appear for leaf deck with direct cards"
         )
         XCTAssertEqual(app.searchFields.count, 1, "Expected exactly 1 inline card filter in DeckDetailView")
@@ -711,16 +756,14 @@ final class RemAppUITests: XCTestCase {
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'trapezius'")
         ).firstMatch
         XCTAssertTrue(
-            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(trapeziusCard, timeout: Self.uiTimeout),
             "Inline filter should retain matching 'trapezius' card"
         )
         let latissimusCard = app.buttons.matching(
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'latissimus'")
         ).firstMatch
-        let gonePredicate = NSPredicate(format: "exists == false")
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gonePredicate, object: latissimusCard)], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntilGone(latissimusCard, timeout: Self.uiTimeout),
             "Inline filter should hide non-matching 'latissimus' card"
         )
 
@@ -728,33 +771,29 @@ final class RemAppUITests: XCTestCase {
         //    or produce overflow tabs).
         let portraitSize = app.windows.firstMatch.frame.size
         XCUIDevice.shared.orientation = .landscapeLeft
-        let rotatedToLandscape = NSPredicate { _, _ in
-            let current = app.windows.firstMatch.frame.size
-            return current.width > current.height
-        }
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rotatedToLandscape, object: nil)], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) {
+                let current = app.windows.firstMatch.frame.size
+                return current.width > current.height
+            },
             "App window should rotate cleanly to landscape (portrait was \(portraitSize))"
         )
         XCTAssertTrue(
-            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(trapeziusCard, timeout: Self.uiTimeout),
             "Filtered card must remain visible after rotating to landscape"
         )
         assertFourTopLevelTabsWithoutOverflow(in: app)
 
         XCUIDevice.shared.orientation = .portrait
-        let rotatedBackToPortrait = NSPredicate { _, _ in
-            let current = app.windows.firstMatch.frame.size
-            return current.height > current.width
-        }
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rotatedBackToPortrait, object: nil)], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) {
+                let current = app.windows.firstMatch.frame.size
+                return current.height > current.width
+            },
             "App window should rotate cleanly back to portrait"
         )
         XCTAssertTrue(
-            trapeziusCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(trapeziusCard, timeout: Self.uiTimeout),
             "Filtered card must remain visible after rotating back to portrait"
         )
         assertFourTopLevelTabsWithoutOverflow(in: app)

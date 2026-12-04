@@ -92,7 +92,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
-          key: ios-device-release-xcode27
+          key: ios-device-release-xcode27-v2
 
       - name: Build RemCore.xcframework (iOS device release) & Swift bindings
         run: bash tools/build-ios-xcframework.sh --device-only

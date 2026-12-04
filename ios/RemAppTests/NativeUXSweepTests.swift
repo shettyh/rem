@@ -6,6 +6,16 @@ import XCTest
 /// Native Apple design language, extended iPad/Split View layout, Dynamic Type,
 /// and shared extension rendering invariant tests.
 final class NativeUXSweepTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        UIView.setAnimationsEnabled(false)
+    }
+
+    override func tearDown() {
+        UIView.setAnimationsEnabled(true)
+        super.tearDown()
+    }
+
     // MARK: - Viewport & Hosting Helpers
 
     private struct SweepViewport {
@@ -159,7 +169,7 @@ final class NativeUXSweepTests: XCTestCase {
         interfaceStyle: UIUserInterfaceStyle,
         contentSizeCategory: UIContentSizeCategory = .large,
         dynamicTypeSize: DynamicTypeSize = .large,
-        settleMs: UInt64 = 240,
+        settleMs: UInt64 = 100,
         renderScale: CGFloat = 1.0,
         inspect: ((UIViewController, UIView, UIImage) throws -> Void)? = nil
     ) async throws -> UIImage {
@@ -220,43 +230,38 @@ final class NativeUXSweepTests: XCTestCase {
     }
 
     private func luminanceStats(of cgImage: CGImage) -> (mean: Double, range: Double)? {
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0, height > 0 else { return nil }
+        guard cgImage.width > 0, cgImage.height > 0 else { return nil }
+        let sampleW = min(96, cgImage.width)
+        let sampleH = min(96, cgImage.height)
 
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: &pixels,
-            width: width,
-            height: height,
+            width: sampleW,
+            height: sampleH,
             bitsPerComponent: 8,
-            bytesPerRow: width * 4,
+            bytesPerRow: sampleW * 4,
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil
         }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
 
         var minLum = 255.0
         var maxLum = 0.0
         var totalLum = 0.0
-        var samples = 0
-        let stepX = max(1, width / 96)
-        let stepY = max(1, height / 96)
-        for y in stride(from: 0, to: height, by: stepY) {
-            for x in stride(from: 0, to: width, by: stepX) {
-                let offset = (y * width + x) * 4
-                let r = Double(pixels[offset])
-                let g = Double(pixels[offset + 1])
-                let b = Double(pixels[offset + 2])
-                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                minLum = min(minLum, lum)
-                maxLum = max(maxLum, lum)
-                totalLum += lum
-                samples += 1
-            }
+        let samples = sampleW * sampleH
+        for i in 0..<samples {
+            let offset = i * 4
+            let r = Double(pixels[offset])
+            let g = Double(pixels[offset + 1])
+            let b = Double(pixels[offset + 2])
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            minLum = min(minLum, lum)
+            maxLum = max(maxLum, lum)
+            totalLum += lum
         }
         guard samples > 0 else { return nil }
         return (mean: totalLum / Double(samples), range: maxLum - minLum)
@@ -610,14 +615,14 @@ final class NativeUXSweepTests: XCTestCase {
         appState.selectedTab = .today
         appState.activeDeckId = rustDeck.id
 
-        let exportScale: CGFloat = isExportingScreenshots ? 2.0 : 1.0
+        let exportScale: CGFloat = 1.0
 
         // 1. RootTabView (light & dark): 4 static tabs, no overflow, no clipping.
         let rootLight = try await hostAndInspect(
             RootTabView(appState: appState),
             viewport: viewport,
             interfaceStyle: .light,
-            settleMs: 260,
+            settleMs: 120,
             renderScale: exportScale
         ) { controller, rootView, _ in
             self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "RootTabView")
@@ -640,7 +645,7 @@ final class NativeUXSweepTests: XCTestCase {
             RootTabView(appState: appState),
             viewport: viewport,
             interfaceStyle: .dark,
-            settleMs: 240
+            settleMs: 100
         )
         let rootLightLum = try inspectImageNonEmpty(rootLight, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),light)")
         let rootDarkLum = try inspectImageNonEmpty(rootDark, expectedSize: viewport.size, label: "RootTabView(\(viewport.name),dark)")
@@ -652,7 +657,7 @@ final class NativeUXSweepTests: XCTestCase {
             DecksView(appState: appState),
             viewport: viewport,
             interfaceStyle: .light,
-            settleMs: 260,
+            settleMs: 120,
             renderScale: exportScale
         ) { _, rootView, _ in
             self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DecksView")
@@ -661,7 +666,7 @@ final class NativeUXSweepTests: XCTestCase {
             DecksView(appState: appState),
             viewport: viewport,
             interfaceStyle: .dark,
-            settleMs: 240
+            settleMs: 100
         )
         let decksLightLum = try inspectImageNonEmpty(decksLight, expectedSize: viewport.size, label: "DecksView(\(viewport.name),light)")
         let decksDarkLum = try inspectImageNonEmpty(decksDark, expectedSize: viewport.size, label: "DecksView(\(viewport.name),dark)")
@@ -673,7 +678,7 @@ final class NativeUXSweepTests: XCTestCase {
             NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
             viewport: viewport,
             interfaceStyle: .light,
-            settleMs: 260
+            settleMs: 120
         ) { _, rootView, _ in
             self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "DeckDetailView")
         }
@@ -681,7 +686,7 @@ final class NativeUXSweepTests: XCTestCase {
             NavigationStack { DeckDetailView(appState: appState, deckId: rustDeck.id) },
             viewport: viewport,
             interfaceStyle: .dark,
-            settleMs: 240
+            settleMs: 100
         )
         let detailLightLum = try inspectImageNonEmpty(detailLight, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),light)")
         let detailDarkLum = try inspectImageNonEmpty(detailDark, expectedSize: viewport.size, label: "DeckDetailView(\(viewport.name),dark)")
@@ -693,7 +698,7 @@ final class NativeUXSweepTests: XCTestCase {
             SearchView(appState: appState),
             viewport: viewport,
             interfaceStyle: .light,
-            settleMs: 260,
+            settleMs: 120,
             renderScale: exportScale
         ) { _, rootView, _ in
             self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: "SearchView")
@@ -714,7 +719,7 @@ final class NativeUXSweepTests: XCTestCase {
             SearchView(appState: appState),
             viewport: viewport,
             interfaceStyle: .dark,
-            settleMs: 240
+            settleMs: 100
         )
         let searchLightLum = try inspectImageNonEmpty(searchLight, expectedSize: viewport.size, label: "SearchView(\(viewport.name),light)")
         let searchDarkLum = try inspectImageNonEmpty(searchDark, expectedSize: viewport.size, label: "SearchView(\(viewport.name),dark)")
@@ -732,7 +737,7 @@ final class NativeUXSweepTests: XCTestCase {
                 viewBuilder,
                 viewport: viewport,
                 interfaceStyle: .light,
-                settleMs: 240
+                settleMs: 120
             ) { _, rootView, _ in
                 self.assertNoHorizontalClipping(in: rootView, viewport: viewport, context: label)
             }
@@ -740,7 +745,7 @@ final class NativeUXSweepTests: XCTestCase {
                 viewBuilder,
                 viewport: viewport,
                 interfaceStyle: .dark,
-                settleMs: 220
+                settleMs: 100
             )
             let lightLum = try inspectImageNonEmpty(lightImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),light)")
             let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: viewport.size, label: "\(label)(\(viewport.name),dark)")
@@ -802,7 +807,7 @@ final class NativeUXSweepTests: XCTestCase {
                 interfaceStyle: .light,
                 contentSizeCategory: .accessibilityExtraLarge,
                 dynamicTypeSize: .accessibility2,
-                settleMs: 260
+                settleMs: 120
             ) { _, rootView, _ in
                 self.assertNoHorizontalClipping(
                     in: rootView,
@@ -818,14 +823,14 @@ final class NativeUXSweepTests: XCTestCase {
         }
 
         // ReviewScreen under Accessibility Extra Large: verify zero clipping and non-overlapping header vs dock.
-        let exportScale: CGFloat = isExportingScreenshots ? 2.0 : 1.0
+        let exportScale: CGFloat = 1.0
         let reviewImg = try await hostAndInspect(
             ReviewScreen(appState: appState, deckId: deck.id),
             viewport: viewport,
             interfaceStyle: .light,
             contentSizeCategory: .accessibilityExtraLarge,
             dynamicTypeSize: .accessibility2,
-            settleMs: 320,
+            settleMs: 180,
             renderScale: exportScale
         ) { _, rootView, _ in
             self.assertNoHorizontalClipping(

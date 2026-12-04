@@ -7,44 +7,246 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Key by branch name so pull_request + workflow_dispatch (e.g. release-please)
+  # share one concurrency group instead of running two full CI suites in parallel.
+  group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changed scopes
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+      release_tools: ${{ steps.filter.outputs.release_tools }}
+      rust: ${{ steps.filter.outputs.rust }}
+      sync_server: ${{ steps.filter.outputs.sync_server }}
+      sync_e2e: ${{ steps.filter.outputs.sync_e2e }}
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - name: Determine affected test scopes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch
+          import json
+          import os
+          import subprocess
+          import sys
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          event = os.environ["EVENT_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pr_number = os.environ.get("PR_NUMBER", "")
+          before_sha = os.environ.get("BEFORE_SHA", "")
+          head_sha = os.environ["HEAD_SHA"]
+
+          def emit(flags):
+              with open(out_path, "a", encoding="utf-8") as f:
+                  for k, v in flags.items():
+                      val = "true" if v else "false"
+                      print(f"scope {k}={val}")
+                      f.write(f"{k}={val}\n")
+
+          all_true = {
+              "web": True,
+              "release_tools": True,
+              "rust": True,
+              "sync_server": True,
+              "sync_e2e": True,
+              "ios": True,
+          }
+
+          if event == "workflow_dispatch":
+              print("workflow_dispatch: running all scopes")
+              emit(all_true)
+              sys.exit(0)
+
+          files = None
+          try:
+              if event == "pull_request" and pr_number:
+                  raw = subprocess.check_output(
+                      ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/files"],
+                      text=True,
+                  )
+                  pages = json.loads(raw)
+                  files = [item["filename"] for page in pages for item in page]
+              elif event == "push" and before_sha and before_sha != "0" * 40:
+                  raw = subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/compare/{before_sha}...{head_sha}"],
+                      text=True,
+                  )
+                  payload = json.loads(raw)
+                  changed = payload.get("files") or []
+                  # GitHub compare API caps files at 300; fail-open if truncated.
+                  if len(changed) < 250:
+                      files = [item["filename"] for item in changed]
+          except Exception as exc:
+              print(f"Failed to query changed files ({exc}); failing open to all scopes.", file=sys.stderr)
+
+          if not files:
+              print("No file list available (or truncated); running all scopes.")
+              emit(all_true)
+              sys.exit(0)
+
+          print(f"Changed files ({len(files)}):")
+          for path in files[:50]:
+              print(f"  - {path}")
+
+          def matches(patterns):
+              return any(
+                  fnmatch.fnmatch(path, pat)
+                  for path in files
+                  for pat in patterns
+              )
+
+          web_patterns = [
+              "src/*",
+              "src/**",
+              "index.html",
+              "public/*",
+              "public/**",
+              "package.json",
+              "package-lock.json",
+              "tsconfig.json",
+              "vite.config.ts",
+              ".github/workflows/ci.yml",
+          ]
+          release_tools_patterns = [
+              "install.sh",
+              "tools/*",
+              "tools/**",
+              "ios/Config/Version.xcconfig",
+              "ios/project.yml",
+              "ios/Rem.xcodeproj/**",
+              "ios/*/Resources/**",
+              ".github/workflows/ci.yml",
+              ".github/workflows/ios-testflight.yml",
+          ]
+          rust_patterns = [
+              "src-tauri/*",
+              "src-tauri/**",
+              "sync-server/src/wasm/*",
+              "sync-server/src/wasm/**",
+              "tools/build-sync-wasm.sh",
+              ".github/workflows/ci.yml",
+          ]
+          sync_server_patterns = [
+              "sync-server/*",
+              "sync-server/**",
+              ".github/workflows/ci.yml",
+          ]
+          sync_e2e_patterns = [
+              "sync-server/*",
+              "sync-server/**",
+              "src-tauri/Cargo.toml",
+              "src-tauri/Cargo.lock",
+              "src-tauri/crates/rem-core/**",
+              "src-tauri/crates/rem-sync/**",
+              "src-tauri/crates/rem-sync-reduce/**",
+              "tools/run-sync-e2e.sh",
+              ".github/workflows/ci.yml",
+          ]
+          ios_patterns = [
+              "ios/*",
+              "ios/**",
+              "src-tauri/Cargo.toml",
+              "src-tauri/Cargo.lock",
+              "src-tauri/crates/rem-core/**",
+              "src-tauri/crates/rem-sync/**",
+              "src-tauri/crates/rem-sync-reduce/**",
+              "src-tauri/crates/rem-ffi/**",
+              "src-tauri/crates/uniffi-bindgen/**",
+              "tools/build-ios-xcframework.sh",
+              "tools/boot-ios-simulator.sh",
+              "tools/select-latest-xcode.sh",
+              ".github/workflows/ci.yml",
+          ]
+
+          flags = {
+              "web": matches(web_patterns),
+              "release_tools": matches(release_tools_patterns) or matches(web_patterns),
+              "rust": matches(rust_patterns),
+              "sync_server": matches(sync_server_patterns),
+              "sync_e2e": matches(sync_e2e_patterns),
+              "ios": matches(ios_patterns),
+          }
+          emit(flags)
+          PY
+
   web:
     name: Web (test · build)
+    needs: changes
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
+      - name: Skip web suite when unaffected
+        if: needs.changes.outputs.web != 'true' && needs.changes.outputs.release_tools != 'true'
+        run: echo "No web or release tooling files changed; skipping."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.web == 'true' || needs.changes.outputs.release_tools == 'true'
 
       - uses: actions/setup-node@v7
+        if: needs.changes.outputs.web == 'true' || needs.changes.outputs.release_tools == 'true'
         with:
           node-version: 22
           cache: npm
 
-      - run: npm ci
-
-      - name: Audit dependencies
-        run: npm audit --audit-level=high
-
       - name: Test release installer selection and tooling
+        if: needs.changes.outputs.web == 'true' || needs.changes.outputs.release_tools == 'true'
         run: sh tools/test-install.sh && node tools/test-release-tools.mjs
 
-      - name: Install Playwright browsers (Chromium + WebKit)
-        run: npx playwright install --with-deps chromium webkit
+      - name: Install dependencies
+        if: needs.changes.outputs.web == 'true'
+        run: npm ci
 
-      - name: Test (unit + browser Chromium)
+      - name: Audit dependencies
+        if: needs.changes.outputs.web == 'true'
+        run: npm audit --audit-level=high
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        if: needs.changes.outputs.web == 'true'
+        run: echo "version=$(node -p "require('./node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        if: needs.changes.outputs.web == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-shell-webkit-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright system dependencies
+        if: needs.changes.outputs.web == 'true'
+        run: npx playwright install-deps chromium webkit
+
+      - name: Install Playwright browsers (Chromium headless shell + WebKit)
+        if: needs.changes.outputs.web == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --only-shell chromium webkit
+
+      # Running all three Vitest projects (unit, chromium, webkit) in a single
+      # invocation shares the Vite transform cache and executes concurrently.
+      - name: Test (unit + Chromium + WebKit parity)
+        if: needs.changes.outputs.web == 'true'
+        env:
+          VITEST_WEBKIT: '1'
         run: npm test
 
-      - name: Test WebKit parity (WKWebView CSS/focus/layout)
-        run: npm run test:webkit
-
       - name: Upload Playwright UI screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.web == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-ui-screenshots
@@ -54,10 +256,13 @@ jobs:
 
       # `npm run build` is `tsc --noEmit && vite build`, so this also typechecks.
       - name: Build
+        if: needs.changes.outputs.web == 'true'
         run: npm run build
 
   sync-server:
     name: Sync Server (Cloudflare Workers)
+    needs: changes
+    if: needs.changes.outputs.sync_server == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     defaults:
@@ -82,58 +287,83 @@ jobs:
 
   rust:
     name: Rust (fmt · clippy · test)
+    needs: changes
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      # Omit DWARF debuginfo in dev/test builds to cut rust-cache size ~3x and speed up linking.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     defaults:
       run:
         working-directory: src-tauri
     steps:
+      - name: Skip rust suite when unaffected
+        if: needs.changes.outputs.rust != 'true'
+        run: echo "No Rust or sync-WASM files changed; skipping."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.rust == 'true'
 
       - name: Install Tauri system dependencies
+        if: needs.changes.outputs.rust == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.rust == 'true'
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - uses: swatinem/rust-cache@v2
+        if: needs.changes.outputs.rust == 'true'
         with:
           workspaces: ./src-tauri -> target
+          key: rust-ci-nodebug
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Install cargo-audit and cargo-nextest
+        if: needs.changes.outputs.rust == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2,nextest
 
       - name: Audit dependencies
+        if: needs.changes.outputs.rust == 'true'
         run: cargo audit
 
       - name: Format check
+        if: needs.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        if: needs.changes.outputs.rust == 'true'
+        run: cargo nextest run --workspace --no-tests=pass
 
       - name: Verify sync WASM bundle freshness
+        if: needs.changes.outputs.rust == 'true'
         working-directory: .
         run: bash tools/build-sync-wasm.sh --check
 
   sync-e2e:
     name: Sync E2E (rem-sync ↔ wrangler)
+    needs: changes
+    if: needs.changes.outputs.sync_e2e == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libdbus-1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
 
       - uses: actions/setup-node@v7
         with:
@@ -150,27 +380,34 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
-          key: sync-e2e
+          key: sync-e2e-nodebug
 
       - name: Run live sync E2E tests
         run: bash tools/run-sync-e2e.sh
 
   ios:
     name: iOS (${{ matrix.label }})
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:
         include:
           - device: iphone
             label: iPhone
+            unit_test_scope: full
             run_ui_tests: true
           - device: ipad
             label: iPad
+            unit_test_scope: ipad
             run_ui_tests: true
           - device: duo
             label: iPhone Duo
+            unit_test_scope: duo
             run_ui_tests: false
     steps:
       - uses: actions/checkout@v7
@@ -178,7 +415,7 @@ jobs:
       - name: Select latest stable Xcode
         run: bash tools/select-latest-xcode.sh
 
-      - name: Select available ${{ matrix.label }} simulator
+      - name: Select and pre-boot ${{ matrix.label }} simulator
         id: simulators
         env:
           TARGET_DEVICE: ${{ matrix.device }}
@@ -254,6 +491,13 @@ jobs:
           echo "target_udid=$target_udid" >> "$GITHUB_OUTPUT"
           echo "target_name=$target_name" >> "$GITHUB_OUTPUT"
 
+          # Kick off cold simulator boot & iOS Data Migration now so it runs in
+          # parallel with Rust & Xcode compilation (~2-3 min of free overlap).
+          if [ -n "$target_udid" ]; then
+            echo "Pre-booting simulator $target_udid in background..."
+            xcrun simctl boot "$target_udid" || true
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         with:
@@ -263,7 +507,7 @@ jobs:
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         with:
           workspaces: ./src-tauri -> target
-          key: ios-sim-debug-xcode27
+          key: ios-sim-debug-xcode27-nodebug
 
       - name: Build RemCore.xcframework (simulator) & Swift bindings
         if: ${{ steps.simulators.outputs.target_udid != '' }}
@@ -287,6 +531,7 @@ jobs:
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         env:
           DEVICE: ${{ matrix.device }}
+          UNIT_TEST_SCOPE: ${{ matrix.unit_test_scope }}
           RUN_UI_TESTS: ${{ matrix.run_ui_tests }}
         run: |
           set -euo pipefail
@@ -294,36 +539,62 @@ jobs:
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
           bash tools/boot-ios-simulator.sh "$UDID"
           mkdir -p "$RUNNER_TEMP/ios-screenshots/$DEVICE"
-          # Skip the local SKTestSession purchase-sheet test on headless GitHub
-          # Actions simulators: `SKTestSession` fails with `SKInternalErrorDomain Code=3`
-          # under headless `xcodebuild test`, leaving `disableDialogs = true` inactive
-          # so `product.purchase()` blocks forever waiting on the confirmation sheet.
-          # Run it locally in Xcode; all other StoreKit/entitlement unit tests run here.
+
+          XCTESTRUN=$(find "$RUNNER_TEMP/ios-derived-data/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -n 1)
+          test -f "$XCTESTRUN"
+
+          # Run the full 91-test RemAppTests suite on iPhone (which already exercises all
+          # synthetic iPhone/Duo/iPad viewports, Dynamic Type, Rust/SQLite/FSRS, and extensions).
+          # On iPad and Duo, run only the host-idiom/device-specific unit & layout tests so we
+          # don't redundantly re-run 80+ host-independent tests 3x across macOS runners.
+          UNIT_TEST_ARGS=()
+          case "$UNIT_TEST_SCOPE" in
+            full)
+              # Skip the local SKTestSession purchase-sheet test on headless GitHub
+              # Actions simulators (`SKInternalErrorDomain Code=3`).
+              UNIT_TEST_ARGS+=(
+                -only-testing:RemAppTests
+                -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration
+              )
+              ;;
+            ipad)
+              UNIT_TEST_ARGS+=(
+                -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
+                -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
+              )
+              ;;
+            duo)
+              UNIT_TEST_ARGS+=(
+                -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
+                -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
+                -only-testing:RemAppTests/RemAppTests/testDuoSearchExpandAndRandomTransitions
+                -only-testing:RemAppTests/RemAppTests/testFirstRunViewBalancedLayoutAcrossIpadAndShortDuo
+                -only-testing:RemAppTests/RemAppTests/testStatsViewDuoPortraitVsIpadLandscapeLayoutInvariants
+                -only-testing:RemAppTests/RemAppTests/testUnifiedToolbarAndQuickCaptureRenderAcrossIPhoneDuoAndIPadLightAndDark
+                -only-testing:RemAppTests/RemAppTests/testLargeCollectionRootTabViewFourTabsNoOverflowAndBadgeCap
+                -only-testing:RemAppTests/RemAppTests/testReviewScreenToastNeverOverlapsDockOrHeaderInUnrevealedAndRevealedStates
+              )
+              ;;
+          esac
+
           TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/$DEVICE" \
             xcodebuild test-without-building \
-              -project ios/Rem.xcodeproj \
-              -scheme RemApp \
-              -configuration Debug \
-              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+              -xctestrun "$XCTESTRUN" \
               -destination "id=$UDID" \
               -resultBundlePath "$RUNNER_TEMP/RemAppTests-$DEVICE.xcresult" \
-              -only-testing:RemAppTests \
-              -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration \
+              "${UNIT_TEST_ARGS[@]}" \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 180
+              -default-test-execution-time-allowance 120
 
           if [ "$RUN_UI_TESTS" = "true" ]; then
             xcrun simctl terminate "$UDID" com.shettyh.rem || true
             xcodebuild test-without-building \
-              -project ios/Rem.xcodeproj \
-              -scheme RemApp \
-              -configuration Debug \
-              -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+              -xctestrun "$XCTESTRUN" \
               -destination "id=$UDID" \
               -resultBundlePath "$RUNNER_TEMP/RemAppUITests-$DEVICE.xcresult" \
               -only-testing:RemAppUITests \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 240
+              -default-test-execution-time-allowance 180
           fi
 
       - name: Upload iOS UI screenshots (${{ matrix.label }})

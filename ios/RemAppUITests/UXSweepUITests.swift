@@ -18,12 +18,56 @@ final class UXSweepUITests: XCTestCase {
 
     // MARK: - Launch & Resilient Navigation Helpers
 
+    @discardableResult
+    private func waitUntilExists(_ element: XCUIElement, timeout: TimeInterval = uiTimeout) -> Bool {
+        if element.exists {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if element.exists {
+                return true
+            }
+        }
+        return element.exists
+    }
+
+    @discardableResult
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval = uiTimeout) -> Bool {
+        if !element.exists {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if !element.exists {
+                return true
+            }
+        }
+        return !element.exists
+    }
+
+    private func waitUntil(timeout: TimeInterval = uiTimeout, condition: () -> Bool) -> Bool {
+        if condition() {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            if condition() {
+                return true
+            }
+        }
+        return condition()
+    }
+
     private func launchApp(arguments: [String] = ["--uitesting", "--seed-fixture"]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(
-            app.windows.firstMatch.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(app.windows.firstMatch, timeout: Self.uiTimeout),
             "App window should appear after launch"
         )
         return app
@@ -184,23 +228,25 @@ final class UXSweepUITests: XCTestCase {
 
     private func openSettingsSheet(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let byId = app.buttons["toolbar.settingsButton"].firstMatch
-        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+        let fallback = app.navigationBars.buttons["Settings"].firstMatch
+        _ = waitUntil(timeout: Self.uiTimeout) { (byId.exists && byId.isHittable) || fallback.exists }
+        if byId.exists && byId.isHittable {
             byId.tap()
             return
         }
-        let fallback = app.navigationBars.buttons["Settings"].firstMatch
-        XCTAssertTrue(fallback.waitForExistence(timeout: Self.uiTimeout), "Settings toolbar button should exist", file: file, line: line)
+        XCTAssertTrue(waitUntilExists(fallback, timeout: Self.uiTimeout), "Settings toolbar button should exist", file: file, line: line)
         fallback.tap()
     }
 
     private func dismissSettingsSheet(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let byId = app.buttons["settings.doneButton"].firstMatch
-        if byId.waitForExistence(timeout: Self.uiTimeout) && byId.isHittable {
+        let fallback = app.navigationBars.buttons["Done"].firstMatch
+        _ = waitUntil(timeout: Self.uiTimeout) { (byId.exists && byId.isHittable) || fallback.exists }
+        if byId.exists && byId.isHittable {
             byId.tap()
             return
         }
-        let fallback = app.navigationBars.buttons["Done"].firstMatch
-        XCTAssertTrue(fallback.waitForExistence(timeout: Self.uiTimeout), "Settings Done button should exist", file: file, line: line)
+        XCTAssertTrue(waitUntilExists(fallback, timeout: Self.uiTimeout), "Settings Done button should exist", file: file, line: line)
         fallback.tap()
     }
 
@@ -230,14 +276,7 @@ final class UXSweepUITests: XCTestCase {
         let toastContainer = app.descendants(matching: .any)["rem.toast"].firstMatch
         guard toastMsg.exists || toastContainer.exists else { return }
 
-        let gone = NSPredicate(format: "exists == false")
-        _ = XCTWaiter.wait(
-            for: [
-                XCTNSPredicateExpectation(predicate: gone, object: toastMsg),
-                XCTNSPredicateExpectation(predicate: gone, object: toastContainer),
-            ],
-            timeout: 5
-        )
+        _ = waitUntil(timeout: 5) { !toastMsg.exists && !toastContainer.exists }
     }
 
     private func tapMenuItem(
@@ -250,7 +289,7 @@ final class UXSweepUITests: XCTestCase {
         let compound = NSCompoundPredicate(orPredicateWithSubpredicates: predicates)
         let candidate = app.buttons.matching(compound).firstMatch
         XCTAssertTrue(
-            candidate.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(candidate, timeout: Self.uiTimeout),
             "Expected menu item matching one of \(labels)",
             file: file,
             line: line
@@ -268,14 +307,14 @@ final class UXSweepUITests: XCTestCase {
 
         let newCardButton = app.buttons["deckDetail.newCardButton"].firstMatch
         XCTAssertTrue(
-            newCardButton.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(newCardButton, timeout: Self.uiTimeout),
             "New Card toolbar button should appear in DeckDetailView"
         )
         newCardButton.tap()
 
         let frontEditor = app.textViews.element(boundBy: 0)
         XCTAssertTrue(
-            frontEditor.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(frontEditor, timeout: Self.uiTimeout),
             "QuickCaptureSheet front Markdown editor should appear"
         )
         XCTAssertTrue(frontEditor.isHittable, "Front editor should be hittable")
@@ -288,13 +327,13 @@ final class UXSweepUITests: XCTestCase {
         let formatToggle = app.buttons.matching(
             NSPredicate(format: "label CONTAINS[cd] 'Format' OR label ==[cd] 'Aa'")
         ).firstMatch
-        if !clozeButton.exists && !boldButton.exists && formatToggle.waitForExistence(timeout: 2) && formatToggle.isHittable {
+        if !clozeButton.exists && !boldButton.exists && waitUntilExists(formatToggle, timeout: 1.5) && formatToggle.isHittable {
             formatToggle.tap()
         }
-        if clozeButton.waitForExistence(timeout: 3) && clozeButton.isHittable {
+        if waitUntilExists(clozeButton, timeout: 2) && clozeButton.isHittable {
             clozeButton.tap()
             frontEditor.typeText("Rust")
-        } else if boldButton.waitForExistence(timeout: 2) && boldButton.isHittable {
+        } else if waitUntilExists(boldButton, timeout: 1.5) && boldButton.isHittable {
             boldButton.tap()
             frontEditor.typeText("Rust")
         } else {
@@ -307,16 +346,18 @@ final class UXSweepUITests: XCTestCase {
             jumpToAnswer.tap()
         }
         let backEditor = app.textViews.element(boundBy: 1)
-        if backEditor.waitForExistence(timeout: 4) && backEditor.isHittable {
+        if waitUntilExists(backEditor, timeout: 4) && backEditor.isHittable {
             backEditor.tap()
             backEditor.typeText("Abstractions compile down with no runtime overhead.")
         }
 
         let saveButton = app.navigationBars.buttons["Save"].firstMatch
-        let resolvedSave = saveButton.waitForExistence(timeout: Self.uiTimeout)
-            ? saveButton
-            : app.buttons["Save"].firstMatch
-        XCTAssertTrue(resolvedSave.waitForExistence(timeout: Self.uiTimeout), "Save button should exist in QuickCaptureSheet")
+        let fallbackSave = app.buttons["Save"].firstMatch
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) { saveButton.exists || fallbackSave.exists },
+            "Save button should exist in QuickCaptureSheet"
+        )
+        let resolvedSave = saveButton.exists ? saveButton : fallbackSave
         XCTAssertTrue(resolvedSave.isEnabled, "Save button should be enabled after entering front text")
         resolvedSave.tap()
 
@@ -325,7 +366,7 @@ final class UXSweepUITests: XCTestCase {
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'zero-cost abstraction'")
         ).firstMatch
         XCTAssertTrue(
-            createdCardRow.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(createdCardRow, timeout: Self.uiTimeout),
             "Created card should appear in DeckDetailView after saving QuickCaptureSheet"
         )
         assertNoErrorToast(in: app)
@@ -335,7 +376,7 @@ final class UXSweepUITests: XCTestCase {
         createdCardRow.tap()
         let editFront = app.textViews.element(boundBy: 0)
         XCTAssertTrue(
-            editFront.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(editFront, timeout: Self.uiTimeout),
             "Tapping a card row should open QuickCaptureSheet in edit mode"
         )
         let editValue = (editFront.value as? String) ?? ""
@@ -345,9 +386,12 @@ final class UXSweepUITests: XCTestCase {
         )
 
         let cancelButton = app.navigationBars.buttons["Cancel"].firstMatch
-        let resolvedCancel = cancelButton.exists ? cancelButton : app.buttons["Cancel"].firstMatch
-        XCTAssertTrue(resolvedCancel.waitForExistence(timeout: Self.uiTimeout), "Cancel button should exist in edit sheet")
-        resolvedCancel.tap()
+        let fallbackCancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) { cancelButton.exists || fallbackCancel.exists },
+            "Cancel button should exist in edit sheet"
+        )
+        (cancelButton.exists ? cancelButton : fallbackCancel).tap()
         assertNoErrorToast(in: app)
     }
 
@@ -361,27 +405,29 @@ final class UXSweepUITests: XCTestCase {
 
         // 1. Open Deck Options, rename deck, and save.
         let actionsMenu = app.buttons["deckDetail.actionsMenu"].firstMatch
-        XCTAssertTrue(actionsMenu.waitForExistence(timeout: Self.uiTimeout), "Deck actions menu button should exist")
+        XCTAssertTrue(waitUntilExists(actionsMenu, timeout: Self.uiTimeout), "Deck actions menu button should exist")
         actionsMenu.tap()
         tapMenuItem(matching: ["Deck Options", "Edit deck", "Edit Deck"], in: app)
 
         let nameField = app.textFields["Deck name"].firstMatch
-        let resolvedNameField = nameField.waitForExistence(timeout: Self.uiTimeout)
-            ? nameField
-            : app.textFields.firstMatch
-        XCTAssertTrue(resolvedNameField.waitForExistence(timeout: Self.uiTimeout), "Deck name TextField should appear in Deck Options")
+        let fallbackNameField = app.textFields.firstMatch
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) { nameField.exists || fallbackNameField.exists },
+            "Deck name TextField should appear in Deck Options"
+        )
+        let resolvedNameField = nameField.exists ? nameField : fallbackNameField
         resolvedNameField.tap()
         resolvedNameField.typeText(" Core")
 
         let saveOptions = app.navigationBars.buttons["Save"].firstMatch
-        XCTAssertTrue(saveOptions.waitForExistence(timeout: Self.uiTimeout), "Deck Options Save button should exist")
+        XCTAssertTrue(waitUntilExists(saveOptions, timeout: Self.uiTimeout), "Deck Options Save button should exist")
         XCTAssertTrue(saveOptions.isEnabled, "Deck Options Save button should be enabled")
         saveOptions.tap()
         assertNoErrorToast(in: app)
 
         // Confirm Deck Options dismissed back to DeckDetailView.
         XCTAssertTrue(
-            actionsMenu.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(actionsMenu, timeout: Self.uiTimeout),
             "Should return to DeckDetailView after saving Deck Options"
         )
 
@@ -392,7 +438,7 @@ final class UXSweepUITests: XCTestCase {
         let previewOption = app.buttons.matching(
             NSPredicate(format: "label CONTAINS[cd] 'Preview new cards'")
         ).firstMatch
-        if previewOption.waitForExistence(timeout: 3) && previewOption.isHittable {
+        if waitUntilExists(previewOption, timeout: 2) && previewOption.isHittable {
             previewOption.tap()
         }
 
@@ -400,57 +446,52 @@ final class UXSweepUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS[cd] 'Start custom study' OR label CONTAINS[cd] 'Start Custom Study'")
         ).firstMatch
         XCTAssertTrue(
-            startCustomStudy.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(startCustomStudy, timeout: Self.uiTimeout),
             "Start custom study button should appear in CustomStudySheet"
         )
         startCustomStudy.tap()
 
         let showAnswer = app.buttons["review.showAnswerButton"].firstMatch
         XCTAssertTrue(
-            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(showAnswer, timeout: Self.uiTimeout),
             "Custom Study should launch ReviewScreen with Show answer button"
         )
         let endSession = app.buttons["End session"].firstMatch
-        XCTAssertTrue(endSession.waitForExistence(timeout: Self.uiTimeout), "End session button should exist in ReviewScreen")
+        XCTAssertTrue(waitUntilExists(endSession, timeout: Self.uiTimeout), "End session button should exist in ReviewScreen")
         endSession.tap()
 
         // 3. Grade a real card from Today so Stats transitions from empty to populated.
         tapPrimaryTab(in: app, identifier: "tab.today", label: "Today")
         let startReview = app.buttons["today.startReviewButton"].firstMatch
-        XCTAssertTrue(startReview.waitForExistence(timeout: Self.uiTimeout), "Start review button should appear on Today")
+        XCTAssertTrue(waitUntilExists(startReview, timeout: Self.uiTimeout), "Start review button should appear on Today")
         startReview.tap()
 
-        XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(showAnswer, timeout: Self.uiTimeout))
         showAnswer.tap()
 
         let goodButton = app.buttons["review.grade.good"].firstMatch
-        XCTAssertTrue(goodButton.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(goodButton, timeout: Self.uiTimeout))
         goodButton.tap()
         assertNoErrorToast(in: app)
 
-        XCTAssertTrue(endSession.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(endSession, timeout: Self.uiTimeout))
         endSession.tap()
 
         // 4. Switch to Stats and verify populated review metrics replace the empty state.
         tapPrimaryTab(in: app, identifier: "tab.stats", label: "Stats")
 
         let emptyHistory = app.staticTexts["No review history yet"]
-        let emptyGone = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"),
-            object: emptyHistory
-        )
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [emptyGone], timeout: Self.uiTimeout),
-            .completed,
+        XCTAssertTrue(
+            waitUntilGone(emptyHistory, timeout: Self.uiTimeout),
             "Stats should replace empty review history state after grading a card"
         )
 
         let populatedStatsAnchor = app.otherElements["stats.reviewActivityCard"].firstMatch
         let reviewsKpi = app.descendants(matching: .any)["stats.kpi.reviews"].firstMatch
         let reviewsLabel = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[cd] 'Reviews'")).firstMatch
-        let hasPopulatedStats = populatedStatsAnchor.waitForExistence(timeout: Self.uiTimeout)
-            || reviewsKpi.waitForExistence(timeout: 3)
-            || reviewsLabel.waitForExistence(timeout: 3)
+        let hasPopulatedStats = waitUntil(timeout: Self.uiTimeout) {
+            populatedStatsAnchor.exists || reviewsKpi.exists || reviewsLabel.exists
+        }
         XCTAssertTrue(hasPopulatedStats, "Stats should display populated review metrics/chart after a review")
         assertNoErrorToast(in: app)
     }
@@ -466,7 +507,7 @@ final class UXSweepUITests: XCTestCase {
         let lightSegment = app.buttons["Light"].firstMatch
         let systemSegment = app.buttons["System"].firstMatch
 
-        XCTAssertTrue(darkSegment.waitForExistence(timeout: Self.uiTimeout), "Dark appearance segment should exist in Settings")
+        XCTAssertTrue(waitUntilExists(darkSegment, timeout: Self.uiTimeout), "Dark appearance segment should exist in Settings")
         XCTAssertTrue(lightSegment.exists, "Light appearance segment should exist in Settings")
         XCTAssertTrue(systemSegment.exists, "System appearance segment should exist in Settings")
 
@@ -487,7 +528,7 @@ final class UXSweepUITests: XCTestCase {
 
         // Switch back through Light and System to confirm all three modes remain interactive.
         openSettingsSheet(in: app)
-        XCTAssertTrue(lightSegment.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(lightSegment, timeout: Self.uiTimeout))
         lightSegment.tap()
         XCTAssertTrue(lightSegment.isSelected, "Light appearance segment should become selected")
 
@@ -516,7 +557,7 @@ final class UXSweepUITests: XCTestCase {
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Pin'")
         ).firstMatch
         XCTAssertTrue(
-            rustCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(rustCard, timeout: Self.uiTimeout),
             "Selecting Rust in iPad Decks should display its cards in the detail column"
         )
         let windowFrame = app.windows.firstMatch.frame
@@ -528,7 +569,7 @@ final class UXSweepUITests: XCTestCase {
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND (label CONTAINS[cd] 'pacemaker' OR label CONTAINS[cd] 'ECG')")
         ).firstMatch
         XCTAssertTrue(
-            cardioCard.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(cardioCard, timeout: Self.uiTimeout),
             "Switching deck selection to Cardiology in iPad master-detail should update detail column"
         )
 
@@ -536,7 +577,7 @@ final class UXSweepUITests: XCTestCase {
         app.typeKey("k", modifierFlags: .command)
         let searchField = app.searchFields.firstMatch
         XCTAssertTrue(
-            searchField.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(searchField, timeout: Self.uiTimeout),
             "Cmd+K should navigate to Search and display the search field on iPad"
         )
 
@@ -544,14 +585,14 @@ final class UXSweepUITests: XCTestCase {
         let statsAnchor = app.staticTexts["No review history yet"]
         let statsRange = app.segmentedControls["stats.rangePicker"].firstMatch
         XCTAssertTrue(
-            statsAnchor.waitForExistence(timeout: Self.uiTimeout) || statsRange.waitForExistence(timeout: 3),
+            waitUntil(timeout: Self.uiTimeout) { statsAnchor.exists || statsRange.exists },
             "Cmd+3 should switch to Stats on iPad"
         )
 
         app.typeKey(",", modifierFlags: .command)
         let settingsDone = app.buttons["settings.doneButton"].firstMatch
         XCTAssertTrue(
-            settingsDone.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(settingsDone, timeout: Self.uiTimeout),
             "Cmd+, should open the Settings sheet on iPad"
         )
         dismissSettingsSheet(in: app)
@@ -559,25 +600,25 @@ final class UXSweepUITests: XCTestCase {
         app.typeKey("1", modifierFlags: .command)
         let startReview = app.buttons["today.startReviewButton"].firstMatch
         XCTAssertTrue(
-            startReview.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(startReview, timeout: Self.uiTimeout),
             "Cmd+1 should switch back to Today on iPad"
         )
 
         // 3. Review hardware keyboard shortcuts: Space (Reveal), 3 (Good), Cmd+Z (Undo).
         startReview.tap()
         let showAnswer = app.buttons["review.showAnswerButton"].firstMatch
-        XCTAssertTrue(showAnswer.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertTrue(waitUntilExists(showAnswer, timeout: Self.uiTimeout))
 
         app.typeKey(" ", modifierFlags: [])
         let goodButton = app.buttons["review.grade.good"].firstMatch
         XCTAssertTrue(
-            goodButton.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(goodButton, timeout: Self.uiTimeout),
             "Space should reveal the answer and show grade buttons on iPad"
         )
 
         app.typeKey("3", modifierFlags: [])
         XCTAssertTrue(
-            showAnswer.waitForExistence(timeout: Self.uiTimeout),
+            waitUntilExists(showAnswer, timeout: Self.uiTimeout),
             "Pressing 3 should grade Good and advance to the next card"
         )
         assertNoErrorToast(in: app)
@@ -585,7 +626,7 @@ final class UXSweepUITests: XCTestCase {
         app.typeKey("z", modifierFlags: .command)
         let undoToast = app.staticTexts["rem.toastMessage"]
         XCTAssertTrue(
-            showAnswer.waitForExistence(timeout: Self.uiTimeout) || undoToast.waitForExistence(timeout: 3),
+            waitUntil(timeout: Self.uiTimeout) { showAnswer.exists || undoToast.exists },
             "Cmd+Z should undo the previous grade cleanly on iPad"
         )
         assertNoErrorToast(in: app)

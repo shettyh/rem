@@ -6,6 +6,14 @@ name: Build installers
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'site/**'
+      - 'ios/**'
+      - 'sync-server/**'
+      - 'skills/**'
+      - '**.md'
+      - 'LICENSE'
 
 concurrency:
   group: build-${{ github.ref }}
@@ -14,6 +22,8 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.artifact }}
+    # Release commits already build and attach all platform installers via release.yml.
+    if: "!startsWith(github.event.head_commit.message, 'chore: release ')"
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +51,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - uses: actions/setup-node@v7
         with:
@@ -68,35 +78,36 @@ jobs:
             node tools/stage-cli-sidecar.mjs
           fi
 
-      # `tauri build` runs the frontend build (beforeBuildCommand) then bundles.
-      - name: Build installers
-        run: npx tauri build ${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json
-
-      - name: Build CLI archives (macOS)
+      # Package standalone CLI archives immediately from the binaries already compiled
+      # above instead of re-invoking `cargo build --release -p rem-cli` after `tauri build`.
+      - name: Package CLI archives (macOS)
         if: matrix.platform == 'macos-latest'
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p src-tauri/dist-cli
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --manifest-path src-tauri/Cargo.toml --release -p rem-cli --target "$target"
             tar -C "src-tauri/target/$target/release" -czf "src-tauri/dist-cli/rem-cli-$target.tar.gz" rem
           done
 
-      - name: Build CLI archive (Linux)
+      - name: Package CLI archive (Linux)
         if: matrix.platform == 'ubuntu-22.04'
         shell: bash
         run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --release -p rem-cli
+          set -euo pipefail
           mkdir -p src-tauri/dist-cli
           tar -C src-tauri/target/release -czf src-tauri/dist-cli/rem-cli-x86_64-unknown-linux-gnu.tar.gz rem
 
-      - name: Build CLI archive (Windows)
+      - name: Package CLI archive (Windows)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --release -p rem-cli
           New-Item -ItemType Directory -Force src-tauri/dist-cli | Out-Null
           Compress-Archive -Path src-tauri/target/release/rem.exe -DestinationPath src-tauri/dist-cli/rem-cli-x86_64-pc-windows-msvc.zip
+
+      # `tauri build` runs the frontend build (beforeBuildCommand) then bundles.
+      - name: Build installers
+        run: npx tauri build ${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json
 
       - uses: actions/upload-artifact@v7
         with:
