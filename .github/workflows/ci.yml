@@ -511,10 +511,6 @@ jobs:
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         run: |
           set -euo pipefail
-          # Pre-boot the simulator AFTER Rust toolchain & RemCore compilation finish
-          # (avoiding CPU/IO contention with rustup/cargo on 3-vCPU runners) so cold
-          # simulator boot & iOS Data Migration overlap with `xcodebuild build-for-testing`.
-          xcrun simctl boot "${{ steps.simulators.outputs.target_udid }}" || true
           xcodebuild build-for-testing \
             -project ios/Rem.xcodeproj \
             -scheme RemApp \
