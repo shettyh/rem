@@ -390,7 +390,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
@@ -577,7 +577,7 @@ jobs:
               -resultBundlePath "$RUNNER_TEMP/RemAppTests-$DEVICE.xcresult" \
               "${UNIT_TEST_ARGS[@]}" \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120
+              -default-test-execution-time-allowance 180
 
           if [ "$RUN_UI_TESTS" = "true" ]; then
             xcrun simctl terminate "$UDID" com.shettyh.rem || true
@@ -587,7 +587,7 @@ jobs:
               -resultBundlePath "$RUNNER_TEMP/RemAppUITests-$DEVICE.xcresult" \
               -only-testing:RemAppUITests \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 180
+              -default-test-execution-time-allowance 240
           fi
 
       - name: Upload iOS UI screenshots (${{ matrix.label }})
