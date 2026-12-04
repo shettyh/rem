@@ -5045,11 +5045,21 @@ final class RemAppTests: XCTestCase {
                 @MainActor
                 func findToastFrame(
                     in inspector: ViewTreeInspector,
+                    image: UIImage,
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
+                    let matchedBox = inspector.firstTextBox(in: textBoxes, containing: toastText)
+                        ?? inspector.firstTextBox(
+                            in: inspector.recognizedTextBoxes(
+                                in: image,
+                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.45),
+                                recognitionLevel: .accurate
+                            ),
+                            containing: toastText
+                        )
                     let msgBox = try XCTUnwrap(
-                        inspector.firstTextBox(in: textBoxes, containing: toastText),
+                        matchedBox,
                         "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message"
                     )
                     return inspector.enclosingStyledLayerFrame(
@@ -5064,9 +5074,22 @@ final class RemAppTests: XCTestCase {
                 let inspectorBefore = context.inspector
                 let textBoxesBefore = inspectorBefore.recognizedTextBoxes(in: unrevealedImage)
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
-                let toastBefore = try findToastFrame(in: inspectorBefore, textBoxes: textBoxesBefore, phase: "unrevealed")
+                let toastBefore = try findToastFrame(
+                    in: inspectorBefore,
+                    image: unrevealedImage,
+                    textBoxes: textBoxesBefore,
+                    phase: "unrevealed"
+                )
                 let showAnswerBox = try XCTUnwrap(
-                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
+                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer")
+                        ?? inspectorBefore.firstTextBox(
+                            in: inspectorBefore.recognizedTextBoxes(
+                                in: unrevealedImage,
+                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.25),
+                                recognitionLevel: .accurate
+                            ),
+                            containing: "Show answer"
+                        ),
                     "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
                 )
                 let dockBefore = inspectorBefore.enclosingStyledLayerFrame(
@@ -5144,15 +5167,33 @@ final class RemAppTests: XCTestCase {
                 )
 
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
-                let toastAfter = try findToastFrame(in: inspectorAfter, textBoxes: textBoxesAfter, phase: "revealed")
+                let toastAfter = try findToastFrame(
+                    in: inspectorAfter,
+                    image: revealedImage,
+                    textBoxes: textBoxesAfter,
+                    phase: "revealed"
+                )
 
+                var accurateDockBoxes: [(text: String, frame: CGRect)]?
                 @MainActor
                 func findGradeButton(_ title: String) throws -> CGRect {
+                    let matchTitle: (String) -> Bool = { text in
+                        text.caseInsensitiveCompare(title) == .orderedSame
+                            || text.localizedCaseInsensitiveContains(title)
+                    }
+                    var matched = inspectorAfter.firstTextBox(in: textBoxesAfter, matching: matchTitle)
+                    if matched == nil {
+                        if accurateDockBoxes == nil {
+                            accurateDockBoxes = inspectorAfter.recognizedTextBoxes(
+                                in: revealedImage,
+                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.25),
+                                recognitionLevel: .accurate
+                            )
+                        }
+                        matched = inspectorAfter.firstTextBox(in: accurateDockBoxes ?? [], matching: matchTitle)
+                    }
                     let textBox = try XCTUnwrap(
-                        inspectorAfter.firstTextBox(in: textBoxesAfter) { text in
-                            text.caseInsensitiveCompare(title) == .orderedSame
-                                || text.localizedCaseInsensitiveContains(title)
-                        },
+                        matched,
                         "ReviewScreen.revealed(\(viewport.name)): missing grade button '\(title)' (found: \(textBoxesAfter.map(\.text)))"
                     )
                     return inspectorAfter.enclosingStyledLayerFrame(
