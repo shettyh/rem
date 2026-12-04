@@ -2245,7 +2245,7 @@ final class RemAppTests: XCTestCase {
         }
 
         let context = RenderHostContext(controller: controller, rootView: controller.view, size: size)
-        await context.settle(min(settleMs, 160))
+        await context.settle(settleMs)
         let image = context.captureImage(scale: 2.0)
         try await inspect(context, image)
         return image
@@ -5045,21 +5045,11 @@ final class RemAppTests: XCTestCase {
                 @MainActor
                 func findToastFrame(
                     in inspector: ViewTreeInspector,
-                    image: UIImage,
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
-                    let matchedBox = inspector.firstTextBox(in: textBoxes, containing: toastText)
-                        ?? inspector.firstTextBox(
-                            in: inspector.recognizedTextBoxes(
-                                in: image,
-                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.45),
-                                recognitionLevel: .accurate
-                            ),
-                            containing: toastText
-                        )
                     let msgBox = try XCTUnwrap(
-                        matchedBox,
+                        inspector.firstTextBox(in: textBoxes, containing: toastText),
                         "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message"
                     )
                     return inspector.enclosingStyledLayerFrame(
@@ -5072,24 +5062,18 @@ final class RemAppTests: XCTestCase {
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
                 let inspectorBefore = context.inspector
-                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(in: unrevealedImage)
+                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(
+                    in: unrevealedImage,
+                    recognitionLevel: .accurate
+                )
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
                 let toastBefore = try findToastFrame(
                     in: inspectorBefore,
-                    image: unrevealedImage,
                     textBoxes: textBoxesBefore,
                     phase: "unrevealed"
                 )
                 let showAnswerBox = try XCTUnwrap(
-                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer")
-                        ?? inspectorBefore.firstTextBox(
-                            in: inspectorBefore.recognizedTextBoxes(
-                                in: unrevealedImage,
-                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.25),
-                                recognitionLevel: .accurate
-                            ),
-                            containing: "Show answer"
-                        ),
+                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
                     "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
                 )
                 let dockBefore = inspectorBefore.enclosingStyledLayerFrame(
@@ -5126,13 +5110,13 @@ final class RemAppTests: XCTestCase {
                 // Poll until async `studyReveal` FFI installs grade shortcuts ("1"..."4") and
                 // the spring transition finishes rendering the 4-button grade dock.
                 for _ in 0..<20 {
-                    await context.settle(50)
+                    await context.settle(80)
                     let keyInputs = Set(context.inspector.findKeyCommands(from: context.controller).map(\.1.input))
                     if keyInputs.contains("1") && keyInputs.contains("4") {
                         break
                     }
                 }
-                await context.settle(120)
+                await context.settle(240)
 
                 // Keep toast active in case auto-dismiss fired, and retry capture briefly if
                 // SwiftUI's reveal transition is still completing on a loaded CI runner.
@@ -5142,18 +5126,21 @@ final class RemAppTests: XCTestCase {
                 for attempt in 0..<8 {
                     if appState.toastMessage == nil {
                         appState.toastMessage = toastText
-                        await context.settle(120)
+                        await context.settle(180)
                     }
                     revealedImage = context.captureImage(scale: 2.0)
                     inspectorAfter = context.inspector
-                    textBoxesAfter = inspectorAfter.recognizedTextBoxes(in: revealedImage)
+                    textBoxesAfter = inspectorAfter.recognizedTextBoxes(
+                        in: revealedImage,
+                        recognitionLevel: .accurate
+                    )
                     let hasAgain = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Again") != nil
                     let hasEasy = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Easy") != nil
                     if hasAgain && hasEasy {
                         break
                     }
                     if attempt < 7 {
-                        await context.settle(150)
+                        await context.settle(200)
                     }
                 }
                 _ = try self.inspectRenderedImage(
@@ -5169,31 +5156,17 @@ final class RemAppTests: XCTestCase {
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
                 let toastAfter = try findToastFrame(
                     in: inspectorAfter,
-                    image: revealedImage,
                     textBoxes: textBoxesAfter,
                     phase: "revealed"
                 )
 
-                var accurateDockBoxes: [(text: String, frame: CGRect)]?
                 @MainActor
                 func findGradeButton(_ title: String) throws -> CGRect {
-                    let matchTitle: (String) -> Bool = { text in
-                        text.caseInsensitiveCompare(title) == .orderedSame
-                            || text.localizedCaseInsensitiveContains(title)
-                    }
-                    var matched = inspectorAfter.firstTextBox(in: textBoxesAfter, matching: matchTitle)
-                    if matched == nil {
-                        if accurateDockBoxes == nil {
-                            accurateDockBoxes = inspectorAfter.recognizedTextBoxes(
-                                in: revealedImage,
-                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.25),
-                                recognitionLevel: .accurate
-                            )
-                        }
-                        matched = inspectorAfter.firstTextBox(in: accurateDockBoxes ?? [], matching: matchTitle)
-                    }
                     let textBox = try XCTUnwrap(
-                        matched,
+                        inspectorAfter.firstTextBox(in: textBoxesAfter) { text in
+                            text.caseInsensitiveCompare(title) == .orderedSame
+                                || text.localizedCaseInsensitiveContains(title)
+                        },
                         "ReviewScreen.revealed(\(viewport.name)): missing grade button '\(title)' (found: \(textBoxesAfter.map(\.text)))"
                     )
                     return inspectorAfter.enclosingStyledLayerFrame(
