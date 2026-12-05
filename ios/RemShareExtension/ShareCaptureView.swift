@@ -44,6 +44,14 @@ struct ShareCaptureView: View {
     let onCancel: () -> Void
     let onSave: () -> Void
 
+    private var sharedPreferredColorScheme: ColorScheme? {
+        switch RemAppGroup.sharedDefaults?.string(forKey: RemAppGroup.appearanceKey) {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -51,10 +59,10 @@ struct ShareCaptureView: View {
                     if let errorMessage = model.errorMessage {
                         Text(errorMessage)
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(Color.red)
+                            .foregroundStyle(RemSharedColor.danger)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.08))
+                            .background(RemSharedColor.againBg)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     } else if let noticeMessage = model.noticeMessage,
                               !model.isExtracting,
@@ -91,6 +99,8 @@ struct ShareCaptureView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(RemSharedColor.bg)
@@ -121,6 +131,7 @@ struct ShareCaptureView: View {
             }
         }
         .tint(RemSharedColor.accent)
+        .preferredColorScheme(sharedPreferredColorScheme)
     }
 
     @ViewBuilder
@@ -129,7 +140,7 @@ struct ShareCaptureView: View {
             HStack(spacing: 6) {
                 RemSharedLogoMark(size: 15)
                 Text("Inbox")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(RemSharedColor.text)
             }
             .padding(.horizontal, 11)
@@ -143,24 +154,25 @@ struct ShareCaptureView: View {
                     Button {
                         model.selectedDeckId = deck.id
                     } label: {
+                        let label = RemAppGroup.formatDeckDisplayPath(deck.name)
                         if deck.id == model.selectedDeckId {
-                            Label(deck.name, systemImage: "checkmark")
+                            Label(label, systemImage: "checkmark")
                         } else {
-                            Text(deck.name)
+                            Text(label)
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(RemSharedColor.fromHex(model.selectedDeck?.color ?? "#5a47e8"))
+                        .fill(RemSharedColor.fromHex(model.selectedDeck?.color ?? RemSharedColor.deckPalette[0]))
                         .frame(width: 7, height: 7)
-                    Text(model.selectedDeck?.name ?? "Select deck")
-                        .font(.system(size: 13, weight: .semibold))
+                    Text(model.selectedDeck.map { RemAppGroup.formatDeckDisplayPath($0.name) } ?? "Select deck")
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemSharedColor.text)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(RemSharedColor.muted)
                 }
                 .padding(.horizontal, 11)
@@ -176,13 +188,13 @@ struct ShareCaptureView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("FRONT")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .tracking(0.8)
                     .foregroundStyle(RemSharedColor.faint)
 
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $model.front)
-                        .font(.system(size: 16))
+                        .font(.body)
                         .foregroundStyle(RemSharedColor.text)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 84)
@@ -190,7 +202,7 @@ struct ShareCaptureView: View {
 
                     if model.front.isEmpty {
                         Text("What do you want to remember?")
-                            .font(.system(size: 16))
+                            .font(.body)
                             .foregroundStyle(RemSharedColor.faint)
                             .padding(.top, 18)
                             .padding(.leading, 15)
@@ -207,13 +219,13 @@ struct ShareCaptureView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("BACK (OPTIONAL)")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .tracking(0.8)
                     .foregroundStyle(RemSharedColor.faint)
 
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $model.back)
-                        .font(.system(size: 15))
+                        .font(.subheadline)
                         .foregroundStyle(RemSharedColor.text)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 74)
@@ -221,7 +233,7 @@ struct ShareCaptureView: View {
 
                     if model.back.isEmpty {
                         Text("Optional answer or notes…")
-                            .font(.system(size: 15))
+                            .font(.subheadline)
                             .foregroundStyle(RemSharedColor.faint)
                             .padding(.top, 18)
                             .padding(.leading, 15)
@@ -240,7 +252,7 @@ struct ShareCaptureView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(model.images.count == 1 ? "ATTACHED IMAGE" : "ATTACHED IMAGES")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.caption2.weight(.bold))
                             .tracking(0.8)
                             .foregroundStyle(RemSharedColor.faint)
                         Spacer()
@@ -270,17 +282,18 @@ struct ShareCaptureView: View {
                                         model.images.removeAll { $0.id == item.id }
                                     } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(Color.white)
-                                            .frame(width: 20, height: 20)
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(RemSharedColor.onAccent)
+                                            .frame(width: 24, height: 24)
                                             .background(Color.black.opacity(0.68))
                                             .clipShape(Circle())
+                                            .contentShape(Circle())
                                     }
-                                    .offset(x: 5, y: -5)
+                                    .offset(x: 6, y: -6)
                                     .accessibilityLabel("Remove image")
                                 }
-                                .padding(.top, 5)
-                                .padding(.trailing, 5)
+                                .padding(.top, 6)
+                                .padding(.trailing, 6)
                             }
                         }
                     }
@@ -290,10 +303,10 @@ struct ShareCaptureView: View {
             if let sourceURL = model.sourceURL, model.includeSourceLink {
                 HStack(spacing: 8) {
                     Image(systemName: "link")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(RemSharedColor.accent)
                     Text(URL(string: sourceURL)?.host ?? sourceURL)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(RemSharedColor.muted)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -301,9 +314,12 @@ struct ShareCaptureView: View {
                         model.includeSourceLink = false
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                            .font(.subheadline)
                             .foregroundStyle(RemSharedColor.faint)
+                            .padding(4)
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Remove source link")
                 }
                 .padding(.horizontal, 12)

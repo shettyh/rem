@@ -56,6 +56,26 @@ struct RootTabView: View {
                 appState.syncForRegularWidth()
             }
         }
+        .onChange(of: appState.selectedTab) { _, newTab in
+            switch newTab {
+            case .decks:
+                if horizontalSizeClass == .regular {
+                    appState.activeDeckId = appState.selectedDeckIdInDecksTab
+                } else {
+                    appState.activeDeckId = appState.compactDecksNavPath.last
+                }
+            case .stats:
+                appState.activeDeckId = nil
+            case .today, .search:
+                // TodayView and SearchView manage their own pushed deck paths; clear stale
+                // cross-tab deck selection when returning to their root screen.
+                if appState.activeDeckId == appState.selectedDeckIdInDecksTab
+                    || appState.activeDeckId == appState.compactDecksNavPath.last
+                {
+                    appState.activeDeckId = nil
+                }
+            }
+        }
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
             if newSizeClass == .compact {
                 appState.syncForCompactWidth()

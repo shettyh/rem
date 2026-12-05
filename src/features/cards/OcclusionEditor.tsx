@@ -475,6 +475,7 @@ export function OcclusionEditor({
   }
 
   const onCanvasKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing) return
     const tag = (e.target as HTMLElement | null)?.tagName ?? ''
     if (tag === 'INPUT' || tag === 'TEXTAREA') return
 

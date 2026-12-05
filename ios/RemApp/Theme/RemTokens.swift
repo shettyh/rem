@@ -29,19 +29,20 @@ enum RemColor {
     static let codeBg = dynamic(light: 0x1E1E22, dark: 0x141416)
     static let codeFg = Color(uiColor: UIColor(hex: 0xECEAF6))
 
-    static let again = dynamic(light: 0xD7262B, dark: 0xFF5C61)
+    /// Semantic grade roles tuned to pass WCAG AA (>= 4.5:1) on light & dark surfaces, aligned with Desktop `tokens.css`.
+    static let again = dynamic(light: 0xC8232C, dark: 0xFF5C61)
     static let againBg = dynamic(
-        light: UIColor(hex: 0xD7262B, alpha: 0.11),
+        light: UIColor(hex: 0xC8232C, alpha: 0.11),
         dark: UIColor(hex: 0xFF5C61, alpha: 0.18)
     )
-    static let hard = dynamic(light: 0xC96D0D, dark: 0xF59F3D)
+    static let hard = dynamic(light: 0xA35200, dark: 0xF59F3D)
     static let hardBg = dynamic(
-        light: UIColor(hex: 0xC96D0D, alpha: 0.11),
+        light: UIColor(hex: 0xA35200, alpha: 0.11),
         dark: UIColor(hex: 0xF59F3D, alpha: 0.18)
     )
-    static let good = dynamic(light: 0x1B8E56, dark: 0x34C77B)
+    static let good = dynamic(light: 0x137A47, dark: 0x34C77B)
     static let goodBg = dynamic(
-        light: UIColor(hex: 0x1B8E56, alpha: 0.11),
+        light: UIColor(hex: 0x137A47, alpha: 0.11),
         dark: UIColor(hex: 0x34C77B, alpha: 0.18)
     )
     static let easy = accent
@@ -353,7 +354,7 @@ struct RemLogoBadge: View {
                         .fill(RemColor.accent)
                     Text("r")
                         .font(.system(size: size * 0.68, weight: .regular, design: .serif))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(RemColor.onAccent)
                         .offset(y: -size * 0.03)
                 }
             }
@@ -478,7 +479,7 @@ struct RemToastOverlayModifier: ViewModifier {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
                     .background(RemColor.text)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: RemRadius.md, style: .continuous))
                     .shadow(color: Color.black.opacity(0.18), radius: 14, y: 4)
                     .frame(maxWidth: 480)
                     .padding(.horizontal, 16)
@@ -491,6 +492,10 @@ struct RemToastOverlayModifier: ViewModifier {
                 }
             }
             .animation(.easeOut(duration: 0.18), value: appState.toastMessage)
+            .onChange(of: appState.toastMessage) { _, newValue in
+                guard enabled, let message = newValue, !message.isEmpty else { return }
+                AccessibilityNotification.Announcement(message).post()
+            }
     }
 }
 

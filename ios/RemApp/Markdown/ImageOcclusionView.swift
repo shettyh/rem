@@ -507,7 +507,7 @@ enum ImageOcclusionParser {
         format.opaque = false
         let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
         let accent = UIColor(RemColor.accent).resolvedColor(with: darkTraits)
-        let muted = UIColor.systemGray2.resolvedColor(with: darkTraits)
+        let muted = UIColor(RemColor.borderStrong).resolvedColor(with: darkTraits)
 
         let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         return renderer.image { ctx in
@@ -539,6 +539,18 @@ enum ImageOcclusionParser {
                             cg.setStrokeColor(UIColor.white.cgColor)
                             path.lineWidth = strokeWidth
                             path.stroke()
+                            let fontSize = max(12, min(rect.width, rect.height) * 0.5)
+                            let qAttrs: [NSAttributedString.Key: Any] = [
+                                .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+                                .foregroundColor: UIColor.white,
+                            ]
+                            let qText = NSAttributedString(string: "?", attributes: qAttrs)
+                            let qSize = qText.size()
+                            let qOrigin = CGPoint(
+                                x: rect.midX - qSize.width / 2,
+                                y: rect.midY - qSize.height / 2
+                            )
+                            qText.draw(at: qOrigin)
                         }
                     } else if block.mode == .hideAll {
                         if revealed && peekAll {

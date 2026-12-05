@@ -134,10 +134,10 @@ struct PremiumPaywallSheet: View {
                         .disabled(appState.storeKit.isPurchasing || appState.storeKit.isRestoring)
 
                         Text("·").foregroundStyle(RemColor.borderStrong)
-                        Link("Privacy", destination: RemDocs.privacyPolicyURL)
+                        Link("Privacy Policy", destination: RemDocs.privacyPolicyURL)
                             .hoverEffect(.highlight)
                         Text("·").foregroundStyle(RemColor.borderStrong)
-                        Link("Terms", destination: RemDocs.termsOfUseURL)
+                        Link("Terms of Use", destination: RemDocs.termsOfUseURL)
                             .hoverEffect(.highlight)
                         Spacer()
                     }
@@ -169,6 +169,7 @@ struct PremiumPaywallSheet: View {
             }
         }
         .tint(RemColor.accent)
+        .remToastOverlay(appState: appState)
         .remPaywallPresentationSizing()
     }
 

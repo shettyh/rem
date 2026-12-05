@@ -262,9 +262,10 @@ struct QuickCaptureSheet: View {
     private var topToolbarContent: some ToolbarContent {
         if let occState = occlusionEditorState {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button("Cancel", role: .cancel) {
                     cancelOcclusionMaskEditing()
                 }
+                .foregroundStyle(.primary)
                 .keyboardShortcut(.escape, modifiers: [])
             }
             ToolbarItem(placement: .principal) {
@@ -402,7 +403,7 @@ struct QuickCaptureSheet: View {
                 Circle()
                     .fill(Color(hexString: deck.color))
                     .frame(width: 7, height: 7)
-                Text(deck.name)
+                Text(DeckTreeBuilder.displayPath(deck.name))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(RemColor.text)
                     .lineLimit(1)
@@ -417,18 +418,18 @@ struct QuickCaptureSheet: View {
                         selectedDeckId = deck.id
                     } label: {
                         if deck.id == selectedDeckId {
-                            Label(deck.name, systemImage: "checkmark")
+                            Label(DeckTreeBuilder.displayPath(deck.name), systemImage: "checkmark")
                         } else {
-                            Text(deck.name)
+                            Text(DeckTreeBuilder.displayPath(deck.name))
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(Color(hexString: selectedDeck?.color ?? "#5a47e8"))
+                        .fill(Color(hexString: selectedDeck?.color ?? RemColor.deckPalette[0]))
                         .frame(width: 7, height: 7)
-                    Text(selectedDeck?.name ?? "Select deck")
+                    Text(selectedDeck.map { DeckTreeBuilder.displayPath($0.name) } ?? "Select deck")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.text)
                         .lineLimit(1)
@@ -660,7 +661,11 @@ struct QuickCaptureSheet: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.caption2.weight(.bold))
+                                .padding(4)
+                                .contentShape(Circle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove tag #\(tag)")
                     }
                     .foregroundStyle(RemColor.muted)
                     .padding(.horizontal, 9)
@@ -708,10 +713,10 @@ struct QuickCaptureSheet: View {
             RemMarkdownView(
                 markdown: front.isEmpty ? "_Empty question_" : front,
                 store: appState.store,
-                baseFontSize: appState.cardTextSize.revealedQuestionSize,
+                baseFontSize: appState.cardTextSize.questionSize,
                 codeFontSize: appState.cardTextSize.codeSize,
                 textColor: RemColor.text,
-                baseWeight: .semibold,
+                baseWeight: .medium,
                 clozeIndex: previewCloze,
                 clozeRevealed: false
             )
@@ -1444,7 +1449,7 @@ struct QuickCaptureSheet: View {
                 block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: [])
             )
         } catch {
-            appState.showToast("Could not load photo: \(error.localizedDescription)")
+            appState.showToast("Could not load photo: \(error.remDisplayMessage)")
         }
     }
 
@@ -1461,7 +1466,7 @@ struct QuickCaptureSheet: View {
             }
             appState.showToast("Diagram photo replaced")
         } catch {
-            appState.showToast("Could not replace photo: \(error.localizedDescription)")
+            appState.showToast("Could not replace photo: \(error.remDisplayMessage)")
         }
     }
 
@@ -1483,7 +1488,7 @@ struct QuickCaptureSheet: View {
             }
             appState.showToast("Photo attached")
         } catch {
-            appState.showToast("Could not attach photo: \(error.localizedDescription)")
+            appState.showToast("Could not attach photo: \(error.remDisplayMessage)")
         }
     }
 

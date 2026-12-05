@@ -1200,20 +1200,20 @@ export function SettingsPage() {
                     </ul>
                     <div className="settings-inline-actions">
                       <button
-                        className="btn btn-danger btn-sm"
-                        type="button"
-                        disabled={deckImport.importingBackup}
-                        onClick={() => void deckImport.confirmBackupImport()}
-                      >
-                        {deckImport.importingBackup ? 'Importing…' : 'Replace'}
-                      </button>
-                      <button
                         className="btn btn-ghost btn-sm"
                         type="button"
                         disabled={deckImport.importingBackup}
                         onClick={deckImport.cancelBackupImport}
                       >
                         Cancel
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        type="button"
+                        disabled={deckImport.importingBackup}
+                        onClick={() => void deckImport.confirmBackupImport()}
+                      >
+                        {deckImport.importingBackup ? 'Importing…' : 'Replace'}
                       </button>
                     </div>
                   </div>
@@ -1246,20 +1246,20 @@ export function SettingsPage() {
                     )}
                     <div className="settings-inline-actions">
                       <button
-                        className="btn btn-danger btn-sm"
-                        type="button"
-                        disabled={deckImport.importingApkg}
-                        onClick={() => void deckImport.confirmApkgImport()}
-                      >
-                        {deckImport.importingApkg ? 'Importing…' : 'Replace & import'}
-                      </button>
-                      <button
                         className="btn btn-ghost btn-sm"
                         type="button"
                         disabled={deckImport.importingApkg}
                         onClick={deckImport.cancelApkgImport}
                       >
                         Cancel
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        type="button"
+                        disabled={deckImport.importingApkg}
+                        onClick={() => void deckImport.confirmApkgImport()}
+                      >
+                        {deckImport.importingApkg ? 'Importing…' : 'Replace & import'}
                       </button>
                     </div>
                   </div>

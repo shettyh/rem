@@ -4,8 +4,10 @@ import { useBlocker, useLocation, useNavigate, useParams } from 'react-router-do
 import { useStorage } from '../../data/StorageContext'
 import type { Deck } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { formatShortcut } from '../../ui/platform'
+import { formatDeckPath } from '../decks/deckTree'
 import { RichMarkdownEditor, type EditorHandle } from './RichMarkdownEditor'
 import { EditorToolbar } from './EditorToolbar'
 import { loadAssetUrl } from './assetUrl'
@@ -79,15 +81,18 @@ export function CardEditorPage() {
   }, [deckId, storage, savedCount])
 
   const [cardMissing, setCardMissing] = useState(false)
+  const [loadingCard, setLoadingCard] = useState(Boolean(cardId))
 
   useEffect(() => {
     allowNavigationRef.current = false
     if (!cardId) {
       setCardMissing(false)
+      setLoadingCard(false)
       return
     }
     let live = true
     setCardMissing(false)
+    setLoadingCard(true)
     setBaseline(null)
     setFront('')
     setBack('')
@@ -98,6 +103,7 @@ export function CardEditorPage() {
     setReviewMeta(null)
     storage.getCard(cardId).then((card) => {
       if (!live) return
+      setLoadingCard(false)
       if (!card) {
         setCardMissing(true)
         return
@@ -416,17 +422,23 @@ export function CardEditorPage() {
     if (blocker.state === 'blocked') blocker.proceed()
   }
 
-  async function unsuspend() {
+  async function toggleSuspendedState(nextSuspended: boolean) {
     if (savingRef.current || !cardId) return
     savingRef.current = true
     setSaving(true)
     setSaveError(null)
     try {
-      await storage.updateCard(cardId, { suspended: false })
-      setSuspended(false)
+      await storage.updateCard(cardId, { suspended: nextSuspended })
+      setSuspended(nextSuspended)
     } catch (err) {
-      console.error('card unsuspend failed', err)
-      setSaveError(err instanceof Error ? err.message : 'Could not unsuspend card.')
+      console.error('card suspend toggle failed', err)
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : nextSuspended
+            ? 'Could not suspend card.'
+            : 'Could not unsuspend card.',
+      )
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -436,14 +448,15 @@ export function CardEditorPage() {
   // ⌘⏎ / Ctrl+⏎ saves, ⌘⇧⏎ saves & starts another new card, Esc cancels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
+      if (e.isComposing || e.defaultPrevented) return
+      if (document.querySelector('dialog[open], [role="dialog"]')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (cardMissing) return
+        if (cardMissing || loadingCard) return
         e.preventDefault()
         void save(e.shiftKey && !editing)
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
         const tag = (e.target as HTMLElement | null)?.tagName ?? ''
-        if (cardMissing || !canInsertCloze || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+        if (cardMissing || loadingCard || !canInsertCloze || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
         e.preventDefault()
         insertCloze()
       } else if (e.key === 'Escape') {
@@ -454,7 +467,7 @@ export function CardEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [save, insertCloze, editing, cardMissing])
+  }, [save, insertCloze, editing, cardMissing, loadingCard])
 
   const clozeIndices = extractClozeIndices(front)
 
@@ -469,11 +482,12 @@ export function CardEditorPage() {
     })
     .slice(0, 6)
 
+  const deckLabel = deck ? formatDeckPath(deck.name) : null
   const title = (
     <>
       <span className="header-title-text">{editing ? 'Edit card' : 'New card'}</span>
-      {deck && (
-        <span className="header-deck-chip">{deck.name}</span>
+      {deckLabel && (
+        <span className="header-deck-chip" title={deckLabel}>{deckLabel}</span>
       )}
     </>
   )
@@ -488,11 +502,22 @@ export function CardEditorPage() {
           Save &amp; add another
         </button>
       )}
-      <button className="btn btn-primary" onClick={() => void save(false)} disabled={saving || !canSave}>
+      <button className="btn btn-primary" onClick={() => void save(false)} disabled={saving || loadingCard || !canSave}>
         Save card
       </button>
     </>
   )
+
+  if (loadingCard) {
+    return (
+      <>
+        <PageHeader title={title} actions={actions} />
+        <div className="card-editor">
+          <p className="editor-loading" role="status">Loading card…</p>
+        </div>
+      </>
+    )
+  }
 
   if (cardMissing) {
     return (
@@ -505,12 +530,15 @@ export function CardEditorPage() {
             </button>
           }
         />
-        <div className="empty-state">
-          <h3>Card not found</h3>
-          <p>This card was deleted or is no longer available.</p>
-          <button className="btn btn-primary cta" onClick={leaveEditor}>
-            Return
-          </button>
+        <div className="review-terminal">
+          <div className="empty-state">
+            <EmptyIcon kind="cards" />
+            <h3>Card not found</h3>
+            <p>This card was deleted or is no longer available.</p>
+            <button className="btn btn-primary cta" onClick={leaveEditor}>
+              Return
+            </button>
+          </div>
         </div>
       </>
     )
@@ -551,7 +579,7 @@ export function CardEditorPage() {
         </div>
 
         {(saveError || mediaError) && (
-          <p className="editor-cloze-hint" role="alert">
+          <p className="editor-error" role="alert">
             {saveError ?? mediaError}
           </p>
         )}
@@ -685,20 +713,22 @@ export function CardEditorPage() {
               {reviewMeta.nextLabel} · {reviewMeta.reps} {reviewMeta.reps === 1 ? 'review' : 'reviews'}
             </span>
           )}
-          {editing && (systemTags.length > 0 || suspended) && (
+          {editing && (
             <div className="editor-card-state">
               {systemTags.length > 0 && (
                 <div className="editor-tags" aria-label="System tags">
                   {systemTags.map((tag) => <span key={tag} className="status-tag status-leech">{tag}</span>)}
                 </div>
               )}
-              {suspended ? (
-                <button className="btn btn-ghost" onClick={() => void unsuspend()}>
-                  Unsuspend card
-                </button>
-              ) : (
-                <span className="muted">Active</span>
-              )}
+              {!suspended && systemTags.length > 0 && <span className="muted">Active</span>}
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={saving}
+                onClick={() => void toggleSuspendedState(!suspended)}
+              >
+                {suspended ? 'Unsuspend card' : 'Suspend card'}
+              </button>
             </div>
           )}
           {editing && (

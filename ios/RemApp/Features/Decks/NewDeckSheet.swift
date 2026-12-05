@@ -32,7 +32,7 @@ struct NewDeckSheet: View {
                 }
 
                 Section("Color") {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 8) {
                         ForEach(RemColor.deckPalette, id: \.self) { hex in
                             let isSelected = selectedColor == hex
                             Button {
@@ -46,15 +46,16 @@ struct NewDeckSheet: View {
                                             .strokeBorder(RemColor.text, lineWidth: isSelected ? 2.5 : 0)
                                             .padding(-4)
                                     )
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .contentShape(Circle())
                             .hoverEffect(.highlight)
                             .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 2)
                 }
 
                 Section {
@@ -103,7 +104,7 @@ struct NewDeckSheet: View {
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
+                    Button(isSaving ? "Creating…" : "Create") {
                         createDeck()
                     }
                     .fontWeight(.semibold)

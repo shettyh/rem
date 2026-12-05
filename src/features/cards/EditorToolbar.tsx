@@ -188,11 +188,16 @@ function LinkMenu({ editor }: { editor: Editor | null }) {
         editor?.commands.focus()
       }
     }
+    const onClose = () => setOpen(false)
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onClose)
+    window.addEventListener('scroll', onClose, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onClose)
+      window.removeEventListener('scroll', onClose, true)
     }
   }, [open, editor])
 

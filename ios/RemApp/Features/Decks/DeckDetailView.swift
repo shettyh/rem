@@ -17,6 +17,7 @@ struct DeckDetailView: View {
     @State private var showCustomStudy: Bool = false
     @State private var pendingCustomStudy: CustomStudySpec?
     @State private var showDeleteConfirm: Bool = false
+    @State private var subdeckPendingDelete: (id: String, copy: DeckDeleteCopy)?
     @State private var cardPendingDelete: CardDto?
     @State private var showAddSubdeckAlert: Bool = false
     @State private var newSubdeckName: String = ""
@@ -329,6 +330,7 @@ struct DeckDetailView: View {
             CustomStudySheet(deckName: snapshot.deckSummary?.name ?? "Deck") { spec in
                 pendingCustomStudy = spec
             }
+            .preferredColorScheme(appState.appearance.colorScheme)
             .trackChildModalPresentation(in: appState)
         }
         .alert(deleteCopy.title, isPresented: $showDeleteConfirm) {
@@ -340,6 +342,25 @@ struct DeckDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(deleteCopy.message)
+        }
+        .alert(
+            subdeckPendingDelete?.copy.title ?? "Delete deck?",
+            isPresented: Binding(
+                get: { subdeckPendingDelete != nil },
+                set: { if !$0 { subdeckPendingDelete = nil } }
+            )
+        ) {
+            if let target = subdeckPendingDelete {
+                Button(target.copy.confirmLabel, role: .destructive) {
+                    subdeckPendingDelete = nil
+                    Task { await appState.deleteDeck(id: target.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                subdeckPendingDelete = nil
+            }
+        } message: {
+            Text(subdeckPendingDelete?.copy.message ?? "This deletes the deck and all its cards locally and on synced devices.")
         }
         .alert(
             "Delete card?",
@@ -416,15 +437,15 @@ struct DeckDetailView: View {
                                             selectedTag = tag
                                         } label: {
                                             Text(tag == "All" ? "All" : "#\(tag)")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(active ? RemColor.bg : RemColor.muted)
-                                                .padding(.horizontal, 11)
-                                                .padding(.vertical, 6)
-                                                .background(active ? RemColor.text : RemColor.surface)
+                                                .font(.caption.weight(active ? .semibold : .medium))
+                                                .foregroundStyle(active ? RemColor.onAccent : RemColor.muted)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(active ? RemColor.accent : RemColor.surface)
                                                 .clipShape(Capsule())
                                                 .overlay(
                                                     Capsule().strokeBorder(
-                                                        active ? RemColor.text : RemColor.border.opacity(0.85),
+                                                        active ? RemColor.accent : RemColor.border.opacity(0.85),
                                                         lineWidth: 0.5
                                                     )
                                                 )
@@ -478,7 +499,10 @@ struct DeckDetailView: View {
                                         dueOverride: child.dueCount,
                                         newDueOverride: child.newDueCount,
                                         totalOverride: child.totalCards,
-                                        iconSlotWidth: subdecksHaveNested ? 16 : nil
+                                        iconSlotWidth: subdecksHaveNested ? 16 : nil,
+                                        onStudy: child.dueCount > 0 ? {
+                                            appState.startStudy(deckId: sub.id)
+                                        } : nil
                                     )
                                 }
                             }
@@ -494,6 +518,20 @@ struct DeckDetailView: View {
                                 .tint(RemColor.accent)
                             }
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                subdeckPendingDelete = (id: sub.id, copy: DeckTreeBuilder.describeDelete(node: child))
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+
+                            Button {
+                                appState.openEditDeck(deckId: sub.id)
+                            } label: {
+                                Label("Options", systemImage: "slider.horizontal.3")
+                            }
+                            .tint(RemColor.accent)
+                        }
                         .contextMenu {
                             if child.dueCount > 0 {
                                 Button {
@@ -506,6 +544,14 @@ struct DeckDetailView: View {
                                 appState.openEditDeck(deckId: sub.id)
                             } label: {
                                 Label("Deck Options", systemImage: "slider.horizontal.3")
+                            }
+                            Button(role: .destructive) {
+                                subdeckPendingDelete = (id: sub.id, copy: DeckTreeBuilder.describeDelete(node: child))
+                            } label: {
+                                Label(
+                                    child.children.isEmpty ? "Delete Deck" : "Delete Deck & Subdecks",
+                                    systemImage: "trash"
+                                )
                             }
                         }
                     }
@@ -607,6 +653,17 @@ struct DeckDetailView: View {
         }
         .listStyle(.insetGrouped)
         .remReadableListMargins()
+        .refreshable {
+            if appState.needsReauth {
+                appState.showToast("Session expired · open Settings to sign in again")
+            } else if appState.isSyncPaused {
+                await appState.refreshAccount(triggerSyncIfUnlocked: true)
+            } else {
+                await appState.syncNow(silent: true)
+            }
+            await appState.refreshAll()
+            await loadCards()
+        }
     }
 
     private func metadataSummaryRow(snapshot: DeckDetailSnapshot) -> some View {
@@ -616,7 +673,7 @@ struct DeckDetailView: View {
             Text(snapshot.summaryMetadataText)
                 .font(.footnote)
                 .foregroundStyle(RemColor.muted)
-                .lineLimit(1)
+                .lineLimit(2)
         }
     }
 
@@ -837,6 +894,8 @@ struct CardBrowserRow: View {
                                     .font(.caption)
                             }
                             .foregroundStyle(RemColor.muted)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(card.assetHashes.count) \(card.assetHashes.count == 1 ? "image" : "images")")
                         }
                         Spacer(minLength: 4)
                         statusPill

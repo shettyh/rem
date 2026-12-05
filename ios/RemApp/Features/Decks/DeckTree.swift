@@ -61,6 +61,12 @@ enum DeckTreeBuilder {
         segments(name).last ?? name
     }
 
+    /// Human-readable display path for nested `Parent::Child` deck names (`Parent / Child`).
+    static func displayPath(_ name: String) -> String {
+        let parts = segments(name)
+        return parts.count > 1 ? parts.joined(separator: " / ") : (parts.first ?? name)
+    }
+
     static func ancestorPaths(_ name: String) -> [String] {
         let parts = segments(name)
         guard parts.count > 1 else { return [] }

@@ -210,13 +210,13 @@ struct RemApp: App {
                 }
             }
         } catch {
-            self.bootError = error.localizedDescription
+            self.bootError = error.remDisplayMessage
         }
     }
 
     private static func seedUITestFixture(store: RemStore, dbPath: String) async throws {
-        let rustDeck = try await store.createDeck(name: "Systems::Rust", color: "#5E6AD2")
-        let cardiologyDeck = try await store.createDeck(name: "Medicine::Cardiology", color: "#D97757")
+        let rustDeck = try await store.createDeck(name: "Systems::Rust", color: RemColor.deckPalette[0])
+        let cardiologyDeck = try await store.createDeck(name: "Medicine::Cardiology", color: RemColor.deckPalette[2])
 
         _ = try await store.createCard(
             deckId: rustDeck.id,
@@ -309,14 +309,14 @@ struct RemApp: App {
         let specs: [HierarchySpec] = [
             HierarchySpec(
                 root: "Anatomy",
-                color: "#D97757",
+                color: RemColor.deckPalette[2],
                 level1: ["Greys", "Netter"],
                 level2: ["back", "thorax", "abdomen", "pelvis", "upper-limb", "lower-limb"],
                 level3: ["muscles", "nerves", "vessels", "bones", "joints", "clinical"]
             ),
             HierarchySpec(
                 root: "Physiology",
-                color: "#5E6AD2",
+                color: RemColor.deckPalette[0],
                 level1: ["Costanzo", "Guyton"],
                 level2: ["cardiac", "pulmonary", "renal", "neuro"],
                 level3: ["mechanisms", "equations", "receptors", "clinical"]
@@ -330,7 +330,7 @@ struct RemApp: App {
             ),
             HierarchySpec(
                 root: "Systems",
-                color: "#2F6FED",
+                color: RemColor.deckPalette[4],
                 level1: ["Rust", "Distributed"],
                 level2: ["memory", "concurrency", "networking"],
                 level3: ["fundamentals"]
@@ -474,7 +474,11 @@ struct RootContainerView: View {
         }
         .remToastOverlay(
             appState: appState,
-            enabled: appState.studyLaunch == nil && appState.captureRequest == nil && !appState.showSettingsSheet,
+            enabled: appState.studyLaunch == nil
+                && appState.captureRequest == nil
+                && !appState.showSettingsSheet
+                && !appState.showNewDeckSheet
+                && appState.editingDeckRequest == nil,
             bottomPadding: (!appState.shouldShowFirstRun && horizontalSizeClass == .compact) ? 80 : 16
         )
         .onAppear {

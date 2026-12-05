@@ -488,16 +488,36 @@ final class NativeUXSweepTests: XCTestCase {
                 "\(modeName): RemColor.searchHighlightText on RemColor.surface must meet WCAG AA (>= 4.5)"
             )
 
-            // Semantic grade accents remain visually legible against surfaces.
-            for (gradeName, gradeColor) in [("again", RemColor.again), ("good", RemColor.good), ("easy", RemColor.easy)] {
+            // Semantic grade accents must satisfy WCAG AA (>= 4.5:1) against surfaces in both modes.
+            for (gradeName, gradeColor) in [
+                ("again", RemColor.again),
+                ("hard", RemColor.hard),
+                ("good", RemColor.good),
+            ] {
                 XCTAssertGreaterThanOrEqual(
                     Self.contrastRatio(foreground: gradeColor, background: RemColor.surface, traits: traits),
-                    3.0,
-                    "\(modeName): RemColor.\(gradeName) on RemColor.surface must meet >= 3.0 UI contrast"
+                    4.5,
+                    "\(modeName): RemColor.\(gradeName) on RemColor.surface must meet WCAG AA (>= 4.5)"
                 )
             }
+            XCTAssertGreaterThanOrEqual(
+                Self.contrastRatio(foreground: RemColor.easy, background: RemColor.surface, traits: traits),
+                3.0,
+                "\(modeName): RemColor.easy on RemColor.surface must meet >= 3.0 UI contrast"
+            )
 
-            // RemSharedColor (Widgets & Share Sheet) maintains matching readability & accent contrast.
+            // RemSharedColor (Widgets & Share Sheet) maintains matching readability, accent, and grade contrast.
+            for (gradeName, gradeColor) in [
+                ("again", RemSharedColor.again),
+                ("hard", RemSharedColor.hard),
+                ("good", RemSharedColor.good),
+            ] {
+                XCTAssertGreaterThanOrEqual(
+                    Self.contrastRatio(foreground: gradeColor, background: RemSharedColor.surface, traits: traits),
+                    4.5,
+                    "\(modeName): RemSharedColor.\(gradeName) on RemSharedColor.surface must meet WCAG AA (>= 4.5)"
+                )
+            }
             XCTAssertGreaterThanOrEqual(
                 Self.contrastRatio(foreground: RemSharedColor.text, background: RemSharedColor.bg, traits: traits),
                 7.0,
@@ -959,5 +979,19 @@ final class NativeUXSweepTests: XCTestCase {
             let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: size, label: "\(label)(dark)")
             XCTAssertGreaterThan(lightLum, darkLum + 35, "\(label): expected clear light/dark separation")
         }
+    }
+
+    func testCrossDeviceDeckDisplayPathFormattingConsistency() {
+        XCTAssertEqual(DeckTreeBuilder.displayPath("Systems::Distributed"), "Systems / Distributed")
+        XCTAssertEqual(DeckTreeBuilder.displayPath("Anatomy::Unit 01::Cells"), "Anatomy / Unit 01 / Cells")
+        XCTAssertEqual(DeckTreeBuilder.displayPath("Japanese"), "Japanese")
+        XCTAssertEqual(
+            RemAppGroup.formatDeckDisplayPath("Systems::Distributed"),
+            DeckTreeBuilder.displayPath("Systems::Distributed")
+        )
+        XCTAssertEqual(
+            RemAppGroup.formatDeckDisplayPath("Medicine::Cardiology"),
+            "Medicine / Cardiology"
+        )
     }
 }

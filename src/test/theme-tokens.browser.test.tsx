@@ -1,5 +1,6 @@
 import { test, expect, afterEach, vi } from 'vitest'
 import '../ui/styles.css'
+import { DECK_PALETTE, resolveDeckColor } from '../ui/deckColor'
 import { applyThemePreference, initThemeSync, THEME_KEY } from '../ui/theme'
 
 afterEach(() => {
@@ -168,4 +169,32 @@ test('System / Light / Dark appearance syncs live with OS prefers-color-scheme c
   expect(bg()).toBe('#161413')
 
   stop()
+})
+
+test.each(['light', 'dark'] as const)('%s active occlusion controls use WCAG AA --accent-fill / --on-accent', (theme) => {
+  document.documentElement.dataset.theme = theme
+  const btn = document.createElement('button')
+  btn.className = 'io-tool-btn is-active'
+  btn.textContent = 'Rect'
+  document.body.appendChild(btn)
+  try {
+    expect(contrast(token('--on-accent'), token('--accent-fill'))).toBeGreaterThanOrEqual(4.5)
+    expect(getComputedStyle(btn).backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+  } finally {
+    btn.remove()
+  }
+})
+
+test('DECK_PALETTE aligns with iOS RemColor.deckPalette and resolveDeckColor respects stored colors', () => {
+  expect(DECK_PALETTE).toEqual([
+    '#5a47e8',
+    '#1e9b5e',
+    '#d97914',
+    '#dc2a2f',
+    '#3ba0e8',
+    '#6f6965',
+  ])
+  expect(resolveDeckColor('#1e9b5e', 'deck-1')).toBe('#1e9b5e')
+  expect(resolveDeckColor('', 'deck-1')).toMatch(/^#[0-9a-f]{6}$/)
+  expect(resolveDeckColor(undefined, 'deck-1')).toMatch(/^#[0-9a-f]{6}$/)
 })

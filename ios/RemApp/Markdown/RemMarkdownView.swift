@@ -207,7 +207,8 @@ struct RemMarkdownView: View {
                let end = raw[raw.index(after: cursor)...].range(of: ClozeRenderer.blankSuffix)
             {
                 let inner = String(raw[raw.index(after: cursor)..<end.lowerBound])
-                var pill = AttributedString(" \(inner) ")
+                // Use non-breaking spaces so TextKit never splits the highlighted pill padding onto the prior line.
+                var pill = AttributedString("\u{00A0}\(inner)\u{00A0}")
                 pill.foregroundColor = RemColor.accent
                 pill.backgroundColor = RemColor.accentTint
                 pill.font = .system(size: fontSize, weight: .semibold)
@@ -432,8 +433,8 @@ struct CodeBlockView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language?.lowercased() ?? "code")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .font(.caption2.weight(.semibold).monospaced())
+                    .foregroundStyle(Color.white.opacity(0.68))
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
@@ -444,14 +445,19 @@ struct CodeBlockView: View {
                     }
                 } label: {
                     Text(copied ? "Copied" : "Copy")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(copied ? RemColor.good : Color.white.opacity(0.55))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(copied ? RemColor.good : Color.white.opacity(0.76))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .hoverEffect(.highlight)
+                .accessibilityLabel(copied ? "Code copied" : "Copy code")
             }
             .padding(.horizontal, 13)
-            .padding(.top, 9)
-            .padding(.bottom, 6)
+            .padding(.top, 5)
+            .padding(.bottom, 2)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(CodeHighlighter.highlight(code, language: language))

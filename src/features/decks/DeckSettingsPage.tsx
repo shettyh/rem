@@ -4,6 +4,7 @@ import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import type { Storage } from '../../data/Storage'
 import type { Deck, DeckSettings } from '../../domain/models'
+import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { PageHeader } from '../../ui/PageHeader'
 import { Stepper } from '../../ui/Stepper'
 import { SegToggle } from '../../ui/SegToggle'
@@ -21,6 +22,7 @@ import {
 } from '../review/customStudy'
 import {
   deckIsStrictDescendant,
+  formatDeckPath,
   loadCollapsedDeckPaths,
   pruneCollapsedDeckPaths,
   saveCollapsedDeckPaths,
@@ -133,10 +135,16 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
     await persistSettings(next)
   }
 
+  const deckLabel = formatDeckPath(deck.name)
   const title = (
     <>
-      <button className="back-link" aria-label="Back to deck" onClick={() => navigate(`/decks/${deck.id}`)}>
-        ‹ {deck.name}
+      <button
+        className="back-link"
+        aria-label="Back to deck"
+        title={deckLabel}
+        onClick={() => navigate(`/decks/${deck.id}`)}
+      >
+        ‹ {deckLabel}
       </button>
       <span className="header-title-text">Deck Options</span>
     </>
@@ -404,40 +412,41 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
                     : "Permanently removes the deck and all its cards. This can't be undone."}
                 </div>
               </div>
-              {confirmDelete ? (
-                <div className="row">
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={async () => {
-                      try {
-                        await storage.deleteDeck(deck.id)
-                        await storage.sweepOrphanAssets()
-                        saveCollapsedDeckPaths(
-                          pruneCollapsedDeckPaths(loadCollapsedDeckPaths(), [deck.name]),
-                        )
-                        navigate('/')
-                      } catch (err) {
-                        console.error('deck delete failed', err)
-                        setSaveError(err instanceof Error ? err.message : 'Could not delete deck.')
-                      }
-                    }}
-                  >
-                    Confirm delete
-                  </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => setConfirmDelete(false)}>
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button type="button" className="btn btn-danger-outline" onClick={() => setConfirmDelete(true)}>
-                  {subdeckCount > 0 ? 'Delete deck & subdecks' : 'Delete deck'}
-                </button>
-              )}
+              <button type="button" className="btn btn-danger-outline" onClick={() => setConfirmDelete(true)}>
+                {subdeckCount > 0 ? 'Delete deck & subdecks' : 'Delete deck'}
+              </button>
             </div>
           </div>
         </div>
       </div>
+
+      {confirmDelete && (
+        <ConfirmDialog
+          title={subdeckCount > 0 ? `Delete "${deckLabel}" and subdecks?` : `Delete "${deckLabel}"?`}
+          description={
+            subdeckCount > 0
+              ? `Permanently removes this deck, ${subdeckCount} ${subdeckCount === 1 ? 'subdeck' : 'subdecks'}, and ${subtreeCardCount} ${subtreeCardCount === 1 ? 'card' : 'cards'} total. This can't be undone.`
+              : "Permanently removes the deck and all its cards. This can't be undone."
+          }
+          confirmLabel="Confirm delete"
+          danger
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={async () => {
+            try {
+              await storage.deleteDeck(deck.id)
+              await storage.sweepOrphanAssets()
+              saveCollapsedDeckPaths(
+                pruneCollapsedDeckPaths(loadCollapsedDeckPaths(), [deck.name]),
+              )
+              navigate('/')
+            } catch (err) {
+              console.error('deck delete failed', err)
+              setConfirmDelete(false)
+              setSaveError(err instanceof Error ? err.message : 'Could not delete deck.')
+            }
+          }}
+        />
+      )}
     </>
   )
 }

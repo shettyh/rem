@@ -155,7 +155,7 @@ struct DeckOptionsSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(RemColor.muted)
 
-                HStack(spacing: 14) {
+                HStack(spacing: 8) {
                     ForEach(paletteOptions, id: \.self) { hex in
                         let isSelected = selectedColor.lowercased() == hex.lowercased()
                         Button {
@@ -163,21 +163,22 @@ struct DeckOptionsSheet: View {
                         } label: {
                             Circle()
                                 .fill(Color(hexString: hex))
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .overlay(
                                     Circle()
                                         .strokeBorder(RemColor.text, lineWidth: isSelected ? 2.5 : 0)
                                         .padding(-4)
                                 )
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .contentShape(Circle())
                         .hoverEffect(.highlight)
                         .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
 
             Stepper(value: $desiredRetentionPercent, in: 70...99, step: 1) {
@@ -399,7 +400,7 @@ struct DeckOptionsSheet: View {
                 showDeleteConfirm = true
             } label: {
                 Label(
-                    hasSubdecks ? "Delete deck and subdecks" : "Delete this deck",
+                    hasSubdecks ? "Delete Deck & Subdecks" : "Delete Deck",
                     systemImage: "trash"
                 )
             }

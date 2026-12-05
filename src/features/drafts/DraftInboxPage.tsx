@@ -125,9 +125,13 @@ export function DraftInboxPage() {
   useEffect(() => {
     if (!current || current.id !== loadedId) return
     function onKey(e: KeyboardEvent) {
+      if (e.isComposing || e.defaultPrevented) return
+      if (document.querySelector('dialog[open], [role="dialog"]')) return
       if (!revealed) {
-        const tag = (e.target as HTMLElement | null)?.tagName ?? ''
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return
+        if (e.metaKey || e.ctrlKey || e.altKey) return
+        const target = e.target as HTMLElement | null
+        const tag = target?.tagName ?? ''
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || target?.isContentEditable) return
         if (e.code === 'Space' || e.key === 'Enter') {
           e.preventDefault()
           setRevealed(true)

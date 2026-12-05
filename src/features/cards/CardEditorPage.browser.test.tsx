@@ -490,4 +490,31 @@ describe('CardEditorPage', () => {
     expect(saved.front).toContain(`[Audio: ohayo.mp3](asset:${hash})`)
     expect((await storage.getAsset(hash))?.mime).toBe('audio/mpeg')
   })
+
+  it('suspends an active card from the editor and renders save failures with semantic danger styling', async () => {
+    const storage = freshStorage()
+    const deck = await storage.createDeck('Systems::Rust')
+    const card = await storage.createCard(deck.id, 'What is Send?', 'Safe to transfer across threads.')
+    const screen = await renderAt(storage, `/decks/${deck.id}/cards/${card.id}/edit`)
+
+    await expect.element(screen.getByText('Systems / Rust')).toBeVisible()
+    const suspendBtn = screen.getByRole('button', { name: 'Suspend card' })
+    await expect.element(suspendBtn).toBeVisible()
+    await userEvent.click(suspendBtn)
+
+    await expect.poll(async () => (await storage.getCard(card.id))?.suspended).toBe(true)
+    await expect.element(screen.getByRole('button', { name: 'Unsuspend card' })).toBeVisible()
+
+    // Trigger a save error and verify it renders as `.editor-error`, not purple `.editor-cloze-hint`.
+    const origUpdate = storage.updateCard.bind(storage)
+    storage.updateCard = async () => {
+      throw new Error('Disk full')
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Unsuspend card' }))
+    const alert = screen.getByRole('alert')
+    await expect.element(alert).toHaveTextContent('Disk full')
+    expect(alert.element().classList.contains('editor-error')).toBe(true)
+    expect(alert.element().classList.contains('editor-cloze-hint')).toBe(false)
+    storage.updateCard = origUpdate
+  })
 })

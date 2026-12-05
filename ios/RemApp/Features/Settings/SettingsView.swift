@@ -49,6 +49,7 @@ struct SettingsView: View {
                             dismiss()
                         }
                         .fontWeight(.semibold)
+                        .keyboardShortcut(.escape, modifiers: [])
                         .accessibilityIdentifier("settings.doneButton")
                     }
                 }
@@ -323,7 +324,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .disabled(appState.storeKit.isRestoring || appState.storeKit.isPurchasing)
-                    .frame(maxWidth: showTrialButton && appState.canShowAppleSubscribe && horizontalSizeClass == .regular ? 640 : primaryActionMaxWidth)
+                    .frame(maxWidth: showTrialButton && appState.canShowAppleSubscribe && horizontalSizeClass == .regular ? 720 : primaryActionMaxWidth)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -620,34 +621,63 @@ struct SettingsView: View {
 
     private var readingAndHabitSection: some View {
         Section("Reading & Habit") {
-            HStack {
-                Text("Card text size")
-                    .foregroundStyle(RemColor.text)
-                Spacer()
-                Picker("Card text size", selection: $appState.cardTextSize) {
-                    ForEach(CardTextSize.allCases) { size in
-                        Text(size.shortLabel)
-                            .accessibilityLabel(size.menuLabel)
-                            .tag(size)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("Card text size")
+                        .foregroundStyle(RemColor.text)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    Picker("Card text size", selection: $appState.cardTextSize) {
+                        ForEach(CardTextSize.allCases) { size in
+                            Text(size.shortLabel)
+                                .accessibilityLabel(size.menuLabel)
+                                .tag(size)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(width: 132)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 132)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Card text size")
+                        .foregroundStyle(RemColor.text)
+                    Picker("Card text size", selection: $appState.cardTextSize) {
+                        ForEach(CardTextSize.allCases) { size in
+                            Text(size.shortLabel)
+                                .accessibilityLabel(size.menuLabel)
+                                .tag(size)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
 
-            HStack(spacing: 12) {
-                Text("Theme")
-                    .foregroundStyle(RemColor.text)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 8)
-                Picker("Theme", selection: $appState.appearance) {
-                    ForEach(AppAppearance.allCases) { mode in
-                        Text(mode.label).tag(mode)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Text("Theme")
+                        .foregroundStyle(RemColor.text)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    Picker("Theme", selection: $appState.appearance) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(minWidth: 164, idealWidth: 186, maxWidth: 200)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .pickerStyle(.segmented)
-                .frame(minWidth: 164, idealWidth: 186, maxWidth: 200)
-                .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Theme")
+                        .foregroundStyle(RemColor.text)
+                    Picker("Theme", selection: $appState.appearance) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
 
             if Self.deviceSupportsHaptics {

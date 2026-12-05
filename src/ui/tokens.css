@@ -9,6 +9,7 @@
   --sidebar-material: var(--sidebar);
   --header-material: rgba(255, 255, 255, 0.84);
   --popover-material: rgba(255, 255, 255, 0.92);
+  --backdrop: rgba(15, 14, 19, 0.36);
   --glass-highlight: rgba(255, 255, 255, 0.7);
   --surface: #ffffff;
   --surface-inset: #f1f0ee;
@@ -21,6 +22,7 @@
   --accent: #5a47e8;        /* links, focus rings, active accents */
   --accent-fill: #5a47e8;   /* prominent filled CTA buttons (6.0:1 with white) */
   --accent-hover: #4a39d6;
+  --accent-tint: rgba(90, 71, 232, 0.12);
   --accent-soft: #f1f0ee;   /* neutral selected / chip background */
   --accent-text: #1c1917;
   --on-accent: #ffffff;
@@ -109,6 +111,7 @@ html[data-tauri='yes'][data-platform='mac'] {
   --sidebar-material: var(--sidebar);
   --header-material: rgba(22, 20, 19, 0.82);
   --popover-material: rgba(30, 28, 27, 0.9);
+  --backdrop: rgba(0, 0, 0, 0.54);
   --glass-highlight: rgba(255, 255, 255, 0.08);
   --surface: #1c1a19;
   --surface-inset: #262321;
@@ -121,6 +124,7 @@ html[data-tauri='yes'][data-platform='mac'] {
   --accent: #8e82ff;        /* 5.9:1 on dark bg for links & inline accents */
   --accent-fill: #5f4ee8;   /* 5.6:1 with crisp white --on-accent */
   --accent-hover: #6d5df0;
+  --accent-tint: rgba(142, 130, 255, 0.22);
   --accent-soft: #262321;
   --accent-text: #fafaf9;
   --on-accent: #ffffff;
