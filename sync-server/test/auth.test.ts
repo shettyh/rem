@@ -1266,4 +1266,32 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     })
     expect(weirdDevice.status).toBe(200)
   })
+
+  it('handles HEAD requests on public read-only routes without returning 401', async () => {
+    const htmlPaths = ['/premium', '/cloud', '/privacy', '/terms', '/support']
+    for (const path of htmlPaths) {
+      const resp = await callWorker(`https://sync.example.com${path}`, { method: 'HEAD' })
+      expect(resp.status).toBe(200)
+      expect(resp.headers.get('Content-Type')).toContain('text/html')
+      expect(await resp.text()).toBe('')
+    }
+
+    for (const path of ['/', '/sync']) {
+      const resp = await callWorker(`https://sync.example.com${path}`, { method: 'HEAD' })
+      expect(resp.status).toBe(302)
+      expect(resp.headers.get('Location')).toBe('https://sync.example.com/premium')
+      expect(await resp.text()).toBe('')
+    }
+
+    for (const path of ['/health', '/v1/auth/providers']) {
+      const resp = await callWorker(`https://sync.example.com${path}`, { method: 'HEAD' })
+      expect(resp.status).toBe(200)
+      expect(resp.headers.get('Content-Type')).toContain('application/json')
+      expect(await resp.text()).toBe('')
+    }
+
+    // Authenticated routes still reject unauthenticated HEAD requests.
+    const authResp = await callWorker('https://sync.example.com/v1/account', { method: 'HEAD' })
+    expect(authResp.status).toBe(401)
+  })
 })
