@@ -245,6 +245,6 @@ mod tests {
         assert_eq!(win["hiddenTitle"], true);
         assert_eq!(win["transparent"], true);
         assert_eq!(win["trafficLightPosition"]["x"], 16);
-        assert_eq!(win["trafficLightPosition"]["y"], 20);
+        assert_eq!(win["trafficLightPosition"]["y"], 28);
     }
 }
