@@ -15,7 +15,7 @@
     "app:build": "node tools/stage-cli-sidecar.mjs && tauri build --config src-tauri/tauri.bundle.conf.json"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "@tiptap/extension-bubble-menu": "^3.35.0",
@@ -39,18 +39,18 @@
     "tiptap-markdown": "^0.9.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.6",
+    "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.13",
+    "@testing-library/user-event": "^14.6.14",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@vitest/browser-playwright": "^5.1.2",
     "jsdom": "^31.0.1",
-    "playwright": "^1.65.1",
+    "playwright": "^1.65.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vitest": "^5.1.1",
     "vitest-browser-react": "^2.3.0"
   }
