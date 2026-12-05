@@ -9,6 +9,13 @@
 
 [Website & Download](https://shettyh.github.io/rem/) · [App Store (iPhone & iPad)](https://apps.apple.com/app/rem-spaced-repetition/id6837915213) · [GitHub Releases](https://github.com/shettyh/rem/releases/latest) · [Agent skill](skills/rem-card-capture/SKILL.md) · [CLI reference](docs/cli.md) · [rem Premium](https://rem-sync.shettyh.fyi/premium)
 
+<p align="center">
+  <img src="site/assets/rem-demo.webp" alt="rem walkthrough: Today dashboard, interactive Image Occlusion reveal, Cloze and LaTeX math with source citations, AI agent Drafts approval, and instant Cmd+K full-text search" width="900" />
+</p>
+<p align="center">
+  <em>Today dashboard → Image Occlusion → Cloze &amp; LaTeX with provenance → human-gated AI Drafts → instant <code>⌘K</code> search.</em>
+</p>
+
 Use **rem** for anything worth remembering long-term — medicine, research papers, languages, exams, or software engineering. Bring your existing **Anki `.apkg` decks** with review history, images, audio, Cloze, and Image Occlusion intact, author rich cards on desktop, iPhone, iPhone Duo, or iPad, and study 100% offline for free with adaptive **FSRS-7** scheduling.
 
 If you also use AI agents (Claude Code, Codex, Cursor, pi, and others), pair the bundled `rem` CLI with the installable [`rem-card-capture`](skills/rem-card-capture/SKILL.md) skill so your agent can propose a few crisp, source-cited drafts into your local **Drafts** inbox — nothing is scheduled or synced until you try, edit, and approve it.

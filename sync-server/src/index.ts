@@ -298,16 +298,26 @@ function normalizePathname(raw: string): string {
   return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') || '/' : collapsed
 }
 
+function stripBodyForHead(method: string, response: Response): Response {
+  if (method !== 'HEAD') return response
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
     const pathname = normalizePathname(url.pathname)
+    const isGetOrHead = request.method === 'GET' || request.method === 'HEAD'
 
-    if (request.method === 'GET' && pathname === '/health') {
-      return jsonResponse({ ok: true })
+    if (isGetOrHead && pathname === '/health') {
+      return stripBodyForHead(request.method, jsonResponse({ ok: true }))
     }
 
-    if (request.method === 'GET' && (pathname === '/' || pathname === '/sync')) {
+    if (isGetOrHead && (pathname === '/' || pathname === '/sync')) {
       return new Response(null, {
         status: 302,
         headers: {
@@ -317,25 +327,25 @@ export default {
       })
     }
 
-    if (request.method === 'GET' && (pathname === '/premium' || pathname === '/cloud')) {
-      return renderCloudPage(env)
+    if (isGetOrHead && (pathname === '/premium' || pathname === '/cloud')) {
+      return stripBodyForHead(request.method, renderCloudPage(env))
     }
 
-    if (request.method === 'GET' && pathname === '/privacy') {
-      return renderPrivacyPage()
+    if (isGetOrHead && pathname === '/privacy') {
+      return stripBodyForHead(request.method, renderPrivacyPage())
     }
 
-    if (request.method === 'GET' && pathname === '/terms') {
-      return renderTermsPage()
+    if (isGetOrHead && pathname === '/terms') {
+      return stripBodyForHead(request.method, renderTermsPage())
     }
 
-    if (request.method === 'GET' && pathname === '/support') {
-      return renderSupportPage()
+    if (isGetOrHead && pathname === '/support') {
+      return stripBodyForHead(request.method, renderSupportPage())
     }
 
     // Public auth routes
-    if (request.method === 'GET' && pathname === '/v1/auth/providers') {
-      return jsonResponse(getAuthProviders(env))
+    if (isGetOrHead && pathname === '/v1/auth/providers') {
+      return stripBodyForHead(request.method, jsonResponse(getAuthProviders(env)))
     }
 
     const oauthStartMatch = /^\/v1\/auth\/([a-z]+)\/start$/.exec(pathname)
