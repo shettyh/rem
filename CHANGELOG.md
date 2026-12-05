@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 (2026-12-05)
+
+## What's Changed
+* docs(site,readme): update site and README for iPhone Duo, iPad, and v1.3 features by @shettyh in https://github.com/shettyh/rem/pull/338
+* fix(sync-server,site,readme): support HEAD on public routes, refresh iPad screenshot, and add README demo by @shettyh in https://github.com/shettyh/rem/pull/341
+* feat(skills,cli,desktop): add rem-socratic-study skill and bundle agent skills by @shettyh in https://github.com/shettyh/rem/pull/342
+* fix(desktop,ios): align macOS sidebar titlebar chrome and redesign iOS DeckDetail Study button by @shettyh in https://github.com/shettyh/rem/pull/340
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.3.2...v1.4.0
+
 ## 1.3.2 (2026-12-05)
 
 ## What's Changed
