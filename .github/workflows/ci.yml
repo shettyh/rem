@@ -299,6 +299,7 @@ jobs:
     steps:
       - name: Skip rust suite when unaffected
         if: needs.changes.outputs.rust != 'true'
+        working-directory: .
         run: echo "No Rust or sync-WASM files changed; skipping."
 
       - uses: actions/checkout@v7
