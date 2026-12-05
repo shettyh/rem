@@ -105,6 +105,13 @@ function formatShortDate(timestamp: number | null): string | null {
   })
 }
 
+function formatNameList(items: string[]): string {
+  if (items.length === 0) return ''
+  if (items.length === 1) return items[0]
+  if (items.length === 2) return `${items[0]} and ${items[1]}`
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
+}
+
 function describeEntitlementBadge(
   entitlement: EntitlementInfo | null,
   entState: EntitlementState,
@@ -1467,6 +1474,52 @@ export function SettingsPage() {
                 <div className="settings-feedback">
                   <p className="settings-error" role="alert">
                     {updater.cliError}
+                  </p>
+                </div>
+              )}
+
+              {updater.skillsStatus?.supported && updater.skillsStatus.detectedAgents.length > 0 && (() => {
+                const { detectedAgents, skills, allInstalled, needsUpdate } = updater.skillsStatus
+                const agentNames = formatNameList(detectedAgents.map((a) => a.name))
+                const skillNames = formatNameList(skills.map((s) => s.name))
+                const upToDate = allInstalled && !needsUpdate
+                const actionLabel = needsUpdate
+                  ? updater.skillsBusy
+                    ? 'Updating…'
+                    : 'Update skills'
+                  : updater.skillsBusy
+                    ? 'Installing…'
+                    : 'Install skills'
+                return (
+                  <div className="settings-action-row">
+                    <div className="settings-action-copy">
+                      <strong>Agent skills</strong>
+                      <span>
+                        {upToDate
+                          ? `Installed ${skillNames} for ${agentNames}. Up to date with rem.`
+                          : needsUpdate
+                            ? `Updated skills available in rem v${packageInfo.version} for ${agentNames}.`
+                            : `Install ${skillNames} for ${agentNames}.`}
+                      </span>
+                    </div>
+                    {!upToDate && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        disabled={updater.skillsBusy}
+                        onClick={() => void updater.installSkills()}
+                      >
+                        {actionLabel}
+                      </button>
+                    )}
+                  </div>
+                )
+              })()}
+
+              {updater.skillsError && (
+                <div className="settings-feedback">
+                  <p className="settings-error" role="alert">
+                    {updater.skillsError}
                   </p>
                 </div>
               )}

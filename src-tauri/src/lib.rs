@@ -4,6 +4,7 @@ mod fsrs_sched;
 mod menu;
 mod relaunch;
 mod reminders;
+mod skills;
 mod storage;
 mod study;
 mod sync;
@@ -35,6 +36,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             cli::cli_status,
             cli::cli_install,
+            skills::skills_status,
+            skills::skills_install,
             file_open::file_open_ready,
             file_open::file_open_preview_apkg,
             file_open::file_open_import_apkg,

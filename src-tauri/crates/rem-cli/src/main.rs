@@ -4,6 +4,7 @@ mod deck_cmd;
 mod media_cmd;
 mod occlusion_cmd;
 mod output;
+mod skill_cmd;
 mod sync_cmd;
 mod terminal;
 
@@ -15,7 +16,8 @@ use rem_core::Collection;
 
 use crate::cli::{
     requested_command, requests_json, CardArgs, CardCommand, Cli, Command, DeckArgs, DeckCommand,
-    DraftArgs, DraftCommand, MediaArgs, MediaCommand, OutputFormat, SyncCommand,
+    DraftArgs, DraftCommand, MediaArgs, MediaCommand, OutputFormat, SkillArgs, SkillCommand,
+    SyncCommand,
 };
 use crate::output::{
     database_path, write_json, CliError, ErrorBody, ErrorEnvelope, OUTPUT_VERSION,
@@ -67,6 +69,14 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
+    if let Command::Skill(SkillArgs { command }) = cli.command {
+        return match command {
+            SkillCommand::List(args) => skill_cmd::list_skills(args),
+            SkillCommand::Install(args) => skill_cmd::install_skills(args),
+            SkillCommand::Uninstall(args) => skill_cmd::uninstall_skills(args),
+            SkillCommand::Show(args) => skill_cmd::show_skill(args),
+        };
+    }
     let path = database_path()?;
     let collection = Collection::open(path)?;
     match cli.command {
@@ -126,5 +136,6 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Some(SyncCommand::Login(inner)) => sync_cmd::sync_login(&collection, inner),
             Some(SyncCommand::Logout(inner)) => sync_cmd::sync_logout(&collection, inner.output),
         },
+        Command::Skill(_) => unreachable!("handled before opening collection"),
     }
 }

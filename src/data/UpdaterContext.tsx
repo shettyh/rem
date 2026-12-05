@@ -13,6 +13,7 @@ import {
   type CliStatus,
   type DownloadProgress,
   type PendingUpdateHandle,
+  type SkillsStatus,
   type UpdateInfo,
   type UpdaterClient,
 } from './UpdaterClient'
@@ -41,12 +42,17 @@ export interface UpdaterContextValue {
   cliStatus: CliStatus | null
   cliBusy: boolean
   cliError: string | null
+  skillsStatus: SkillsStatus | null
+  skillsBusy: boolean
+  skillsError: string | null
   setAutoUpdateEnabled: (enabled: boolean) => void
   checkForUpdates: (opts?: { silent?: boolean; autoDownload?: boolean }) => Promise<void>
   downloadAndInstall: () => Promise<void>
   relaunch: () => Promise<void>
   refreshCliStatus: () => Promise<void>
   installCli: () => Promise<void>
+  refreshSkillsStatus: () => Promise<void>
+  installSkills: () => Promise<void>
 }
 
 const UpdaterContext = createContext<UpdaterContextValue | null>(null)
@@ -81,6 +87,9 @@ export function UpdaterProvider({
   const [cliStatus, setCliStatus] = useState<CliStatus | null>(null)
   const [cliBusy, setCliBusy] = useState(false)
   const [cliError, setCliError] = useState<string | null>(null)
+  const [skillsStatus, setSkillsStatus] = useState<SkillsStatus | null>(null)
+  const [skillsBusy, setSkillsBusy] = useState(false)
+  const [skillsError, setSkillsError] = useState<string | null>(null)
 
   const pendingRef = useRef<PendingUpdateHandle | null>(null)
   const busyRef = useRef(false)
@@ -148,6 +157,16 @@ export function UpdaterProvider({
       if (mountedRef.current) setCliStatus(next)
     } catch {
       // Non-fatal: CLI status is informational.
+    }
+  }, [client])
+
+  const refreshSkillsStatus = useCallback(async () => {
+    if (!client.supported || !client.getSkillsStatus) return
+    try {
+      const next = await client.getSkillsStatus()
+      if (mountedRef.current) setSkillsStatus(next)
+    } catch {
+      // Non-fatal: agent skills status is informational.
     }
   }, [client])
 
@@ -263,10 +282,25 @@ export function UpdaterProvider({
     }
   }, [client])
 
+  const installSkills = useCallback(async () => {
+    if (!client.supported || !client.installSkills) return
+    setSkillsBusy(true)
+    setSkillsError(null)
+    try {
+      const next = await client.installSkills()
+      if (mountedRef.current) setSkillsStatus(next)
+    } catch (err) {
+      if (mountedRef.current) setSkillsError(formatUpdateError(err))
+    } finally {
+      if (mountedRef.current) setSkillsBusy(false)
+    }
+  }, [client])
+
   useEffect(() => {
     if (!client.supported) return
     void refreshCliStatus()
-  }, [client.supported, refreshCliStatus])
+    void refreshSkillsStatus()
+  }, [client.supported, refreshCliStatus, refreshSkillsStatus])
 
   useEffect(() => {
     if (!client.supported || !autoCheck || !autoUpdateEnabled) return
@@ -294,12 +328,17 @@ export function UpdaterProvider({
       cliStatus,
       cliBusy,
       cliError,
+      skillsStatus,
+      skillsBusy,
+      skillsError,
       setAutoUpdateEnabled,
       checkForUpdates,
       downloadAndInstall,
       relaunch,
       refreshCliStatus,
       installCli,
+      refreshSkillsStatus,
+      installSkills,
     }),
     [
       client.supported,
@@ -309,12 +348,17 @@ export function UpdaterProvider({
       cliStatus,
       cliBusy,
       cliError,
+      skillsStatus,
+      skillsBusy,
+      skillsError,
       setAutoUpdateEnabled,
       checkForUpdates,
       downloadAndInstall,
       relaunch,
       refreshCliStatus,
       installCli,
+      refreshSkillsStatus,
+      installSkills,
     ],
   )
 

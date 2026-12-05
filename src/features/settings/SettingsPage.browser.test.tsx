@@ -670,6 +670,130 @@ test('reports up-to-date and links the bundled rem CLI in one click', async () =
     .toBeVisible()
 })
 
+test('hides Agent skills row when no local AI agents are detected', async () => {
+  const storage = freshStorage()
+  const updaterClient = makeMockUpdaterClient({
+    getSkillsStatus: vi.fn(async () => ({
+      supported: true,
+      detectedAgents: [],
+      skills: [
+        { name: 'rem-card-capture', description: 'Capture', state: 'not-installed' as const },
+        { name: 'rem-socratic-study', description: 'Study', state: 'not-installed' as const },
+      ],
+      allInstalled: false,
+      needsUpdate: false,
+    })),
+  })
+  renderSettings(storage, undefined, updaterClient)
+
+  await expect.element(page.getByRole('heading', { name: 'App & Updates' })).toBeVisible()
+  await expect.element(page.getByText('Agent skills')).not.toBeInTheDocument()
+})
+
+test('shows Agent skills row for detected agents and installs bundled skills in one click', async () => {
+  const storage = freshStorage()
+  const installSkills = vi.fn(async () => ({
+    supported: true,
+    detectedAgents: [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        skillsDir: '/Users/alex/.claude/skills',
+        installedSkills: ['rem-card-capture', 'rem-socratic-study'],
+        outdatedSkills: [],
+        missingSkills: [],
+      },
+      {
+        id: 'cursor',
+        name: 'Cursor',
+        skillsDir: '/Users/alex/.cursor/skills',
+        installedSkills: ['rem-card-capture', 'rem-socratic-study'],
+        outdatedSkills: [],
+        missingSkills: [],
+      },
+    ],
+    skills: [
+      { name: 'rem-card-capture', description: 'Capture', state: 'up-to-date' as const },
+      { name: 'rem-socratic-study', description: 'Study', state: 'up-to-date' as const },
+    ],
+    allInstalled: true,
+    needsUpdate: false,
+  }))
+  const updaterClient = makeMockUpdaterClient({
+    getSkillsStatus: vi.fn(async () => ({
+      supported: true,
+      detectedAgents: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          skillsDir: '/Users/alex/.claude/skills',
+          installedSkills: [],
+          outdatedSkills: [],
+          missingSkills: ['rem-card-capture', 'rem-socratic-study'],
+        },
+        {
+          id: 'cursor',
+          name: 'Cursor',
+          skillsDir: '/Users/alex/.cursor/skills',
+          installedSkills: [],
+          outdatedSkills: [],
+          missingSkills: ['rem-card-capture', 'rem-socratic-study'],
+        },
+      ],
+      skills: [
+        { name: 'rem-card-capture', description: 'Capture', state: 'not-installed' as const },
+        { name: 'rem-socratic-study', description: 'Study', state: 'not-installed' as const },
+      ],
+      allInstalled: false,
+      needsUpdate: false,
+    })),
+    installSkills,
+  })
+  renderSettings(storage, undefined, updaterClient)
+
+  await expect
+    .element(page.getByText('Install rem-card-capture and rem-socratic-study for Claude Code and Cursor.'))
+    .toBeVisible()
+  await page.getByRole('button', { name: 'Install skills' }).click()
+  expect(installSkills).toHaveBeenCalledTimes(1)
+  await expect
+    .element(
+      page.getByText('Installed rem-card-capture and rem-socratic-study for Claude Code and Cursor. Up to date with rem.'),
+    )
+    .toBeVisible()
+})
+
+test('offers Update skills when installed bundled skills are outdated', async () => {
+  const storage = freshStorage()
+  const updaterClient = makeMockUpdaterClient({
+    getSkillsStatus: vi.fn(async () => ({
+      supported: true,
+      detectedAgents: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          skillsDir: '/Users/alex/.claude/skills',
+          installedSkills: ['rem-socratic-study'],
+          outdatedSkills: ['rem-card-capture'],
+          missingSkills: [],
+        },
+      ],
+      skills: [
+        { name: 'rem-card-capture', description: 'Capture', state: 'outdated' as const },
+        { name: 'rem-socratic-study', description: 'Study', state: 'up-to-date' as const },
+      ],
+      allInstalled: true,
+      needsUpdate: true,
+    })),
+  })
+  renderSettings(storage, undefined, updaterClient)
+
+  await expect
+    .element(page.getByText(`Updated skills available in rem v${packageInfo.version} for Claude Code.`))
+    .toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Update skills' })).toBeVisible()
+})
+
 test('defaults automatic updates to on and persists toggling', async () => {
   localStorage.removeItem('rem-auto-update')
   const storage = freshStorage()

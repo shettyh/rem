@@ -241,4 +241,21 @@ describe('TauriUpdaterClient', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('app_relaunch')
   })
+
+  test('invokes native skills_status and skills_install commands', async () => {
+    const invokeMock = vi.fn(async () => ({
+      supported: true,
+      detectedAgents: [],
+      skills: [],
+      allInstalled: false,
+      needsUpdate: false,
+    }))
+    const client = new TauriUpdaterClient(invokeMock as never)
+
+    await client.getSkillsStatus()
+    await client.installSkills()
+
+    expect(invokeMock).toHaveBeenCalledWith('skills_status')
+    expect(invokeMock).toHaveBeenCalledWith('skills_install')
+  })
 })
