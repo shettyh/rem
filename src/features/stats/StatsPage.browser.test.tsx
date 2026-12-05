@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import type { CollectionStats } from '../../domain/models'
 import { freshStorage } from '../../test/seed'
@@ -98,4 +98,42 @@ test('renders review metrics and responds to deck and range filters', async () =
 
   await page.getByRole('button', { name: '7D' }).click()
   await expect.element(page.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true')
+
+  // Clicking a By deck row filters Stats to that deck (matching iOS StatsView).
+  await page.getByLabelText('Deck filter').selectOptions('all')
+  await page.getByRole('button', { name: 'Alpha deck stats' }).click()
+  await expect.element(page.getByLabelText('FSRS reviews')).toMatchTextContent('2')
+  await expect.element(page.getByLabelText('Deck filter')).toHaveValue(alpha.id)
+})
+
+test('shows Upcoming workload even before any review history is recorded', async () => {
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Medicine::Cardiology')
+  await storage.createCard(deck.id, 'SA node?', 'Primary pacemaker')
+
+  vi.spyOn(storage, 'getStats').mockResolvedValue({
+    historyCount: 0,
+    totalReviews: 0,
+    recallRate: null,
+    currentStreakDays: 0,
+    activeDays: 0,
+    grades: { again: 0, hard: 0, good: 0, easy: 0 },
+    daily: [],
+    byDeck: [],
+    upcoming7d: [
+      { day: '2026-12-04', timestampMs: Date.now(), count: 5 },
+      { day: '2026-12-05', timestampMs: Date.now() + 86_400_000, count: 2 },
+    ],
+  })
+
+  await renderRoute({
+    storage,
+    path: '/stats',
+    entry: '/stats',
+    element: <StatsPage />,
+  })
+
+  await expect.element(page.getByText('No review history yet')).toBeVisible()
+  await expect.element(page.getByText('Upcoming workload')).toBeVisible()
+  await expect.element(page.getByLabelText('Upcoming reviews')).toMatchTextContent('7')
 })

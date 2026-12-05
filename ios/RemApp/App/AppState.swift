@@ -294,7 +294,10 @@ final class AppState {
         didSet { UserDefaults.standard.set(cardTextSize.rawValue, forKey: Keys.cardTextSize) }
     }
     var appearance: AppAppearance {
-        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance) }
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
+            RemAppGroup.sharedDefaults?.set(appearance.rawValue, forKey: RemAppGroup.appearanceKey)
+        }
     }
     var hapticsEnabled: Bool {
         didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }

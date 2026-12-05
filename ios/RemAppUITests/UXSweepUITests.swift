@@ -155,7 +155,11 @@ final class UXSweepUITests: XCTestCase {
         line: UInt = #line
     ) {
         var dismissedKeyboard = false
-        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        if app.keyboards.firstMatch.exists {
+            dismissedKeyboard = true
+            dismissKeyboardIfPresent(in: app)
+        }
+        var deadline = Date().addingTimeInterval(Self.uiTimeout)
         while Date() < deadline {
             if let element = primaryTabElement(in: app, identifier: identifier, label: label) {
                 element.tap()
@@ -164,6 +168,7 @@ final class UXSweepUITests: XCTestCase {
             if !dismissedKeyboard && app.keyboards.firstMatch.exists {
                 dismissedKeyboard = true
                 dismissKeyboardIfPresent(in: app)
+                deadline = Date().addingTimeInterval(Self.uiTimeout)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }

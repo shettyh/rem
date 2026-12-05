@@ -5,6 +5,7 @@ import type { CollectionStatsDaily, Grade } from '../../domain/models'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { SegToggle } from '../../ui/SegToggle'
+import { formatDeckPath } from '../decks/deckTree'
 
 const GRADE_META: Array<{ grade: Grade; label: string; className: string }> = [
   { grade: 'again', label: 'Again', className: 'is-again' },
@@ -42,7 +43,7 @@ export function StatsPage() {
       >
         <option value="all">All decks</option>
         {(loaded?.decks ?? []).map((deck) => (
-          <option key={deck.id} value={deck.id}>{deck.name}</option>
+          <option key={deck.id} value={deck.id}>{formatDeckPath(deck.name)}</option>
         ))}
       </select>
       <SegToggle
@@ -72,6 +73,7 @@ export function StatsPage() {
       ? 'Today'
       : new Date(day.timestampMs).toLocaleDateString(undefined, { weekday: 'short' }),
     count: day.count,
+    isToday: index === 0,
   }))
   const upcomingTotal = forecast.reduce((sum, day) => sum + day.count, 0)
   const maxUpcoming = Math.max(1, ...forecast.map((day) => day.count))
@@ -90,11 +92,11 @@ export function StatsPage() {
       </div>
       <div className="stats-forecast-grid">
         {forecast.map((day) => (
-          <div key={day.key} className="stats-forecast-col">
+          <div key={day.key} className={`stats-forecast-col${day.isToday ? ' is-today' : ''}`}>
             <span className="stats-forecast-count">{day.count}</span>
             <div className="stats-forecast-track">
               <span
-                className={day.count > 0 ? 'stats-forecast-bar has-activity' : 'stats-forecast-bar'}
+                className={`stats-forecast-bar${day.count > 0 ? ' has-activity' : ''}${day.isToday ? ' is-today' : ''}`}
                 style={{ height: `${day.count === 0 ? 4 : Math.max(12, (day.count / maxUpcoming) * 100)}%` }}
               />
             </div>
@@ -110,11 +112,14 @@ export function StatsPage() {
       <PageHeader title="Stats" actions={controls} />
       <div className="stats-page">
         {stats.historyCount === 0 ? (
-          <div className="empty-state stats-empty">
-            <EmptyIcon kind="stats" />
-            <h3>No review history yet</h3>
-            <p>Complete reviews to start tracking your recall rate and daily momentum.</p>
-          </div>
+          <>
+            <div className="empty-state stats-empty">
+              <EmptyIcon kind="stats" />
+              <h3>No review history yet</h3>
+              <p>Complete reviews to start tracking your recall rate and daily momentum.</p>
+            </div>
+            {upcomingSection}
+          </>
         ) : stats.totalReviews === 0 ? (
           <>
             <div className="empty-state stats-empty">
@@ -216,13 +221,25 @@ export function StatsPage() {
                   </div>
                 </div>
                 <div className="stats-decks">
-                  {stats.byDeck.map((item) => (
-                    <div key={item.deckId} className="stats-deck-row" aria-label={`${item.deckName} deck stats`}>
-                      <span className="stats-deck-name">{item.deckName}</span>
-                      <strong>{item.reviews}</strong>
-                      <span>{percent(item.recallRate)}</span>
-                    </div>
-                  ))}
+                  {stats.byDeck.map((item) => {
+                    const label = formatDeckPath(item.deckName)
+                    return (
+                      <button
+                        key={item.deckId}
+                        type="button"
+                        className="stats-deck-row"
+                        aria-label={`${label} deck stats`}
+                        onClick={() => {
+                          setDeckId(item.deckId)
+                          setHoveredDay(null)
+                        }}
+                      >
+                        <span className="stats-deck-name" title={label}>{label}</span>
+                        <strong>{item.reviews}</strong>
+                        <span>{percent(item.recallRate)}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               </section>
             </div>

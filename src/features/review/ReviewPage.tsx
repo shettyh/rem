@@ -10,8 +10,10 @@ import {
 } from '../../ui/cardTextSize'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
+import { resolveDeckColor } from '../../ui/deckColor'
 import { formatShortcut } from '../../ui/platform'
 import { SegToggle } from '../../ui/SegToggle'
+import { formatDeckPath } from '../decks/deckTree'
 import { MarkdownView } from '../cards/MarkdownView'
 import { hasImageOcclusion } from '../cards/occlusion'
 import { GradeButtons } from './GradeButtons'
@@ -58,7 +60,7 @@ export function ReviewPage() {
   const [timerAttempt, setTimerAttempt] = useState(0)
   const [schedError, setSchedError] = useState(false)
   const [conflictNotice, setConflictNotice] = useState(false)
-  const [actionNotice, setActionNotice] = useState<string | null>(null)
+  const [actionNotice, setActionNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
   const [sessionStats, setSessionStats] = useState({ total: 0, recalled: 0, elapsedMs: 0 })
   const [cardTextSize, setCardTextSize] = useState<CardTextSize>(() => getStoredCardTextSize())
 
@@ -68,7 +70,13 @@ export function ReviewPage() {
   }
 
   const deck = useStorageQuery(() => (deckId ? storage.getDeck(deckId) : undefined), [deckId])
-  const deckName = deckId ? (deck?.name ?? 'Deck') : 'All decks'
+  const currentCardDeck = useStorageQuery(
+    () => (view?.current && !deckId ? storage.getDeck(view.current.deckId) : undefined),
+    [deckId, view?.current?.deckId],
+  )
+  const activeDeck = deck ?? currentCardDeck
+  const deckName = deckId ? formatDeckPath(deck?.name ?? 'Deck') : 'All decks'
+  const activeDeckDotColor = activeDeck ? resolveDeckColor(activeDeck.color, activeDeck.id) : null
   const customTitle = customMode ? customStudyPreset(customMode).title : null
   const backTo = customMode && deckId ? `/decks/${deckId}/options` : deckId ? `/decks/${deckId}` : '/'
   const backLabel = customMode ? 'Back to options' : deckId ? 'Back to deck' : 'Back to Today'
@@ -161,7 +169,7 @@ export function ReviewPage() {
     } catch (err: unknown) {
       if (opGenRef.current !== gen || sessionIdRef.current !== sessionId) return
       console.error('advance preview failed', err)
-      setActionNotice('Could not advance preview.')
+      setActionNotice({ text: 'Could not advance preview.', tone: 'error' })
     } finally {
       if (opGenRef.current === gen) inFlightRef.current = false
     }
@@ -192,7 +200,7 @@ export function ReviewPage() {
       } catch (err: unknown) {
         if (opGenRef.current !== gen || sessionIdRef.current !== sessionId) return
         console.error('study grade failed', err)
-        setActionNotice('Could not record grade.')
+        setActionNotice({ text: 'Could not record grade.', tone: 'error' })
       } finally {
         if (opGenRef.current === gen) inFlightRef.current = false
       }
@@ -214,7 +222,7 @@ export function ReviewPage() {
       setTimerAttempt((n) => n + 1)
       setSchedError(false)
       setConflictNotice(false)
-      setActionNotice('Last grade undone.')
+      setActionNotice({ text: 'Last grade undone.', tone: 'info' })
       if (undoneGrade) {
         setSessionStats((prev) => ({
           total: Math.max(0, prev.total - 1),
@@ -230,7 +238,7 @@ export function ReviewPage() {
         lastGradedGradeRef.current = null
         setView((prev) => (prev ? { ...prev, canUndo: false } : prev))
       }
-      setActionNotice('Could not undo last grade.')
+      setActionNotice({ text: 'Could not undo last grade.', tone: 'error' })
     } finally {
       if (opGenRef.current === gen) inFlightRef.current = false
     }
@@ -249,14 +257,14 @@ export function ReviewPage() {
       setTimerAttempt((n) => n + 1)
       setSchedError(false)
       setConflictNotice(false)
-      setActionNotice('Card suspended.')
+      setActionNotice({ text: 'Card suspended.', tone: 'info' })
       if (nextView.current === null) {
         setSessionStats((prev) => ({ ...prev, elapsedMs: Date.now() - sessionStartRef.current }))
       }
     } catch (err: unknown) {
       if (opGenRef.current !== gen || sessionIdRef.current !== sessionId) return
       console.error('study suspend failed', err)
-      setActionNotice('Could not suspend card.')
+      setActionNotice({ text: 'Could not suspend card.', tone: 'error' })
     } finally {
       if (opGenRef.current === gen) inFlightRef.current = false
     }
@@ -394,7 +402,9 @@ export function ReviewPage() {
     : view.notice === 'tag'
       ? 'Leech tagged.'
       : null
-  const statusMessage = actionNotice ?? leechMessage
+  const statusNotice = actionNotice
+    ?? (leechMessage ? { text: leechMessage, tone: 'warn' as const } : null)
+  const statusMessage = statusNotice?.text ?? null
 
   if (current === null) {
     if (conflictNotice && view.reviewed === 0) {
@@ -494,7 +504,16 @@ export function ReviewPage() {
       <span className="review-pos">
         {position} / {total}
       </span>
-      <span className="review-deck">{contextLabel}</span>
+      <span className="review-deck" title={contextLabel}>
+        {activeDeckDotColor && (
+          <span
+            className="review-deck-dot"
+            style={{ backgroundColor: activeDeckDotColor }}
+            aria-hidden="true"
+          />
+        )}
+        <span className="review-deck-name">{contextLabel}</span>
+      </span>
     </>
   )
 
@@ -566,9 +585,16 @@ export function ReviewPage() {
       <div className={`review${displayedRevealed ? ' is-revealed' : ''}`}>
         <div className="review-scroll">
           <div className={`review-stage${displayedRevealed ? ' reveal-enter' : ''}`}>
-            {statusMessage && <p className="review-notice" role="status">{statusMessage}</p>}
+            {statusNotice && (
+              <p
+                className={`review-notice review-notice--${statusNotice.tone}`}
+                role={statusNotice.tone === 'error' ? 'alert' : 'status'}
+              >
+                {statusNotice.text}
+              </p>
+            )}
             {conflictNotice && (
-              <p className="review-notice" role="alert">
+              <p className="review-notice review-notice--warn" role="alert">
                 A changed card was skipped instead of grading stale content.
               </p>
             )}

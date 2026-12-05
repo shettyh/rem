@@ -36,9 +36,9 @@ struct SearchView: View {
                         submitToken &+= 1
                     }
                 )
-                .padding(.horizontal, horizontalSizeClass == .regular ? 12 : 10)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 0 : 10)
                 .padding(.vertical, 4)
-                .remReadableMeasure(RemLayout.contentMeasure)
+                .remReadableMeasure(RemLayout.contentMeasure + (horizontalSizeClass == .regular ? 16 : 0))
                 .accessibilityIdentifier("search.barContainer")
             }
             .navigationTitle("Search")
@@ -452,7 +452,10 @@ struct SearchResultsContent: View {
                         dueOverride: item.dueCount,
                         newDueOverride: item.newDueCount,
                         totalOverride: item.totalCards,
-                        iconSlotWidth: iconSlotWidth
+                        iconSlotWidth: iconSlotWidth,
+                        onStudy: item.dueCount > 0 ? {
+                            appState.startStudy(deckId: deck.id)
+                        } : nil
                     )
                 }
             }
@@ -468,6 +471,14 @@ struct SearchResultsContent: View {
                 .tint(RemColor.accent)
             }
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                appState.openEditDeck(deckId: deck.id)
+            } label: {
+                Label("Options", systemImage: "slider.horizontal.3")
+            }
+            .tint(RemColor.accent)
+        }
         .contextMenu {
             if item.dueCount > 0 {
                 Button {
@@ -479,7 +490,7 @@ struct SearchResultsContent: View {
             Button {
                 appState.openEditDeck(deckId: deck.id)
             } label: {
-                Label("Edit deck", systemImage: "slider.horizontal.3")
+                Label("Deck Options", systemImage: "slider.horizontal.3")
             }
         }
     }

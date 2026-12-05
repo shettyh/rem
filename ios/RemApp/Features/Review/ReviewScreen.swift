@@ -192,7 +192,7 @@ struct ReviewScreen: View {
                             if viewState?.preview != true {
                                 Divider()
 
-                                Button(role: .destructive) {
+                                Button {
                                     Task { await suspendCurrentCard() }
                                 } label: {
                                     Label("Suspend Card", systemImage: "pause.circle")
@@ -212,6 +212,7 @@ struct ReviewScreen: View {
                         .popover(isPresented: $showCardInfo) {
                             if let card = viewState?.current {
                                 ReviewCardInfoSheet(card: card, deckName: viewState?.deckName)
+                                    .preferredColorScheme(appState.appearance.colorScheme)
                             }
                         }
                     }
@@ -247,6 +248,7 @@ struct ReviewScreen: View {
                     Task { await reloadCurrentCard() }
                 }
             )
+            .preferredColorScheme(appState.appearance.colorScheme)
         }
         .fullScreenCover(item: $lightboxAsset) { asset in
             ImageLightboxView(asset: asset)
@@ -615,6 +617,7 @@ struct ReviewScreen: View {
         .hoverEffect(.highlight)
         .disabled(!areReviewShortcutsEnabled)
         .keyboardShortcut(shortcut, modifiers: [])
+        .accessibilityLabel("\(title), next review in \(interval)")
         .accessibilityIdentifier("review.grade.\(title.lowercased())")
     }
 

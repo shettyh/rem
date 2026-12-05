@@ -97,7 +97,7 @@ struct TodayView: View {
                                             Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(RemColor.muted)
-                                                .frame(width: 24, height: 32)
+                                                .frame(width: 28, height: 38)
                                                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         }
                                         .buttonStyle(.plain)
@@ -105,7 +105,7 @@ struct TodayView: View {
                                         .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
                                     } else {
                                         Color.clear
-                                            .frame(width: 24, height: 1)
+                                            .frame(width: 28, height: 1)
                                     }
                                 }
 
@@ -149,7 +149,7 @@ struct TodayView: View {
                                 Button {
                                     appState.openEditDeck(deckId: deck.id)
                                 } label: {
-                                    Label("Edit", systemImage: "slider.horizontal.3")
+                                    Label("Options", systemImage: "slider.horizontal.3")
                                 }
                                 .tint(RemColor.accent)
                             }
@@ -517,6 +517,7 @@ struct DeckSummaryRow: View {
     var leadingInset: CGFloat? = nil
     var iconSlotWidth: CGFloat? = nil
     var titleLineLimit: Int = 2
+    var compactSubtitle: Bool = false
     var isSelectedInSidebar: Bool = false
     var onStudy: (() -> Void)? = nil
 
@@ -569,6 +570,8 @@ struct DeckSummaryRow: View {
                 Text(subtitleText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer()
@@ -601,7 +604,7 @@ struct DeckSummaryRow: View {
     private var subtitleText: String {
         let countLabel = "\(effectiveTotal) \(effectiveTotal == 1 ? "card" : "cards")"
         var parts: [String] = []
-        if subdeckCount > 0 {
+        if subdeckCount > 0 && !compactSubtitle {
             parts.append("\(subdeckCount) \(subdeckCount == 1 ? "subdeck" : "subdecks")")
         }
         parts.append(countLabel)

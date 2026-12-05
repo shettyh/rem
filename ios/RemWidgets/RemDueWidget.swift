@@ -350,7 +350,7 @@ struct RemDueWidgetView: View {
                                     .fill(RemSharedColor.fromHex(deck.color))
                                     .frame(width: 7, height: 7)
                                     .widgetAccentable()
-                                Text(deck.name)
+                                Text(RemAppGroup.formatDeckDisplayPath(deck.name))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(RemSharedColor.text)
                                     .lineLimit(1)
@@ -835,7 +835,7 @@ struct RemDueWidgetView: View {
                     .widgetAccentable()
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(deck.name)
+                    Text(RemAppGroup.formatDeckDisplayPath(deck.name))
                         .font(.system(size: showDetailMetadata ? 13 : 12.5, weight: .semibold))
                         .foregroundStyle(RemSharedColor.text)
                         .lineLimit(1)

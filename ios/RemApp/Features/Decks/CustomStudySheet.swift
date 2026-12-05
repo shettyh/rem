@@ -61,7 +61,7 @@ struct CustomStudySheet: View {
                         amount = next.defaultAmount
                     }
                 } header: {
-                    Text("Mode · \(deckName)")
+                    Text("Mode · \(DeckTreeBuilder.displayPath(deckName))")
                 }
 
                 Section {
@@ -96,6 +96,7 @@ struct CustomStudySheet: View {
                     .frame(maxWidth: horizontalSizeClass == .regular ? 340 : .infinity)
                     .frame(maxWidth: .infinity)
                     .hoverEffect(.highlight)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                     .listRowBackground(Color.clear)
                 }

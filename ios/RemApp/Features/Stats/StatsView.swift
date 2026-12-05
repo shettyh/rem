@@ -251,10 +251,11 @@ struct StatsView: View {
                                         selectedDeckId = deck.id
                                     }
                                 } label: {
+                                    let displayName = DeckTreeBuilder.displayPath(deck.name)
                                     if selectedDeckId == deck.id {
-                                        Label(deck.name, systemImage: "checkmark")
+                                        Label(displayName, systemImage: "checkmark")
                                     } else {
-                                        Text(deck.name)
+                                        Text(displayName)
                                     }
                                 }
                             }
@@ -286,7 +287,7 @@ struct StatsView: View {
                     Circle()
                         .fill(Color(hexString: deck.color))
                         .frame(width: 7, height: 7)
-                    Text(deck.name)
+                    Text(DeckTreeBuilder.displayPath(deck.name))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.text)
                         .lineLimit(1)
@@ -298,6 +299,8 @@ struct StatsView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(RemColor.muted)
+                            .padding(4)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
@@ -467,7 +470,7 @@ struct StatsView: View {
                                 Circle()
                                     .fill(Color(hexString: item.deckColor))
                                     .frame(width: 7, height: 7)
-                                Text(item.deckName)
+                                Text(DeckTreeBuilder.displayPath(item.deckName))
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(RemColor.text)
                                     .lineLimit(1)
@@ -475,10 +478,12 @@ struct StatsView: View {
                                 Text("\(item.reviews)")
                                     .font(.footnote.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(RemColor.text)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Text(item.recallRatePercent.map { "\($0)%" } ?? "—")
                                     .font(.footnote.monospacedDigit())
                                     .foregroundStyle(RemColor.muted)
-                                    .frame(width: 40, alignment: .trailing)
+                                    .frame(minWidth: 40, alignment: .trailing)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(RemColor.faint)
@@ -635,7 +640,8 @@ struct StatsView: View {
             Text(label)
                 .font(.footnote)
                 .foregroundStyle(RemColor.text)
-                .frame(width: 44, alignment: .leading)
+                .frame(minWidth: 44, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(RemColor.bgInset)
@@ -648,7 +654,8 @@ struct StatsView: View {
             Text("\(pct)%")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(RemColor.muted)
-                .frame(width: 38, alignment: .trailing)
+                .frame(minWidth: 38, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -661,7 +668,7 @@ struct StatsView: View {
             self.stats = loaded
         } catch {
             guard !Task.isCancelled else { return }
-            appState.showToast(error.localizedDescription)
+            appState.showToast(error.remDisplayMessage)
         }
     }
 }

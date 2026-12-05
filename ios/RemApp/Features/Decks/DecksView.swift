@@ -165,6 +165,7 @@ struct DecksView: View {
                                     newDueOverride: node.newDueCount,
                                     totalOverride: node.totalCards,
                                     iconSlotWidth: showTreeGutter ? 16 : nil,
+                                    compactSubtitle: true,
                                     isSelectedInSidebar: resolvedSelectedDeckId == deck.id
                                 )
                             }
@@ -190,7 +191,7 @@ struct DecksView: View {
                                 Button {
                                     appState.openEditDeck(deckId: deck.id)
                                 } label: {
-                                    Label("Edit", systemImage: "slider.horizontal.3")
+                                    Label("Options", systemImage: "slider.horizontal.3")
                                 }
                                 .tint(RemColor.accent)
                             }
@@ -246,6 +247,9 @@ struct DecksView: View {
                 actionsSection
             }
             .listStyle(.sidebar)
+            .refreshable {
+                await pullToRefresh()
+            }
             .navigationTitle("Decks")
             .navigationBarTitleDisplayMode(.large)
             .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
@@ -348,7 +352,10 @@ struct DecksView: View {
                                                     dueOverride: node.dueCount,
                                                     newDueOverride: node.newDueCount,
                                                     totalOverride: node.totalCards,
-                                                    iconSlotWidth: showTreeGutter ? 16 : nil
+                                                    iconSlotWidth: showTreeGutter ? 16 : nil,
+                                                    onStudy: node.dueCount > 0 ? {
+                                                        appState.startStudy(deckId: deck.id)
+                                                    } : nil
                                                 )
                                             }
                                             .hoverEffect(.highlight)
@@ -432,6 +439,9 @@ struct DecksView: View {
                     }
                     .listStyle(.insetGrouped)
                     .remReadableListMargins()
+                    .refreshable {
+                        await pullToRefresh()
+                    }
                 }
             }
             .navigationTitle("Decks")
@@ -470,7 +480,7 @@ struct DecksView: View {
                     Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 32)
+                        .frame(width: 28, height: 38)
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -478,7 +488,7 @@ struct DecksView: View {
                 .accessibilityLabel(isCollapsed ? "Expand \(node.label)" : "Collapse \(node.label)")
             } else {
                 Color.clear
-                    .frame(width: 24, height: 1)
+                    .frame(width: 28, height: 1)
             }
         }
     }
@@ -528,15 +538,15 @@ struct DecksView: View {
     private var addDeckMenu: some View {
         Menu {
             Button {
-                appState.showNewDeckSheet = true
-            } label: {
-                Label("New Deck", systemImage: "folder.badge.plus")
-            }
-
-            Button {
                 appState.openQuickCapture()
             } label: {
                 Label("New Card", systemImage: "square.and.pencil")
+            }
+
+            Button {
+                appState.showNewDeckSheet = true
+            } label: {
+                Label("New Deck", systemImage: "folder.badge.plus")
             }
 
             Divider()
@@ -560,6 +570,17 @@ struct DecksView: View {
             Image(systemName: "plus")
         }
         .tint(.primary)
-        .accessibilityLabel("New deck, card, or import")
+        .accessibilityLabel("New card, deck, or import")
+    }
+
+    private func pullToRefresh() async {
+        if appState.needsReauth {
+            appState.showToast("Session expired · open Settings to sign in again")
+        } else if appState.isSyncPaused {
+            await appState.refreshAccount(triggerSyncIfUnlocked: true)
+        } else {
+            await appState.syncNow(silent: true)
+        }
+        await appState.refreshAll()
     }
 }

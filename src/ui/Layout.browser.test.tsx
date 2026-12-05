@@ -246,3 +246,25 @@ test('deleting a parent folder from the sidebar redirects away from a deleted ch
   await expect.poll(async () => (await storage.listDecks()).map((d) => d.id)).toEqual([keep.id])
   await expect.element(page.getByText('Home after delete')).toBeVisible()
 })
+
+test('Today renders a single h1 heading and Cmd+\\ does not toggle sidebar behind Search modal', async () => {
+  const storage = freshStorage()
+  await storage.createDeck('Rust')
+
+  await renderRoute({
+    storage,
+    entry: '/',
+    path: '/',
+    element: <DeckListPage />,
+  })
+
+  await expect.element(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+  expect(document.querySelectorAll('h1')).toHaveLength(1)
+
+  // Open Search modal via Cmd+K, then press Cmd+\ — sidebar must stay expanded.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))
+  await expect.element(page.getByRole('dialog')).toBeVisible()
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\', metaKey: true, bubbles: true }))
+  await expect.element(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+})

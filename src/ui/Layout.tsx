@@ -73,8 +73,11 @@ export function Layout() {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
       const key = e.key.toLowerCase()
 
+      const hasNativeDialog = Boolean(document.querySelector('dialog[open]'))
+      const hasAnyDialog = hasNativeDialog || Boolean(document.querySelector('[role="dialog"]'))
+
       if (!e.shiftKey && key === ',') {
-        if (document.querySelector('dialog[open]')) return
+        if (hasNativeDialog) return
         e.preventDefault()
         setSearchOpen(false)
         navigate('/settings')
@@ -84,19 +87,20 @@ export function Layout() {
       if (focusedReview) return
 
       if (!e.shiftKey && e.key === '\\') {
+        if (hasAnyDialog) return
         e.preventDefault()
         setSidebarCollapsed(!getSidebarCollapsed())
       } else if (!e.shiftKey && key === 'k') {
-        if (document.querySelector('dialog[open]')) return
+        if (hasNativeDialog) return
         e.preventDefault()
         setSearchOpen((prev) => !prev)
       } else if (!e.shiftKey && key === 'n') {
-        if (document.querySelector('dialog[open]')) return
+        if (hasNativeDialog) return
         e.preventDefault()
         setSearchOpen(false)
         void openNewCard()
       } else if (e.shiftKey && key === 'n') {
-        if (document.querySelector('dialog[open]')) return
+        if (hasNativeDialog) return
         e.preventDefault()
         setSearchOpen(false)
         openNewDeck()

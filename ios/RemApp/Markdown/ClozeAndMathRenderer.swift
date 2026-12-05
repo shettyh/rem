@@ -1048,6 +1048,11 @@ struct AssetAudioPlayerView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(
+            model.isPlaying
+                ? "Stop \(label.isEmpty ? "audio clip" : label)"
+                : "Play \(label.isEmpty ? "audio clip" : label)"
+        )
         .onChange(of: hash) { _, _ in
             model.reset()
         }

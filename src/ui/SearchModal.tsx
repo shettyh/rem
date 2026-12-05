@@ -540,7 +540,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
           ) : showErrorOnly ? (
             <div className="search-modal-empty search-modal-error">
               <span role="alert">{searchError}</span>
-              <button type="button" className="search-retry-btn" onClick={handleRetry}>
+              <button type="button" className="btn btn-sm" onClick={handleRetry}>
                 Retry
               </button>
             </div>
@@ -724,7 +724,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                   {searchError ? (
                     <div className="search-inline-error">
                       <span role="alert">{searchError}</span>
-                      <button type="button" className="search-retry-btn" onClick={handleRetry}>
+                      <button type="button" className="btn btn-sm" onClick={handleRetry}>
                         Retry
                       </button>
                     </div>

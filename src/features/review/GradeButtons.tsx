@@ -16,7 +16,9 @@ function formatInterval(ms: number): string {
   const days = Math.round(ms / 86_400_000)
   if (days < 30) return `${days}d`
   if (days < 365) return `${Math.round(days / 30)}mo`
-  return `${Math.round(days / 365)}y`
+  const years = days / 365
+  if (years < 10) return `${years.toFixed(1).replace(/\.0$/, '')}y`
+  return `${Math.round(years)}y`
 }
 
 /** The four grading buttons, each previewing the interval it would schedule,

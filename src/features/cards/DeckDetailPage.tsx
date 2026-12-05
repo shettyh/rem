@@ -336,8 +336,12 @@ export function DeckDetailPage() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement | null)?.tagName ?? ''
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.isComposing || e.defaultPrevented) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (document.querySelector('dialog[open], [role="dialog"]')) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName ?? ''
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
       if (e.key === '/' && searchRef.current) {
         e.preventDefault()
         searchRef.current.focus()
@@ -392,7 +396,12 @@ export function DeckDetailPage() {
   const hasFilters = Boolean(needle || tagFilter || statusFilter !== 'all')
 
   async function toggleSuspend(card: Card) {
-    await storage.updateCard(card.id, { suspended: !card.suspended })
+    try {
+      await storage.updateCard(card.id, { suspended: !card.suspended })
+    } catch (err) {
+      console.error('card suspend toggle failed', err)
+      setSubdeckError(err instanceof Error ? err.message : 'Could not update card status.')
+    }
   }
 
   async function createSubdeck(e: React.FormEvent) {

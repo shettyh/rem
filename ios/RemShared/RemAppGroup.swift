@@ -15,6 +15,7 @@ import Foundation
 public enum RemAppGroup {
     public static let identifier = "group.com.shettyh.rem"
     public static let lastShareDeckIdKey = "rem.share.lastDeckId"
+    public static let appearanceKey = "rem.shared.appearance"
 
     public static func sharedContainerURL(fileManager: FileManager = .default) -> URL? {
         fileManager.containerURL(forSecurityApplicationGroupIdentifier: identifier)
@@ -22,6 +23,14 @@ public enum RemAppGroup {
 
     public static var sharedDefaults: UserDefaults? {
         UserDefaults(suiteName: identifier)
+    }
+
+    /// Formats nested `Parent::Child` deck paths as `Parent / Child` across extensions.
+    public static func formatDeckDisplayPath(_ name: String) -> String {
+        let parts = name.components(separatedBy: "::")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.count > 1 ? parts.joined(separator: " / ") : (parts.first ?? name)
     }
 }
 

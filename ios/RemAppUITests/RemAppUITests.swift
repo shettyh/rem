@@ -156,7 +156,11 @@ final class RemAppUITests: XCTestCase {
         line: UInt = #line
     ) {
         var dismissedKeyboard = false
-        let deadline = Date().addingTimeInterval(Self.uiTimeout)
+        if app.keyboards.firstMatch.exists {
+            dismissedKeyboard = true
+            dismissKeyboardIfPresent(in: app)
+        }
+        var deadline = Date().addingTimeInterval(Self.uiTimeout)
         while Date() < deadline {
             if let element = primaryTabElement(in: app, identifier: identifier, label: label) {
                 element.tap()
@@ -165,6 +169,7 @@ final class RemAppUITests: XCTestCase {
             if !dismissedKeyboard && app.keyboards.firstMatch.exists {
                 dismissedKeyboard = true
                 dismissKeyboardIfPresent(in: app)
+                deadline = Date().addingTimeInterval(Self.uiTimeout)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }
@@ -187,8 +192,12 @@ final class RemAppUITests: XCTestCase {
             ("tab.search", "Search"),
         ]
         var dismissedKeyboard = false
+        if app.keyboards.firstMatch.exists {
+            dismissedKeyboard = true
+            dismissKeyboardIfPresent(in: app)
+        }
         for tab in requiredTabs {
-            let deadline = Date().addingTimeInterval(Self.uiTimeout)
+            var deadline = Date().addingTimeInterval(Self.uiTimeout)
             var found = false
             while Date() < deadline {
                 if primaryTabElement(in: app, identifier: tab.id, label: tab.label) != nil {
@@ -198,6 +207,7 @@ final class RemAppUITests: XCTestCase {
                 if !dismissedKeyboard && app.keyboards.firstMatch.exists {
                     dismissedKeyboard = true
                     dismissKeyboardIfPresent(in: app)
+                    deadline = Date().addingTimeInterval(Self.uiTimeout)
                 }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             }

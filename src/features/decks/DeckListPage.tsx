@@ -188,9 +188,12 @@ export function DeckListPage() {
   )
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (hasOverlayOpen) return
-      const tag = (e.target as HTMLElement | null)?.tagName ?? ''
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return
+      if (hasOverlayOpen || e.isComposing || e.defaultPrevented) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (document.querySelector('dialog[open], [role="dialog"]')) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName ?? ''
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || target?.isContentEditable) return
       if (e.key === 'Enter' && totalDue > 0) {
         e.preventDefault()
         navigate('/study')
@@ -230,7 +233,7 @@ export function DeckListPage() {
       <PageHeader title="Today" actions={<span className="header-date">{todayDate()}</span>} />
       <div className="today">
         <div className="today-inner">
-          <h1 className="today-greet">{greeting(new Date().getHours())}</h1>
+          <h2 className="today-greet">{greeting(new Date().getHours())}</h2>
           <p className="today-sub">{sub}</p>
 
           {loaded && totalDue > 0 && (

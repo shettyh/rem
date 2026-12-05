@@ -62,6 +62,12 @@ export function deckLeafName(name: string): string {
   return parts[parts.length - 1] ?? name
 }
 
+/** Human-readable display path for nested `Parent::Child` deck names (`Parent / Child`). */
+export function formatDeckPath(name: string): string {
+  const parts = deckSegments(name)
+  return parts.length > 1 ? parts.join(' / ') : (parts[0] ?? name)
+}
+
 export interface DeckMetricsItem {
   deck: Deck
   due: number

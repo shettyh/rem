@@ -55,7 +55,11 @@ struct DeckImportPresenterModifier: ViewModifier {
                 "Import Anki deck?",
                 isPresented: Binding(
                     get: { appState.pendingApkgImport != nil },
-                    set: { _ in }
+                    set: { isPresented in
+                        if !isPresented, let pending = appState.pendingApkgImport {
+                            appState.cancelPendingApkgImport(pending)
+                        }
+                    }
                 ),
                 presenting: appState.pendingApkgImport
             ) { pending in
@@ -75,7 +79,11 @@ struct DeckImportPresenterModifier: ViewModifier {
                 "Replace existing decks?",
                 isPresented: Binding(
                     get: { appState.pendingBackupImport != nil },
-                    set: { _ in }
+                    set: { isPresented in
+                        if !isPresented, appState.pendingBackupImport != nil {
+                            appState.cancelPendingBackupImport()
+                        }
+                    }
                 ),
                 presenting: appState.pendingBackupImport
             ) { pending in
