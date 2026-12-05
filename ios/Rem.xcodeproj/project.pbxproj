@@ -15,6 +15,7 @@
 		0DDAD341758AB938466D3415 /* rem_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0B6EAAC09D301BB681E301 /* rem_ffi.swift */; };
 		0F632DAAFA2318B5F6E8A1C0 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B49FAE02CBAC8DE7FDF585B8 /* SwiftUI.framework */; };
 		11463BFEC7C471AC6282A1FB /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D1815B3EB1508F3BED353BD /* AppState.swift */; };
+		13C5CEEEA61702177DB60203 /* CardEditorRedesignTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F822BA2239C18E151C9585B3 /* CardEditorRedesignTests.swift */; };
 		17EE05E8532AACA44DB6FC79 /* CustomStudySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C04D30181B2381A4DF9FEA2B /* CustomStudySheet.swift */; };
 		1C57FC6B61E61725F7433B5E /* StatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEBC08F64B6C5FA0A11578B0 /* StatsView.swift */; };
 		1EF8EB0CAB53604D26AB1A26 /* RemWidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02D33682EEE73A0905D2B6BD /* RemWidgetSnapshot.swift */; };
@@ -56,6 +57,7 @@
 		A0D4DA45C4654480420C62C6 /* RemAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B297A224C7F01BD19A9EB8D7 /* RemAppTests.swift */; };
 		A1F60624CC8038EAE00C7963 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0411ABDE65957C25E4D1227E /* UIKit.framework */; };
 		A2006E21EBFE87245D1DD520 /* RemWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D71EAFAC2F2F86E7BC24FE58 /* RemWidgetsBundle.swift */; };
+		A22C683E9957218AC1FE337D /* CardEditorFormatPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CDD73F81654C36BD96D2DBB /* CardEditorFormatPanel.swift */; };
 		A303DE9CD5611F4B4A760926 /* ReminderManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0289A5C08D311C5739C02D /* ReminderManager.swift */; };
 		A4139E183B9E0E7727C9A749 /* RemSharedPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6B91C09FEFD8E3D9B6AB348 /* RemSharedPalette.swift */; };
 		A57945E5CB8DD6A384A314C9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B9D0EEF3129F4028DB95E9EE /* Assets.xcassets */; };
@@ -64,6 +66,7 @@
 		B500975FBADEAEC637F53603 /* RemUnifiedToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */; };
 		B55EBD4B3D524BD59F1A46B2 /* ReviewScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E47F2E81FEB1CEAD6E46CA /* ReviewScreen.swift */; };
 		B57A53243BF8D80F1E4FEDD1 /* DecksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA01A89644F04D2536A7AC3D /* DecksView.swift */; };
+		B7C1AEB056F0984CAB15B17E /* CardEditorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2ECA9762D2B623821B131C /* CardEditorViewModel.swift */; };
 		BA683193E62377A9CB644FAC /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E2AEDEFBEE449696BAAEA397 /* UserNotifications.framework */; };
 		BC5481300B1E21BB8D4BB204 /* DeckOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36855D285827CEB531DABB0B /* DeckOptionsSheet.swift */; };
 		BD2A8231712350E735F56878 /* CardProvenanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6176CB006FFE48B03DA615 /* CardProvenanceView.swift */; };
@@ -72,6 +75,8 @@
 		C9F507E8A6F1310A403B9376 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0CD712873D1AF04E96AFCF06 /* UniformTypeIdentifiers.framework */; };
 		D19929A93E0EB1BB1467D57F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6564B229B20BA26BC37F4291 /* Security.framework */; };
 		D3DCCF33397A1A676DCD1378 /* RemMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E670AF040422AD01B9994B2F /* RemMarkdownView.swift */; };
+		D6228BD9C726828FFDDC4A84 /* CardEditorSurfaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D808807AB095F3FC12A4AFA0 /* CardEditorSurfaceViews.swift */; };
+		D678CE25DB73B920F51B7538 /* MarkdownLiveStyler.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF624F2AD3438039D2F09C30 /* MarkdownLiveStyler.swift */; };
 		D8793EC488184CC1A064BABF /* RemAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */; };
 		D98E184FBE92A160FD24DD8B /* RemStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38E2DD644390DD61851BB031 /* RemStore.swift */; };
 		D993148BD033563EA25808C0 /* AssetImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F2429A3C21B7147D7B9238 /* AssetImageCache.swift */; };
@@ -164,6 +169,7 @@
 		63FD9975AC3D5F1809A91781 /* AuthSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionManager.swift; sourceTree = "<group>"; };
 		6564B229B20BA26BC37F4291 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		65C674A494879C0641B3B50C /* StoreKitTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKitTest.framework; path = System/Library/Frameworks/StoreKitTest.framework; sourceTree = SDKROOT; };
+		6CDD73F81654C36BD96D2DBB /* CardEditorFormatPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorFormatPanel.swift; sourceTree = "<group>"; };
 		6D0289A5C08D311C5739C02D /* ReminderManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderManager.swift; sourceTree = "<group>"; };
 		7116D371F3ACE8655E429EDA /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
 		7ACE4F6DBA0D59CAF83CACC4 /* RemAppUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemAppUITests.swift; sourceTree = "<group>"; };
@@ -187,15 +193,18 @@
 		B61826F3FB259AB3054EB2B6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B6F2429A3C21B7147D7B9238 /* AssetImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetImageCache.swift; sourceTree = "<group>"; };
 		B9D0EEF3129F4028DB95E9EE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BF624F2AD3438039D2F09C30 /* MarkdownLiveStyler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownLiveStyler.swift; sourceTree = "<group>"; };
 		C04D30181B2381A4DF9FEA2B /* CustomStudySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomStudySheet.swift; sourceTree = "<group>"; };
 		C38155900D1A5F6AE82740AC /* NativeUXSweepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeUXSweepTests.swift; sourceTree = "<group>"; };
 		CC0B6EAAC09D301BB681E301 /* rem_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rem_ffi.swift; sourceTree = "<group>"; };
+		CC2ECA9762D2B623821B131C /* CardEditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorViewModel.swift; sourceTree = "<group>"; };
 		D02C300B8347104754ED68AD /* ShareCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCaptureView.swift; sourceTree = "<group>"; };
 		D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureSheet.swift; sourceTree = "<group>"; };
 		D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemUnifiedToolbar.swift; sourceTree = "<group>"; };
 		D2E11D38FDBD7F3BF4C3891B /* ImageLightboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLightboxView.swift; sourceTree = "<group>"; };
 		D71278DB08B3D3BDFAEBD87B /* RemPremium.storekit */ = {isa = PBXFileReference; path = RemPremium.storekit; sourceTree = "<group>"; };
 		D71EAFAC2F2F86E7BC24FE58 /* RemWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemWidgetsBundle.swift; sourceTree = "<group>"; };
+		D808807AB095F3FC12A4AFA0 /* CardEditorSurfaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorSurfaceViews.swift; sourceTree = "<group>"; };
 		DA01A89644F04D2536A7AC3D /* DecksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecksView.swift; sourceTree = "<group>"; };
 		DAC30A16A1E8B9680802B58F /* DeckDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckDetailView.swift; sourceTree = "<group>"; };
 		DED21D267FC48B1F4ABE706F /* RemWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RemWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -208,6 +217,7 @@
 		EEEE13BB2D2C63F8A1B520C0 /* DeckImportPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckImportPresenter.swift; sourceTree = "<group>"; };
 		F6E951584C63B81DB41AF6FB /* ClozeAndMathRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClozeAndMathRenderer.swift; sourceTree = "<group>"; };
 		F749CF6B24D6F7974B71A8D7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F822BA2239C18E151C9585B3 /* CardEditorRedesignTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorRedesignTests.swift; sourceTree = "<group>"; };
 		FBC7495B26641FE8DAC8F221 /* UXSweepUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UXSweepUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -394,6 +404,10 @@
 		54506AD899EBB4593796C520 /* Capture */ = {
 			isa = PBXGroup;
 			children = (
+				6CDD73F81654C36BD96D2DBB /* CardEditorFormatPanel.swift */,
+				D808807AB095F3FC12A4AFA0 /* CardEditorSurfaceViews.swift */,
+				CC2ECA9762D2B623821B131C /* CardEditorViewModel.swift */,
+				BF624F2AD3438039D2F09C30 /* MarkdownLiveStyler.swift */,
 				492A290EEEEE6A290D56073D /* MarkdownTextEditor.swift */,
 				D1025E01C7EF0E39CBDA2F19 /* QuickCaptureSheet.swift */,
 				D1D8EB28B9151DF04CB896A4 /* RemUnifiedToolbar.swift */,
@@ -424,6 +438,7 @@
 		67368321CC746AE59269C5EE /* RemAppTests */ = {
 			isa = PBXGroup;
 			children = (
+				F822BA2239C18E151C9585B3 /* CardEditorRedesignTests.swift */,
 				C38155900D1A5F6AE82740AC /* NativeUXSweepTests.swift */,
 				B297A224C7F01BD19A9EB8D7 /* RemAppTests.swift */,
 				18A6D33582069099CCD9E1EF /* RemExtensionsTests.swift */,
@@ -737,6 +752,9 @@
 				11463BFEC7C471AC6282A1FB /* AppState.swift in Sources */,
 				D993148BD033563EA25808C0 /* AssetImageCache.swift in Sources */,
 				FBDCF55221BFF338F38F94DB /* AuthSessionManager.swift in Sources */,
+				A22C683E9957218AC1FE337D /* CardEditorFormatPanel.swift in Sources */,
+				D6228BD9C726828FFDDC4A84 /* CardEditorSurfaceViews.swift in Sources */,
+				B7C1AEB056F0984CAB15B17E /* CardEditorViewModel.swift in Sources */,
 				BD2A8231712350E735F56878 /* CardProvenanceView.swift in Sources */,
 				FB67E645544E02D0D8CA705C /* CardSearchSupport.swift in Sources */,
 				37E048EB88E2A7CCECE85E69 /* ClozeAndMathRenderer.swift in Sources */,
@@ -751,6 +769,7 @@
 				9AAEB4BD8DCC064FC16EF4AF /* ImageOcclusionView.swift in Sources */,
 				6F25913452E569E6029713EE /* KeychainStore.swift in Sources */,
 				2B9E2665163134C4960129C2 /* MarkdownBlockParser.swift in Sources */,
+				D678CE25DB73B920F51B7538 /* MarkdownLiveStyler.swift in Sources */,
 				5D4E3D368F9CB8D48637E559 /* MarkdownTextEditor.swift in Sources */,
 				07359559E477945E46C39210 /* NewDeckSheet.swift in Sources */,
 				371D90B56FFD3E4DD0071DEC /* PremiumPaywallSheet.swift in Sources */,
@@ -796,6 +815,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				13C5CEEEA61702177DB60203 /* CardEditorRedesignTests.swift in Sources */,
 				7BAA4CD0971C6DBC9EF88BD5 /* NativeUXSweepTests.swift in Sources */,
 				A0D4DA45C4654480420C62C6 /* RemAppTests.swift in Sources */,
 				1FE6A63576098E11A6317112 /* RemExtensionsTests.swift in Sources */,
