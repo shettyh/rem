@@ -7,9 +7,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$ROOT_DIR/src-tauri/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/src-tauri/target}"
 OUT_SWIFT_DIR="$ROOT_DIR/ios/RemApp/Generated"
 OUT_XCFRAMEWORK="$ROOT_DIR/ios/Frameworks/RemCore.xcframework"
-TMP_BINDINGS="$ROOT_DIR/src-tauri/target/uniffi-ios"
+TMP_BINDINGS="$TARGET_DIR/uniffi-ios"
 
 PROFILE="release"
 CARGO_PROFILE_FLAG="--release"
@@ -38,8 +39,8 @@ done
 
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 
-IOS_LIB="$ROOT_DIR/src-tauri/target/aarch64-apple-ios/$PROFILE/librem_ffi.a"
-SIM_LIB="$ROOT_DIR/src-tauri/target/aarch64-apple-ios-sim/$PROFILE/librem_ffi.a"
+IOS_LIB="$TARGET_DIR/aarch64-apple-ios/$PROFILE/librem_ffi.a"
+SIM_LIB="$TARGET_DIR/aarch64-apple-ios-sim/$PROFILE/librem_ffi.a"
 
 case "$SLICE_MODE" in
   all)
@@ -66,7 +67,7 @@ mkdir -p "$TMP_BINDINGS" "$OUT_SWIFT_DIR" "$(dirname "$OUT_XCFRAMEWORK")"
 
 (
   cd "$ROOT_DIR/src-tauri"
-  cargo run -p rem-ffi --bin uniffi-bindgen -- \
+  cargo run --release -p uniffi-bindgen --bin uniffi-bindgen -- \
     generate --library "$BINDGEN_LIB" --language swift --out-dir "$TMP_BINDINGS"
 )
 

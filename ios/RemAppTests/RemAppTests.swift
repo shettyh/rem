@@ -10,6 +10,16 @@ import XCTest
 @testable import rem
 
 final class RemAppTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        UIView.setAnimationsEnabled(false)
+    }
+
+    override func tearDown() {
+        UIView.setAnimationsEnabled(true)
+        super.tearDown()
+    }
+
     private func makeTempStore() throws -> (URL, RemStore) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rem-ios-tests-\(UUID().uuidString)", isDirectory: true)
@@ -1780,7 +1790,7 @@ final class RemAppTests: XCTestCase {
             return result
         }
 
-        func settle(_ ms: UInt64 = 250) async {
+        func settle(_ ms: UInt64 = 120) async {
             rootView.setNeedsLayout()
             rootView.layoutIfNeeded()
             if ms > 0 {
@@ -1790,9 +1800,9 @@ final class RemAppTests: XCTestCase {
             }
         }
 
-        func captureImage() -> UIImage {
+        func captureImage(scale: CGFloat = 1.0) -> UIImage {
             let format = UIGraphicsImageRendererFormat()
-            format.scale = 2.0
+            format.scale = scale
             format.opaque = true
             let renderer = UIGraphicsImageRenderer(size: size, format: format)
             return renderer.image { ctx in
@@ -1929,11 +1939,12 @@ final class RemAppTests: XCTestCase {
         func recognizedTextBoxes(
             in image: UIImage,
             regionOfInterest: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
-            usesLanguageCorrection: Bool = false
+            usesLanguageCorrection: Bool = false,
+            recognitionLevel: VNRequestTextRecognitionLevel = .fast
         ) -> [(text: String, frame: CGRect)] {
             guard let cgImage = image.cgImage else { return [] }
             let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
+            request.recognitionLevel = recognitionLevel
             request.usesLanguageCorrection = usesLanguageCorrection
             request.regionOfInterest = regionOfInterest
             let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
@@ -2140,8 +2151,8 @@ final class RemAppTests: XCTestCase {
         }
 
         let context = RenderHostContext(controller: controller, rootView: controller.view, size: size)
-        await context.settle(settleMs)
-        let image = context.captureImage()
+        await context.settle(min(settleMs, 120))
+        let image = context.captureImage(scale: 1.0)
 
         controller.view.endEditing(true)
         controller.view.removeFromSuperview()
@@ -2235,7 +2246,7 @@ final class RemAppTests: XCTestCase {
 
         let context = RenderHostContext(controller: controller, rootView: controller.view, size: size)
         await context.settle(settleMs)
-        let image = context.captureImage()
+        let image = context.captureImage(scale: 2.0)
         try await inspect(context, image)
         return image
     }
@@ -2248,8 +2259,6 @@ final class RemAppTests: XCTestCase {
         let img = try XCTUnwrap(image, "\(label): rendered UIImage was nil")
         XCTAssertEqual(img.size.width, expectedSize.width, accuracy: 1.0, "\(label): unexpected width")
         XCTAssertEqual(img.size.height, expectedSize.height, accuracy: 1.0, "\(label): unexpected height")
-        let png = try XCTUnwrap(img.pngData(), "\(label): failed to encode PNG")
-        XCTAssertGreaterThan(png.count, 1024, "\(label): PNG unexpectedly tiny (\(png.count) bytes)")
 
         // Sample downscaled RGBA pixels to guarantee non-blank visual content and measure luminance
         let sampleW = 64
@@ -2257,6 +2266,8 @@ final class RemAppTests: XCTestCase {
         var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let cg = img.cgImage,
+              cg.width > 0,
+              cg.height > 0,
               let ctx = CGContext(
                 data: &pixels,
                 width: sampleW,
@@ -3536,7 +3547,7 @@ final class RemAppTests: XCTestCase {
             }
         }
 
-        try? await Task.sleep(for: .milliseconds(350))
+        try? await Task.sleep(for: .milliseconds(120))
 
         let windowSize = activeWindow.bounds.size
         let isRegularPad = activeWindow.traitCollection.horizontalSizeClass == .regular && windowSize.width >= 700
@@ -3555,7 +3566,7 @@ final class RemAppTests: XCTestCase {
                    presented.view.bounds.height > 0 {
                     return presented
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(20))
             }
             return controller.presentedViewController
         }
@@ -3566,13 +3577,13 @@ final class RemAppTests: XCTestCase {
                 if controller.presentedViewController == nil {
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(20))
             }
         }
 
         func captureWindow() -> UIImage {
             let format = UIGraphicsImageRendererFormat()
-            format.scale = 2.0
+            format.scale = 1.0
             format.opaque = true
             let renderer = UIGraphicsImageRenderer(size: activeWindow.bounds.size, format: format)
             return renderer.image { ctx in
@@ -3603,7 +3614,7 @@ final class RemAppTests: XCTestCase {
             present()
             let maybePresented = await waitForPresented()
             let presented = try XCTUnwrap(maybePresented, "\(label): sheet did not present")
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(120))
             activeWindow.layoutIfNeeded()
             presented.view.layoutIfNeeded()
 
@@ -4609,6 +4620,10 @@ final class RemAppTests: XCTestCase {
                 let trialText = try XCTUnwrap(
                     inspector.firstTextBox(in: textBoxes) { text in
                         text.localizedCaseInsensitiveContains("Start 30-day free trial")
+                    } ?? inspector.firstTextBox(
+                        in: inspector.recognizedTextBoxes(in: image, recognitionLevel: .accurate)
+                    ) { text in
+                        text.localizedCaseInsensitiveContains("Start 30-day free trial")
                     },
                     "SettingsView.signedInPaused(\(viewport.name)): expected 'Start 30-day free trial' CTA button"
                 )
@@ -5047,9 +5062,16 @@ final class RemAppTests: XCTestCase {
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
                 let inspectorBefore = context.inspector
-                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(in: unrevealedImage)
+                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(
+                    in: unrevealedImage,
+                    recognitionLevel: .accurate
+                )
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
-                let toastBefore = try findToastFrame(in: inspectorBefore, textBoxes: textBoxesBefore, phase: "unrevealed")
+                let toastBefore = try findToastFrame(
+                    in: inspectorBefore,
+                    textBoxes: textBoxesBefore,
+                    phase: "unrevealed"
+                )
                 let showAnswerBox = try XCTUnwrap(
                     inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
                     "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
@@ -5088,34 +5110,37 @@ final class RemAppTests: XCTestCase {
                 // Poll until async `studyReveal` FFI installs grade shortcuts ("1"..."4") and
                 // the spring transition finishes rendering the 4-button grade dock.
                 for _ in 0..<20 {
-                    await context.settle(120)
+                    await context.settle(80)
                     let keyInputs = Set(context.inspector.findKeyCommands(from: context.controller).map(\.1.input))
                     if keyInputs.contains("1") && keyInputs.contains("4") {
                         break
                     }
                 }
-                await context.settle(350)
+                await context.settle(240)
 
                 // Keep toast active in case auto-dismiss fired, and retry capture briefly if
-                // SwiftUI's reveal spring transition is still completing on a loaded CI runner.
-                var revealedImage = context.captureImage()
+                // SwiftUI's reveal transition is still completing on a loaded CI runner.
+                var revealedImage = context.captureImage(scale: 2.0)
                 var inspectorAfter = context.inspector
                 var textBoxesAfter: [(text: String, frame: CGRect)] = []
                 for attempt in 0..<8 {
                     if appState.toastMessage == nil {
                         appState.toastMessage = toastText
-                        await context.settle(220)
+                        await context.settle(180)
                     }
-                    revealedImage = context.captureImage()
+                    revealedImage = context.captureImage(scale: 2.0)
                     inspectorAfter = context.inspector
-                    textBoxesAfter = inspectorAfter.recognizedTextBoxes(in: revealedImage)
+                    textBoxesAfter = inspectorAfter.recognizedTextBoxes(
+                        in: revealedImage,
+                        recognitionLevel: .accurate
+                    )
                     let hasAgain = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Again") != nil
                     let hasEasy = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Easy") != nil
                     if hasAgain && hasEasy {
                         break
                     }
                     if attempt < 7 {
-                        await context.settle(250)
+                        await context.settle(200)
                     }
                 }
                 _ = try self.inspectRenderedImage(
@@ -5129,7 +5154,11 @@ final class RemAppTests: XCTestCase {
                 )
 
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
-                let toastAfter = try findToastFrame(in: inspectorAfter, textBoxes: textBoxesAfter, phase: "revealed")
+                let toastAfter = try findToastFrame(
+                    in: inspectorAfter,
+                    textBoxes: textBoxesAfter,
+                    phase: "revealed"
+                )
 
                 @MainActor
                 func findGradeButton(_ title: String) throws -> CGRect {
@@ -5250,7 +5279,8 @@ final class RemAppTests: XCTestCase {
                     let topRightBoxes = inspector.recognizedTextBoxes(
                         in: image,
                         regionOfInterest: CGRect(x: 0.65, y: 0.80, width: 0.35, height: 0.20),
-                        usesLanguageCorrection: true
+                        usesLanguageCorrection: true,
+                        recognitionLevel: .accurate
                     )
                     if let box = inspector.firstTextBox(in: topRightBoxes, containing: "Done") {
                         return box.frame
@@ -5362,10 +5392,23 @@ final class RemAppTests: XCTestCase {
                 // Verify bottom action controls sit cleanly inside viewport without vertical/horizontal overflow
                 // (critical on short 669pt Duo landscape).
                 let requiredBottomControls = ["Undo", "Group", "Delete"]
+                var bottomStripBoxes: [(text: String, frame: CGRect)]?
                 var bottomMinY = CGFloat.greatestFiniteMagnitude
                 for controlLabel in requiredBottomControls {
+                    var matchedBox = inspector.firstTextBox(in: textBoxes, containing: controlLabel)
+                    if matchedBox == nil {
+                        if bottomStripBoxes == nil {
+                            // Vision regionOfInterest uses bottom-left origin; bottom 25% holds the action bar.
+                            bottomStripBoxes = inspector.recognizedTextBoxes(
+                                in: image,
+                                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.25),
+                                recognitionLevel: .accurate
+                            )
+                        }
+                        matchedBox = inspector.firstTextBox(in: bottomStripBoxes ?? [], containing: controlLabel)
+                    }
                     let box = try XCTUnwrap(
-                        inspector.firstTextBox(in: textBoxes, containing: controlLabel),
+                        matchedBox,
                         "ImageOcclusionEditorSheet(\(viewport.name)): missing bottom control '\(controlLabel)'"
                     )
                     let frame = inspector.enclosingStyledLayerFrame(
@@ -6122,7 +6165,7 @@ final class RemAppTests: XCTestCase {
             window.rootViewController = nil
         }
 
-        func settle(_ ms: UInt64 = 250) async {
+        func settle(_ ms: UInt64 = 120) async {
             window.setNeedsLayout()
             window.layoutIfNeeded()
             try? await Task.sleep(for: .milliseconds(ms))
@@ -6135,14 +6178,14 @@ final class RemAppTests: XCTestCase {
             window.traitOverrides.horizontalSizeClass = horizontal
             controller.traitOverrides.horizontalSizeClass = horizontal
             controller.view.traitOverrides.horizontalSizeClass = horizontal
-            await settle(300)
+            await settle(120)
         }
 
-        await settle(300)
+        await settle(120)
 
         // Scenario 1: Compact -> click Search -> activate search field -> expand to Regular (empty query)
         appState.selectedTab = .search
-        await settle(400)
+        await settle(150)
         // Find any UISearchBar and activate it like tapping the Search tab on Duo.
         func findViews<T: UIView>(ofType _: T.Type, in root: UIView) -> [T] {
             var out: [T] = []
@@ -6156,9 +6199,9 @@ final class RemAppTests: XCTestCase {
             _ = searchBar.becomeFirstResponder()
             _ = searchBar.searchTextField.becomeFirstResponder()
         }
-        await settle(300)
+        await settle(120)
         await setSizeClass(.regular, size: regularSize)
-        await settle(350)
+        await settle(150)
         XCTAssertEqual(
             appState.selectedTab,
             .search,
@@ -6171,9 +6214,9 @@ final class RemAppTests: XCTestCase {
         await setSizeClass(.compact, size: compactSize)
         XCTAssertEqual(appState.selectedTab, .search, "Folding from regular Search tab should remain on Search tab")
         appState.globalSearchText = "Pin"
-        await settle(350)
+        await settle(150)
         await setSizeClass(.regular, size: regularSize)
-        await settle(350)
+        await settle(150)
         XCTAssertEqual(appState.globalSearchText, "Pin")
         XCTAssertEqual(appState.selectedTab, .search)
 

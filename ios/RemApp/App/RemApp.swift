@@ -138,6 +138,7 @@ struct RemApp: App {
 
         do {
             if isUITesting {
+                UIView.setAnimationsEnabled(false)
                 let (dbPath, store) = try await Task.detached(priority: .userInitiated) { () throws -> (String, RemStore) in
                     let tempDir = FileManager.default.temporaryDirectory
                         .appendingPathComponent("rem-uitest-\(UUID().uuidString)", isDirectory: true)
