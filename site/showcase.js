@@ -239,11 +239,27 @@
   const counterEl = document.querySelector('[data-slide-current]');
   const surfaceBtns = Array.from(deck.querySelectorAll('[data-surface]'));
   const phoneButtons = Array.from(deck.querySelectorAll('[data-phone-spotlight]'));
+  const spotlightHintEl = deck.querySelector('[data-spotlight-hint]');
 
   let current = 0;
   const total = slides.length;
 
   deck.setAttribute('data-mobile-surface', 'desktop');
+
+  function syncSlideLabels(slideEl) {
+    if (!slideEl) return;
+    const primaryLabel = slideEl.dataset.primaryLabel || 'Desktop';
+    const secondaryLabel = slideEl.dataset.secondaryLabel || 'iPhone';
+    surfaceBtns.forEach((btn) => {
+      if (btn.dataset.surface === 'desktop') btn.textContent = primaryLabel;
+      else if (btn.dataset.surface === 'phone') btn.textContent = secondaryLabel;
+    });
+    if (spotlightHintEl) {
+      spotlightHintEl.textContent = `Click the ${secondaryLabel} to spotlight`;
+    }
+  }
+
+  syncSlideLabels(slides[0]);
 
   function clearSpotlights() {
     deck.querySelectorAll('.slide-stage.is-phone-spotlight').forEach((stage) => {
@@ -292,6 +308,8 @@
     if (counterEl) {
       counterEl.textContent = String(target + 1).padStart(2, '0');
     }
+
+    syncSlideLabels(nextSlide);
 
     current = target;
     if (moveFocus && tabs[target]) {
