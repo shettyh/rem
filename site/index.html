@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="rem is a calm, local-first spaced repetition app for Mac, Windows, Linux, and iPhone — compatible with Anki .apkg decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, optional AI agent capture, and real-time Cloud Sync."
+      content="rem is a calm, local-first spaced repetition app for Mac, Windows, Linux, iPhone, iPhone Duo, and iPad — compatible with Anki .apkg decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, Widgets, Share Sheet, optional AI agent capture, and real-time Cloud Sync."
     />
     <meta name="theme-color" content="#f8f7f4" />
     <meta property="og:title" content="rem — build understanding that lasts" />
     <meta
       property="og:description"
-      content="Calm, local-first flashcards for medicine, research, languages, exams, and engineering. Bring your Anki decks, create Cloze and Image Occlusion cards, and study with adaptive FSRS-7 on desktop and iPhone."
+      content="Calm, local-first flashcards for medicine, research, languages, exams, and engineering. Bring your Anki decks, create Cloze and Image Occlusion cards, and study with adaptive FSRS-7 on desktop, iPhone, iPhone Duo, and iPad."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://shettyh.github.io/rem/" />
@@ -54,13 +54,13 @@
     <main id="main">
       <section class="hero shell" id="top">
         <div class="hero-copy">
-          <p class="eyebrow"><span></span> Mac · Windows · Linux · iPhone</p>
+          <p class="eyebrow"><span></span> Mac · Windows · Linux · iPhone · Duo · iPad</p>
           <h1>Study deeply. <em>Remember what matters.</em></h1>
           <p class="hero-lede">
             A calm, local-first flashcard app for medicine, research, languages, exams, and
             engineering. Bring your existing Anki decks, create Cloze, LaTeX, and Image Occlusion
-            cards, study with adaptive spaced repetition (FSRS-7) across desktop and iPhone — and
-            optionally pair with AI agents to draft source-cited cards.
+            cards, study with adaptive spaced repetition (FSRS-7) across desktop, iPhone, iPhone
+            Duo, and iPad — and optionally pair with AI agents to draft source-cited cards.
           </p>
           <div class="hero-actions">
             <a class="button button-primary" href="#install">
@@ -75,7 +75,7 @@
               target="_blank"
               rel="noopener noreferrer"
             >
-              Get iPhone app
+              Get iPhone &amp; iPad app
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" />
               </svg>
@@ -130,8 +130,8 @@
                 <img
                   src="./assets/rem-ios-today.png"
                   width="804"
-                  height="1748"
-                  alt="rem iPhone Today screen showing 18 cards due across 5 nested decks, 12-day streak, native tab bar, and top-right quick capture button"
+                  height="1747"
+                  alt="rem iPhone Today screen showing 23 cards due across 8 nested decks, 17-day streak, Liquid Glass 4-tab bar with Search, and top-right quick capture and Settings controls"
                 />
               </picture>
             </div>
@@ -141,7 +141,7 @@
             <span class="sync-pill-icon">
               <svg viewBox="0 0 18 18"><path d="m4 9 3 3 7-7" /></svg>
             </span>
-            <span><strong>Adaptive FSRS-7</strong><small>Desktop · iPhone · Offline</small></span>
+            <span><strong>Adaptive FSRS-7</strong><small>Desktop · iPhone · Duo · iPad</small></span>
           </div>
         </div>
       </section>
@@ -185,8 +185,9 @@
             </span>
             <h3>Import or create cards</h3>
             <p>
-              Import your existing Anki <code>.apkg</code> decks with progress intact, write Cloze
-              and LaTeX cards, or draw Image Occlusion masks on any diagram.
+              Open Anki <code>.apkg</code> decks straight from Finder, Files, or Safari with
+              progress intact, save snippets via the iOS Share Sheet, or author Cloze, LaTeX, and
+              Image Occlusion cards.
             </p>
           </li>
           <li>
@@ -218,8 +219,9 @@
             </span>
             <h3>Review anywhere</h3>
             <p>
-              Adaptive FSRS-7 schedules every card identically on Mac, Windows, Linux, and iPhone —
-              100% free offline, with optional live Cloud Sync between devices.
+              Adaptive FSRS-7 schedules every card identically on Mac, Windows, Linux, iPhone,
+              iPhone Duo, and iPad — 100% free offline, with Home Screen widgets and optional live
+              Cloud Sync.
             </p>
           </li>
         </ol>
@@ -229,7 +231,7 @@
         <div class="shell">
           <div class="showcase-top">
             <div class="showcase-intro">
-              <p class="eyebrow">Desktop + iPhone</p>
+              <p class="eyebrow">Desktop · iPhone · Duo · iPad</p>
               <h2 id="showcase-heading">One calm experience.<br /><em>Everywhere you study.</em></h2>
             </div>
 
@@ -251,13 +253,25 @@
                   type="button"
                   role="tab"
                   class="slide-tab"
+                  id="tab-ipad-duo"
+                  aria-selected="false"
+                  aria-controls="slide-ipad-duo"
+                  tabindex="-1"
+                  data-slide="1"
+                >
+                  <span>02</span> iPad &amp; Duo
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="slide-tab"
                   id="tab-review"
                   aria-selected="false"
                   aria-controls="slide-review"
                   tabindex="-1"
-                  data-slide="1"
+                  data-slide="2"
                 >
-                  <span>02</span> Review
+                  <span>03</span> Review
                 </button>
                 <button
                   type="button"
@@ -267,9 +281,9 @@
                   aria-selected="false"
                   aria-controls="slide-occlusion"
                   tabindex="-1"
-                  data-slide="2"
+                  data-slide="3"
                 >
-                  <span>03</span> Occlusion
+                  <span>04</span> Occlusion
                 </button>
                 <button
                   type="button"
@@ -279,9 +293,9 @@
                   aria-selected="false"
                   aria-controls="slide-capture"
                   tabindex="-1"
-                  data-slide="3"
+                  data-slide="4"
                 >
-                  <span>04</span> Capture
+                  <span>05</span> Capture
                 </button>
                 <button
                   type="button"
@@ -291,9 +305,9 @@
                   aria-selected="false"
                   aria-controls="slide-stats"
                   tabindex="-1"
-                  data-slide="4"
+                  data-slide="5"
                 >
-                  <span>05</span> Stats
+                  <span>06</span> Stats
                 </button>
                 <button
                   type="button"
@@ -303,15 +317,15 @@
                   aria-selected="false"
                   aria-controls="slide-terminal"
                   tabindex="-1"
-                  data-slide="5"
+                  data-slide="6"
                 >
-                  <span>06</span> Terminal
+                  <span>07</span> Terminal
                 </button>
               </div>
 
               <div class="slide-nav">
                 <span class="slide-counter" aria-live="polite">
-                  <strong data-slide-current>01</strong> / <span>06</span>
+                  <strong data-slide-current>01</strong> / <span>07</span>
                 </span>
                 <button
                   type="button"
@@ -337,7 +351,7 @@
             </div>
           </div>
 
-          <div class="showcase-deck" data-showcase role="region" tabindex="0" aria-roledescription="carousel" aria-label="rem desktop and iPhone interface showcase">
+          <div class="showcase-deck" data-showcase role="region" tabindex="0" aria-roledescription="carousel" aria-label="rem desktop, iPhone, iPhone Duo, and iPad interface showcase">
             <div class="mobile-surface-toggle" role="group" aria-label="Device view">
               <button type="button" class="surface-btn is-active" data-surface="desktop" aria-pressed="true">Desktop</button>
               <button type="button" class="surface-btn" data-surface="phone" aria-pressed="false">iPhone</button>
@@ -351,24 +365,27 @@
                 role="tabpanel"
                 aria-labelledby="tab-today"
                 data-slide-panel="0"
+                data-primary-label="Desktop"
+                data-secondary-label="iPhone"
                 aria-hidden="false"
               >
                 <div class="slide-copy">
                   <p class="slide-tag">01 · Calm daily ritual</p>
                   <h3>Open rem, see what’s due,<br /><em>start in one tap or keystroke.</em></h3>
                   <p>
-                    Today keeps your study queue inviting on both desktop and iPhone — estimated
-                    session time, collapsible nested subdecks with progress rings, live sync status,
-                    and instant <code>⌘K</code> / <code>Ctrl+K</code> search across your entire library.
+                    Today keeps your study queue inviting across desktop, iPhone, Duo, and iPad —
+                    estimated session time, collapsible nested subdecks with progress rings, Home
+                    &amp; Lock Screen widgets, and instant full-text search (including CJK and
+                    furigana).
                   </p>
                   <ul class="check-list">
                     <li><span>✓</span> Estimated session time, rolled-up subdeck counts &amp; due badges</li>
-                    <li><span>✓</span> Instant search across every deck, card, tag, and note</li>
-                    <li><span>✓</span> Identical Quiet Paper design in light and dark themes</li>
+                    <li><span>✓</span> Instant search via <code>⌘K</code> / <code>Ctrl+K</code> or the dedicated iOS Search tab</li>
+                    <li><span>✓</span> Home &amp; Lock Screen widgets jump straight into Today or Review</li>
                   </ul>
                   <div class="surface-badges">
                     <span class="surface-badge">Mac · Windows · Linux</span>
-                    <span class="surface-badge">iPhone App</span>
+                    <span class="surface-badge">iPhone · Duo · iPad</span>
                   </div>
                 </div>
 
@@ -405,8 +422,8 @@
                         <img
                           src="./assets/rem-ios-today.png"
                           width="804"
-                          height="1748"
-                          alt="rem iPhone Today screen showing 18 cards due, 12d streak, and expanded nested Systems and Medicine subdecks"
+                          height="1747"
+                          alt="rem iPhone Today screen showing 23 cards due, 17-day streak, expanded nested Systems and Medicine subdecks, and Liquid Glass 4-tab navigation with Search"
                         />
                       </picture>
                     </span>
@@ -414,28 +431,101 @@
                 </div>
               </article>
 
-              <!-- Slide 02: Focused Review (Dark) -->
+              <!-- Slide 02: iPad & iPhone Duo -->
+              <article
+                class="slide"
+                id="slide-ipad-duo"
+                role="tabpanel"
+                aria-labelledby="tab-ipad-duo"
+                data-slide-panel="1"
+                data-primary-label="iPad"
+                data-secondary-label="iPhone Duo"
+                aria-hidden="true"
+                inert
+              >
+                <div class="slide-copy">
+                  <p class="slide-tag">02 · Native iPad &amp; iPhone Duo</p>
+                  <h3>Adaptive on iPad.<br /><em>Seamless on iPhone Duo.</em></h3>
+                  <p>
+                    Browse nested decks side by side in iPad Split View with Cloze previews, Image
+                    Occlusion thumbnails, and hardware keyboard shortcuts — or fold and unfold
+                    iPhone Duo mid-session without losing your active card or draft.
+                  </p>
+                  <ul class="check-list">
+                    <li><span>✓</span> Two-column <code>NavigationSplitView</code>, Split View, Slide Over &amp; Stage Manager</li>
+                    <li><span>✓</span> Uninterrupted fold/unfold continuity &amp; side-rail chrome on iPhone Duo</li>
+                    <li><span>✓</span> Full hardware keyboard shortcuts (<code>Space</code>, <code>1–4</code>, <code>⌘K</code>, <code>⌘N</code>, <code>⌘,</code>)</li>
+                  </ul>
+                  <div class="surface-badges">
+                    <span class="surface-badge">iPadOS 18+ Split View</span>
+                    <span class="surface-badge">iPhone Duo</span>
+                    <span class="surface-badge">Widgets &amp; Share Sheet</span>
+                  </div>
+                </div>
+
+                <div class="slide-stage">
+                  <div class="stage-glow"></div>
+                  <div class="stage-desktop stage-ipad">
+                    <span class="ipad-screen">
+                      <picture>
+                        <source type="image/webp" srcset="./assets/rem-ipad-decks.webp" />
+                        <img
+                          src="./assets/rem-ipad-decks.png"
+                          width="1200"
+                          height="900"
+                          alt="rem on iPad Pro showing two-column NavigationSplitView with nested Systems, Medicine, and Languages decks on the left, Cardiology card list with Image Occlusion thumbnail and Cloze highlights on the right, and floating Liquid Glass top tab bar"
+                        />
+                      </picture>
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="stage-phone phone-frame stage-duo"
+                    data-phone-spotlight
+                    aria-pressed="false"
+                    aria-label="Inspect iPhone Duo Today screen"
+                  >
+                    <span class="phone-screen">
+                      <picture>
+                        <source type="image/webp" srcset="./assets/rem-duo-today.webp" />
+                        <img
+                          src="./assets/rem-duo-today.png"
+                          width="800"
+                          height="1164"
+                          alt="rem on iPhone Duo showing Today's 23 due cards, 17-day streak, nested decks, and Duo's vertical side-rail Liquid Glass controls"
+                        />
+                      </picture>
+                    </span>
+                  </button>
+                </div>
+              </article>
+
+              <!-- Slide 03: Focused Review (Dark) -->
               <article
                 class="slide"
                 id="slide-review"
                 role="tabpanel"
                 aria-labelledby="tab-review"
-                data-slide-panel="1"
+                data-slide-panel="2"
+                data-primary-label="Desktop"
+                data-secondary-label="iPhone"
                 aria-hidden="true"
                 inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">02 · Focused recall</p>
+                  <p class="slide-tag">03 · Focused recall</p>
                   <h3>Distraction-free review<br />for <em>Cloze, math &amp; rich media.</em></h3>
                   <p>
-                    Navigation folds away during review on both desktop and iPhone so attention stays
-                    on the prompt — Cloze deletions with sibling burying, crisp LaTeX math, inline
-                    audio clips, language furigana, highlighted code, and attached source notes.
+                    Navigation folds away during review on desktop, iPhone, Duo, and iPad so
+                    attention stays on the prompt — Cloze deletions with sibling burying, crisp
+                    LaTeX math, inline audio clips, language furigana, highlighted code, and
+                    attached source notes.
                   </p>
                   <ul class="check-list">
                     <li><span>✓</span> Cloze deletions with hints, LaTeX formulas, audio &amp; furigana</li>
                     <li><span>✓</span> <em>Source &amp; rationale</em> notes stay attached right inside review</li>
-                    <li><span>✓</span> Adaptive FSRS-7 grading with mid-session edit, suspend &amp; undo</li>
+                    <li><span>✓</span> Adaptive FSRS-7 grading with keyboard shortcuts, mid-session edit &amp; undo</li>
                   </ul>
                   <div class="surface-badges">
                     <span class="surface-badge is-dark">Dark &amp; Light themes</span>
@@ -476,7 +566,7 @@
                         <img
                           src="./assets/rem-ios-review-dark.png"
                           width="804"
-                          height="1748"
+                          height="1747"
                           alt="Dark-mode iPhone review of a Cloze card showing LaTeX math rendering, tags, expanded Source &amp; rationale notes, and 4-button FSRS-7 grade dock"
                         />
                       </picture>
@@ -485,32 +575,35 @@
                 </div>
               </article>
 
-              <!-- Slide 03: Image Occlusion -->
+              <!-- Slide 04: Image Occlusion -->
               <article
                 class="slide"
                 id="slide-occlusion"
                 role="tabpanel"
                 aria-labelledby="tab-occlusion"
-                data-slide-panel="2"
+                data-slide-panel="3"
+                data-primary-label="Desktop"
+                data-secondary-label="iPhone"
                 aria-hidden="true"
                 inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">03 · Image Occlusion</p>
+                  <p class="slide-tag">04 · Image Occlusion</p>
                   <h3>Turn diagrams into recall.<br /><em>Draw masks once, study anywhere.</em></h3>
                   <p>
                     Hide labels on anatomy charts, biochemical pathways, maps, or architecture
-                    diagrams right inside desktop or iPhone — or import existing Anki Image
-                    Occlusion <code>.apkg</code> decks with interactive reveal and spoiler-safe zoom.
+                    diagrams right inside desktop, iPhone, Duo, or iPad — or import existing Anki
+                    Image Occlusion <code>.apkg</code> decks with interactive reveal and
+                    spoiler-safe zoom.
                   </p>
                   <ul class="check-list">
                     <li><span>✓</span> Rectangle &amp; ellipse masks with <em>Hide All</em> and <em>Hide One</em> modes</li>
-                    <li><span>✓</span> Built-in diagram editor on desktop &amp; iPhone with zoomable lightbox</li>
+                    <li><span>✓</span> Unified in-sheet diagram editor on desktop, iPhone, Duo &amp; iPad</li>
                     <li><span>✓</span> Imports Anki built-in &amp; Image Occlusion Enhanced <code>.apkg</code> decks</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge">Desktop Diagram Editor</span>
-                    <span class="surface-badge">iPhone Lightbox Zoom</span>
+                    <span class="surface-badge">Desktop &amp; iOS Editor</span>
+                    <span class="surface-badge">Spoiler-Safe Zoom</span>
                   </div>
                 </div>
 
@@ -547,7 +640,7 @@
                         <img
                           src="./assets/rem-ios-occlusion.png"
                           width="804"
-                          height="1748"
+                          height="1747"
                           alt="rem iPhone Image Occlusion review on a Cardiac Conduction System diagram in Cardiology showing an active indigo question-mark mask, four muted masks, zoom button, and Show answer dock"
                         />
                       </picture>
@@ -556,33 +649,35 @@
                 </div>
               </article>
 
-              <!-- Slide 04: Capture & Draft Approval -->
+              <!-- Slide 05: Capture & Draft Approval -->
               <article
                 class="slide"
                 id="slide-capture"
                 role="tabpanel"
                 aria-labelledby="tab-capture"
-                data-slide-panel="3"
+                data-slide-panel="4"
+                data-primary-label="Desktop"
+                data-secondary-label="iPhone"
                 aria-hidden="true"
                 inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">04 · Capture, import &amp; approval</p>
+                  <p class="slide-tag">05 · Capture, import &amp; approval</p>
                   <h3>Author cards in seconds.<br /><em>Import Anki or approve AI drafts.</em></h3>
                   <p>
-                    Tap <strong>+</strong> on iPhone or desktop to create Cloze and Image Occlusion
-                    cards, import Anki <code>.apkg</code> and <code>.colpkg</code> decks directly
-                    with zero conversion steps, or review source-cited AI proposals in your Drafts
-                    inbox before they enter your schedule.
+                    Create Cloze and Image Occlusion cards with the unified editor, save text,
+                    links, or images from Safari and Files via <strong>Save to rem</strong>, tap
+                    any <code>.apkg</code> file to open straight in rem, or approve source-cited AI
+                    proposals in Drafts.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Direct Anki <code>.apkg</code> &amp; <code>.colpkg</code> import on desktop and iPhone</li>
-                    <li><span>✓</span> Clean paper-canvas editor with Cloze shortcuts, math, photos &amp; masks</li>
+                    <li><span>✓</span> Direct OS <code>.apkg</code> &amp; <code>.colpkg</code> handoff from Finder, Files &amp; Safari</li>
+                    <li><span>✓</span> System Share Sheet (<em>Save to rem</em>) on iPhone, Duo &amp; iPad</li>
                     <li><span>✓</span> Front-first Drafts inbox keeps AI proposals separate until you approve</li>
                   </ul>
                   <div class="surface-badges">
                     <span class="surface-badge">Desktop Drafts Inbox</span>
-                    <span class="surface-badge">iPhone Capture &amp; Anki Import</span>
+                    <span class="surface-badge">Share Sheet &amp; .apkg Handoff</span>
                   </div>
                 </div>
 
@@ -628,31 +723,33 @@
                 </div>
               </article>
 
-              <!-- Slide 05: Stats -->
+              <!-- Slide 06: Stats -->
               <article
                 class="slide"
                 id="slide-stats"
                 role="tabpanel"
                 aria-labelledby="tab-stats"
-                data-slide-panel="4"
+                data-slide-panel="5"
+                data-primary-label="Desktop"
+                data-secondary-label="iPhone"
                 aria-hidden="true"
                 inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">05 · Actionable insight</p>
+                  <p class="slide-tag">06 · Actionable insight</p>
                   <h3>Watch your recall<br />and <em>rhythm compound.</em></h3>
                   <p>
-                    Track daily review activity, recall rate, active streaks, grade distribution,
-                    and deck-by-deck progress across 7, 30, or 90-day windows — plus Custom Study
-                    modes whenever an exam is around the corner.
+                    Track daily review activity, inspect your 7-day upcoming due workload, and
+                    monitor recall rate, streaks, grade distribution, and deck progress across 7,
+                    30, or 90-day windows — plus Custom Study modes before exams.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Filter globally or focus on any nested subdeck tree</li>
+                    <li><span>✓</span> 7-day upcoming workload forecast &amp; per-subdeck filtering</li>
                     <li><span>✓</span> Custom Study: study ahead, drill forgotten cards, or preview new ones</li>
-                    <li><span>✓</span> Personalized FSRS-7 optimization &amp; smart daily iPhone reminders</li>
+                    <li><span>✓</span> Personalized FSRS-7 optimization &amp; daily reminders on desktop and iOS</li>
                   </ul>
                   <div class="surface-badges">
-                    <span class="surface-badge">7 / 30 / 90-day Trends</span>
+                    <span class="surface-badge">7-Day Due Forecast</span>
                     <span class="surface-badge">Custom Study</span>
                   </div>
                 </div>
@@ -690,8 +787,8 @@
                         <img
                           src="./assets/rem-ios-stats.png"
                           width="804"
-                          height="1748"
-                          alt="rem iPhone Stats screen showing 276 reviews, 92% recall rate, 12-day streak, 27 active days, 30-day interactive activity bars, and grade distribution"
+                          height="1747"
+                          alt="rem iPhone Stats screen showing 317 reviews, 89% recall rate, 17-day streak, 28 active days, 30-day interactive activity chart, and 7-day upcoming workload forecast"
                         />
                       </picture>
                     </span>
@@ -699,29 +796,31 @@
                 </div>
               </article>
 
-              <!-- Slide 06: Optional Terminal + Sync -->
+              <!-- Slide 07: Optional Terminal + Sync -->
               <article
                 class="slide"
                 id="slide-terminal"
                 role="tabpanel"
                 aria-labelledby="tab-terminal"
-                data-slide-panel="5"
+                data-slide-panel="6"
+                data-primary-label="Terminal"
+                data-secondary-label="iPhone"
                 aria-hidden="true"
                 inert
               >
                 <div class="slide-copy">
-                  <p class="slide-tag">06 · Optional Terminal &amp; Live Sync</p>
-                  <h3>Lightweight in the terminal.<br /><em>Full richness on Desktop &amp; iPhone.</em></h3>
+                  <p class="slide-tag">07 · Optional Terminal &amp; Live Sync</p>
+                  <h3>Lightweight in the terminal.<br /><em>Full richness on every screen.</em></h3>
                   <p>
                     Prefer the command line for quick reviews or automation? The bundled
-                    <code>rem</code> CLI lets you study text cards, triage drafts, search decks, and
-                    import Anki files from your terminal — while Desktop and iPhone shine for rich
-                    media, Image Occlusion, and LaTeX.
+                    <code>rem</code> CLI lets you create decks, attach images and Image Occlusion
+                    masks, triage drafts, import Anki files, and study text cards — while Desktop,
+                    iPhone, Duo, and iPad render the full visual experience.
                   </p>
                   <ul class="check-list">
-                    <li><span>✓</span> Fast keyboard-only terminal review using the exact same schedule</li>
-                    <li><span>✓</span> Interactive draft triage and instant card search from the CLI</li>
-                    <li><span>✓</span> Optional Cloud Sync keeps desktop, iPhone, and CLI updated live</li>
+                    <li><span>✓</span> Fast keyboard-only terminal review using the exact same FSRS-7 schedule</li>
+                    <li><span>✓</span> Scriptable deck creation, media ingestion, occlusion drafts &amp; search</li>
+                    <li><span>✓</span> Optional Cloud Sync keeps desktop, iPhone, Duo, iPad &amp; CLI updated live</li>
                   </ul>
                   <div class="surface-badges">
                     <span class="surface-badge is-dark">Optional CLI Mode</span>
@@ -754,7 +853,7 @@
                         <img
                           src="./assets/rem-ios-review-dark.png"
                           width="804"
-                          height="1748"
+                          height="1747"
                           alt="rem iPhone dark-mode review using the same adaptive FSRS-7 schedule"
                         />
                       </picture>
@@ -772,9 +871,10 @@
                 <button type="button" class="slide-dot" data-slide="3" tabindex="-1"></button>
                 <button type="button" class="slide-dot" data-slide="4" tabindex="-1"></button>
                 <button type="button" class="slide-dot" data-slide="5" tabindex="-1"></button>
+                <button type="button" class="slide-dot" data-slide="6" tabindex="-1"></button>
               </div>
               <p class="stage-hint">
-                <span>Click the iPhone to spotlight</span>
+                <span data-spotlight-hint>Click the iPhone to spotlight</span>
                 <span aria-hidden="true">·</span>
                 <span>Use <kbd>←</kbd> <kbd>→</kbd> or swipe to browse slides</span>
               </p>
@@ -795,9 +895,9 @@
             </span>
             <h3>Bring your Anki decks</h3>
             <p>
-              Import Anki <code>.apkg</code> and <code>.colpkg</code> decks directly on Mac,
-              Windows, Linux, or iPhone — preserving your cards, full review history, images, audio,
-              Cloze, Image Occlusion, and nested subdecks.
+              Import Anki <code>.apkg</code> and <code>.colpkg</code> decks on Mac, Windows, Linux,
+              iPhone, Duo, or iPad — or open any <code>.apkg</code> directly from Finder, Files, or
+              Safari with cards, history, media, Cloze, and Image Occlusion intact.
             </p>
           </article>
           <article>
@@ -806,9 +906,9 @@
             </span>
             <h3>Image Occlusion</h3>
             <p>
-              Draw rectangle and ellipse masks on any diagram directly on desktop or iPhone with
-              <em>Hide All</em> and <em>Hide One</em> modes, interactive reveal, zoomable lightbox,
-              and Anki Image Occlusion import.
+              Draw rectangle and ellipse masks on any diagram directly on desktop, iPhone, Duo, or
+              iPad — or via CLI — with <em>Hide All</em> and <em>Hide One</em> modes, interactive
+              reveal, zoomable lightbox, and Anki IO import.
             </p>
           </article>
           <article>
@@ -817,9 +917,9 @@
             </span>
             <h3>Adaptive FSRS-7 &amp; Custom Study</h3>
             <p>
-              Modern FSRS-7 scheduling adapts to how you actually remember, with configurable
-              retention targets, learning steps, sibling burying, Custom Study for exams, and
-              one-click weight optimization.
+              Modern FSRS-7 scheduling adapts to how you remember, with retention targets, learning
+              steps, sibling burying, 7-day workload forecasts, Custom Study for exams, daily
+              reminders, and one-click weight optimization.
             </p>
           </article>
           <article>
@@ -840,8 +940,8 @@
             <h3>Instant full-text search</h3>
             <p>
               Find any card across every deck in milliseconds — matching questions, answers, tags,
-              and notes — with <code>⌘K</code> / <code>Ctrl+K</code> on desktop or straight from the
-              Decks tab on iPhone.
+              and notes (including CJK and furigana) — with <code>⌘K</code> / <code>Ctrl+K</code> on
+              desktop or in the dedicated Search tab on iPhone, Duo, and iPad.
             </p>
           </article>
           <article>
@@ -859,7 +959,7 @@
             <span class="feature-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></svg>
             </span>
-            <h3>Native iPhone app</h3>
+            <h3>Native iPhone, Duo &amp; iPad app</h3>
             <p>
               Available on the
               <a
@@ -868,9 +968,9 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >App Store</a>.
-              Study offline with direct Anki <code>.apkg</code> import, Image Occlusion authoring,
-              LaTeX math, audio playback, Custom Study, interactive charts, and smart daily
-              reminders.
+              Universal iOS &amp; iPadOS 18+ app with iPad Split View, foldable iPhone Duo
+              continuity, hardware keyboard shortcuts, Home &amp; Lock Screen Widgets, Share Sheet
+              capture, and direct <code>.apkg</code> import.
             </p>
           </article>
           <article>
@@ -879,8 +979,8 @@
             </span>
             <h3>Optional live Cloud Sync</h3>
             <p>
-              Keep decks, progress, images, diagrams, and audio synced in real time across desktop
-              and iPhone with 500 MB media storage via
+              Keep decks, progress, images, diagrams, and audio synced in real time across desktop,
+              CLI, iPhone, Duo, and iPad with 500 MB media storage via
               <a class="inline-link" href="https://rem-sync.shettyh.fyi/premium">rem Premium</a>
               (30-day free trial, no card required, then $5/year or $4.99/year on iOS) — or
               self-host free.
@@ -893,8 +993,8 @@
             <h3>Optional AI agent capture</h3>
             <p>
               Pair the installable <code>rem-card-capture</code> skill and bundled CLI with AI
-              agents to draft source-cited cards from papers, notes, or code straight into your
-              Drafts inbox.
+              agents to create decks, attach images or Image Occlusion masks, and propose
+              source-cited drafts into your Drafts inbox.
             </p>
           </article>
         </div>
@@ -952,7 +1052,8 @@
                   <p>
                     <code>rem-card-capture</code> applies the <strong>3-month / 5-second test</strong>,
                     caps batches at 3 focused cards (zero is valid), favors mechanism and contrast
-                    prompts over vague essays, and supports Cloze, LaTeX math, and furigana.
+                    prompts over vague essays, and supports Cloze, LaTeX math, furigana, images,
+                    and Image Occlusion.
                   </p>
                 </div>
               </article>
@@ -1104,7 +1205,7 @@ JSON
 
                   <div class="console-outcome">
                     <span class="outcome-pill is-ok">Duplicate-checked + source-cited</span>
-                    <span>Renders native LaTeX math on Desktop &amp; iPhone once accepted</span>
+                    <span>Renders native LaTeX math on Desktop, iPhone, Duo &amp; iPad once accepted</span>
                   </div>
                 </div>
 
@@ -1125,20 +1226,20 @@ JSON
                     </p>
                   </div>
 
-                  <pre class="console-code"><code><span class="c-muted"># Import an Anki .apkg deck (Cloze, Image Occlusion, LaTeX, audio &amp; history)</span>
-<span class="c-prompt">$</span> rem import anatomy.apkg --dry-run
-<span class="c-prompt">$</span> rem import anatomy.apkg
+                  <pre class="console-code"><code><span class="c-muted"># Create nested decks or import Anki .apkg archives (Cloze, IO, LaTeX &amp; history)</span>
+<span class="c-prompt">$</span> rem deck create "Medicine::Cardiology" --color "#2fa86b"
+<span class="c-prompt">$</span> rem import anatomy.apkg --dry-run &amp;&amp; rem import anatomy.apkg
 
 <span class="c-muted"># Triage pending drafts front-first or study text cards in your terminal</span>
 <span class="c-prompt">$</span> rem draft review
 <span class="c-prompt">$</span> rem study --deck "Systems::Rust"
 
-<span class="c-muted"># Sync changes immediately to Desktop and iPhone</span>
+<span class="c-muted"># Sync changes immediately across Desktop, iPhone, Duo &amp; iPad</span>
 <span class="c-prompt">$</span> rem sync</code></pre>
 
                   <div class="console-outcome">
                     <span class="outcome-pill is-ok">Works even when Desktop is closed</span>
-                    <span>Live Cloud Sync keeps Mac, Windows, Linux &amp; iPhone in sync</span>
+                    <span>Live Cloud Sync keeps Mac, Windows, Linux, iPhone, Duo &amp; iPad in sync</span>
                   </div>
                 </div>
               </div>
@@ -1169,7 +1270,7 @@ JSON
             <h2>Download rem.<br /><em>Start studying in minutes.</em></h2>
             <p>
               Every local study feature is 100% free forever — no account required. Choose your
-              device to download a ready-to-install app, or get rem for iPhone on the App Store.
+              device to download a ready-to-install app, or get rem for iPhone &amp; iPad on the App Store.
             </p>
             <div class="release-meta">
               <span class="release-badge" data-release-version>Latest release</span>
@@ -1246,7 +1347,7 @@ JSON
                   <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
                   <path d="M10.5 18.5h3" />
                 </svg>
-                <span>iPhone</span>
+                <span>iPhone &amp; iPad</span>
               </button>
             </div>
 
@@ -1416,7 +1517,7 @@ JSON
                 </div>
               </div>
 
-              <!-- iPhone -->
+              <!-- iPhone & iPad -->
               <div
                 class="platform-panel"
                 id="platform-panel-ios"
@@ -1426,12 +1527,13 @@ JSON
                 hidden
               >
                 <div class="platform-panel-head">
-                  <h3>rem for iPhone</h3>
-                  <span class="platform-chip">iOS 17+ · Free offline study</span>
+                  <h3>rem for iPhone, Duo &amp; iPad</h3>
+                  <span class="platform-chip">iOS / iPadOS 18+ · Free offline study</span>
                 </div>
                 <p class="platform-panel-desc">
-                  Study offline anywhere with direct Anki <code>.apkg</code> import, Image Occlusion
-                  editing, Cloze, LaTeX math, audio playback, stats, and optional Cloud Sync.
+                  Study offline anywhere with native iPad Split View, foldable iPhone Duo continuity,
+                  Home &amp; Lock Screen Widgets, Share Sheet capture, direct Anki <code>.apkg</code>
+                  import, Image Occlusion, Cloze, LaTeX math, audio, and optional Cloud Sync.
                 </p>
                 <div class="download-actions">
                   <a
@@ -1445,12 +1547,12 @@ JSON
                     </svg>
                     <span>
                       <strong>Download on the App Store</strong>
-                      <small>Free on iPhone · iOS 17+</small>
+                      <small>Free on iPhone, Duo &amp; iPad · iOS / iPadOS 18+</small>
                     </span>
                   </a>
                 </div>
                 <p class="platform-subnote">
-                  Want to inspect or build the open-source iOS app?
+                  Want to inspect or build the open-source iOS &amp; iPadOS app?
                   <a href="https://github.com/shettyh/rem/blob/main/ios/README.md">View iOS source guide ↗</a>
                 </p>
               </div>
@@ -1539,7 +1641,7 @@ JSON
             target="_blank"
             rel="noopener noreferrer"
           >
-            App Store (iPhone)
+            App Store (iPhone &amp; iPad)
           </a>
           <a class="button button-secondary" href="https://github.com/shettyh/rem">Explore the source</a>
         </div>
@@ -1552,7 +1654,7 @@ JSON
           <img src="./assets/favicon.png" width="30" height="30" alt="" />
           <span>rem</span>
         </a>
-        <p>Calm, local-first spaced repetition for desktop and iPhone.</p>
+        <p>Calm, local-first spaced repetition for desktop, iPhone, iPhone Duo, and iPad.</p>
         <div class="footer-links">
           <a
             href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
