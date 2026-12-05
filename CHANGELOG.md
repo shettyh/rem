@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.2 (2026-12-05)
+
+## What's Changed
+* perf(ci,ios,web,rust): optimize CI wall times and runner utilization by @shettyh in https://github.com/shettyh/rem/pull/335
+* fix(desktop,ios): unify UI consistency, contrast, and UX across Desktop, iPhone, Duo, and iPad by @shettyh in https://github.com/shettyh/rem/pull/337
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.3.1...v1.3.2
+
 ## 1.3.1 (2026-12-03)
 
 ## What's Changed
