@@ -52,6 +52,11 @@ export function renderHomebrewCask({ version, armSha256, intelSha256, repo = 'sh
   app "rem.app"
   binary "#{appdir}/rem.app/Contents/MacOS/rem"
 
+  caveats <<~EOS
+    To install bundled AI agent skills for detected local agents, run:
+      rem skill install
+  EOS
+
   zap trash: [
     "~/Library/Application Support/com.shettyh.rem",
     "~/Library/Caches/com.shettyh.rem",

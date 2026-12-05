@@ -32,6 +32,8 @@ pub enum Command {
     Import(ImportArgs),
     /// Synchronize the local collection with a cloud sync server.
     Sync(SyncArgs),
+    /// Inspect and install bundled AI agent skills for local agents.
+    Skill(SkillArgs),
 }
 
 impl Command {
@@ -91,6 +93,18 @@ impl Command {
                 Some(SyncCommand::Login(inner)) => ("sync.login", inner.output),
                 Some(SyncCommand::Logout(inner)) => ("sync.logout", inner.output),
             },
+            Self::Skill(SkillArgs {
+                command: SkillCommand::List(args),
+            }) => ("skill.list", args.output),
+            Self::Skill(SkillArgs {
+                command: SkillCommand::Install(args),
+            }) => ("skill.install", args.output),
+            Self::Skill(SkillArgs {
+                command: SkillCommand::Uninstall(args),
+            }) => ("skill.uninstall", args.output),
+            Self::Skill(SkillArgs {
+                command: SkillCommand::Show(args),
+            }) => ("skill.show", args.output),
         }
     }
 }
@@ -127,6 +141,8 @@ fn takes_value_flag(flag: &str) -> bool {
             | "--provider"
             | "--token"
             | "--limit"
+            | "--skill"
+            | "--target"
     )
 }
 
@@ -205,6 +221,10 @@ pub fn requested_command(args: &[OsString]) -> &'static str {
         (Some("sync"), Some("login")) => "sync.login",
         (Some("sync"), Some("logout")) => "sync.logout",
         (Some("sync"), _) => "sync.run",
+        (Some("skill"), Some("list")) => "skill.list",
+        (Some("skill"), Some("install")) => "skill.install",
+        (Some("skill"), Some("uninstall")) => "skill.uninstall",
+        (Some("skill"), Some("show")) => "skill.show",
         (Some("study"), _) => "study",
         (Some("import"), _) => "import",
         _ => "unknown",
@@ -831,6 +851,78 @@ pub struct ReviewDraftsArgs {
     /// Review drafts for one deck by ID or exact unique name; defaults to all decks.
     #[arg(long)]
     pub deck: Option<String>,
+}
+
+#[derive(Args)]
+pub struct SkillArgs {
+    #[command(subcommand)]
+    pub command: SkillCommand,
+}
+
+#[derive(Subcommand)]
+pub enum SkillCommand {
+    /// List bundled AI agent skills and detected local agent targets.
+    List(ListSkillArgs),
+    /// Install bundled AI agent skills into detected agents (or explicit targets).
+    Install(InstallSkillArgs),
+    /// Remove rem-bundled AI agent skills from detected agents (or explicit targets).
+    Uninstall(UninstallSkillArgs),
+    /// Print the raw SKILL.md content of a bundled skill.
+    Show(ShowSkillArgs),
+}
+
+#[derive(Args)]
+pub struct ListSkillArgs {
+    /// Select human-readable or versioned machine output.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: OutputFormat,
+}
+
+#[derive(Args)]
+pub struct InstallSkillArgs {
+    /// Install only the named bundled skill(s); defaults to all bundled skills.
+    #[arg(long)]
+    pub skill: Vec<String>,
+    /// Target agent ID (agents, claude, codex, cursor, pi, antigravity, opencode) or skills directory path.
+    #[arg(long)]
+    pub target: Vec<String>,
+    /// Install into ./.agents/skills in the current working directory.
+    #[arg(long)]
+    pub project: bool,
+    /// Preview planned file changes without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Select human-readable or versioned machine output.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: OutputFormat,
+}
+
+#[derive(Args)]
+pub struct UninstallSkillArgs {
+    /// Remove only the named bundled skill(s); defaults to all bundled skills.
+    #[arg(long)]
+    pub skill: Vec<String>,
+    /// Target agent ID (agents, claude, codex, cursor, pi, antigravity, opencode) or skills directory path.
+    #[arg(long)]
+    pub target: Vec<String>,
+    /// Remove from ./.agents/skills in the current working directory.
+    #[arg(long)]
+    pub project: bool,
+    /// Preview planned removals without deleting files.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Select human-readable or versioned machine output.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: OutputFormat,
+}
+
+#[derive(Args)]
+pub struct ShowSkillArgs {
+    /// Bundled skill name (e.g. rem-card-capture or rem-socratic-study).
+    pub name: String,
+    /// Select raw SKILL.md text or versioned machine output.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: OutputFormat,
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]

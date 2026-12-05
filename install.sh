@@ -76,6 +76,7 @@ install_macos() {
     *) info "Note: $dest is not on your PATH. Add: export PATH=\"$dest:\$PATH\"" ;;
   esac
   info "Done. Launch $name from /Applications or run: rem deck list"
+  info "Optional: run 'rem skill install' to install bundled AI agent skills for detected local agents."
 }
 
 install_linux() {
@@ -110,6 +111,7 @@ install_linux() {
     *) info "Note: $dest is not on your PATH. Add: export PATH=\"$dest:\$PATH\"" ;;
   esac
   info "Run the desktop app with rem-app. AppImage needs FUSE; on Debian/Ubuntu: sudo apt install libfuse2"
+  info "Optional: run 'rem skill install' to install bundled AI agent skills for detected local agents."
 }
 
 main() {

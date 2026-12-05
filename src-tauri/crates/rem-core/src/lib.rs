@@ -14,6 +14,7 @@ pub mod occlusion;
 mod review_store;
 mod scheduler;
 mod search;
+pub mod skills;
 mod stats;
 mod store;
 mod study;
@@ -62,6 +63,14 @@ pub use scheduler::{
     FsrsReviewHistory, FsrsReviewInput,
 };
 pub use search::CardSearchHit;
+pub use skills::{
+    all_agent_targets, canonical_agents_skills_dir, current_skills_status, detect_installed_agents,
+    find_bundled_skill, inspect_skills_status, install_current_skills,
+    install_skills_for_detected_agents, install_skills_to_targets, resolve_known_agent,
+    uninstall_skills_from_targets, AgentEnv, BundledSkill, BundledSkillSummary,
+    DetectedAgentSkills, ResolvedAgentTarget, SkillInstallState, SkillInstallTarget,
+    SkillWriteAction, SkillWriteOutcome, SkillsStatus, BUNDLED_SKILLS, KNOWN_AGENT_IDS,
+};
 pub use stats::{
     CollectionStats, DailyActivity, DailyCount, DeckStatsEntry, DeckTodaySummary, ForecastDay,
     GradeCounts, TodaySummary,

@@ -45,13 +45,16 @@ memorable.
    - be worth repeated review, such as a mechanism, clinical/diagnostic distinction, key formula,
      vocabulary nuance, invariant, design trade-off, reusable command, or non-obvious failure mode.
 
-   Reject transient task status, incidental trivia, unsupported claims, and multiple prompts that
-   test the same knowledge.
+   In interactive sessions, prioritize concepts where the learner hit a surprise, misconception,
+   failed prediction, or *"wait, why?"* moment over textbook highlights they already applied
+   smoothly. Reject transient task status, incidental trivia, unsupported claims, and multiple
+   prompts that test the same knowledge.
 
 3. Prepare each draft following [Writing high-recall cards](#writing-high-recall-cards):
    - use 1–3 concise topical tags (e.g., `cardiology`, `pharmacology`, `japanese`, `concurrency`),
      not workflow/status tags;
-   - explain briefly in `rationale` why the knowledge is durable (do not pad `back` with this);
+   - explain briefly in `rationale` why the knowledge is durable or what misconception/failure mode
+     it guards against (do not pad `back` with this);
    - cite the best available source locators that actually support the answer—prefer stable URLs,
      DOIs/paper sections, textbook chapters, repository paths with symbols or line ranges, or
      commits; never fabricate one.
@@ -113,6 +116,9 @@ Prefer prompts that test **understanding and retrieval**, not vague recognition:
 
 - **Mechanism / why:** *"Why does X cause or require Y?"*
 - **Contrast / choice:** *"How do you distinguish X from Y?"* or *"When should you choose X over Y?"*
+- **Misconception / naive-intuition refutation:** *"Why doesn't [plausible shortcut or common
+  misconception] work for X?"*
+- **Boundary / assumption probe:** *"What assumption must hold for X—or when does X break down?"*
 - **Prediction / diagnosis:** *"What happens if X is missing/elevated?"* or a brief scenario/snippet
   asking for the outcome and why.
 - **Direct recall / action:** *"What is the formula for X?"*, *"How do you express X in Japanese?"*,
@@ -126,6 +132,8 @@ Avoid weak prompt shapes:
   *what happens* or *why*.
 - **Unordered list dumps** (*"List the 5 causes of..."*)—high lapse rate; test the single key rule,
   a distinguishing feature, or split into focused cues.
+- **Source-phrase recognition** (*"What does the text say about X?"* or verbatim wording lifted from
+  notes)—rewards surface familiarity instead of reconstructing the underlying logic.
 
 ### Formatting, rich card types, and CLI boundaries
 
@@ -192,6 +200,12 @@ CLI as well as Desktop, iPhone, and `.apkg` import:
     standard error of the mean ($\text{SE}$) behave differently?"* / Back: *"$s$ converges toward
     the population spread, while $\text{SE} = s/\sqrt{n}$ shrinks toward $0$ as the mean estimate
     becomes more precise."*
+- **Passive definition → misconception / boundary probe (Machine Learning / Data)**
+  - *Weak:* Front: *"What is data leakage during preprocessing?"* / Back: *"Using information from
+    the test set when fitting preprocessing transforms."*
+  - *Strong:* Front: *"Why does fitting a feature scaler on the full dataset before the train/test
+    split invalidate evaluation?"* / Back: *"Test-set statistics (such as mean and variance) leak
+    into training transforms, inflating validation scores relative to unseen data."*
 
 ## Importing Anki decks (`.apkg` / `.colpkg`)
 

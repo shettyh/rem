@@ -9,6 +9,31 @@ export interface CliStatus {
   onPath: boolean
 }
 
+export type SkillInstallState = 'up-to-date' | 'outdated' | 'not-installed'
+
+export interface DetectedAgentSkills {
+  id: string
+  name: string
+  skillsDir: string
+  installedSkills: string[]
+  outdatedSkills: string[]
+  missingSkills: string[]
+}
+
+export interface BundledSkillSummary {
+  name: string
+  description: string
+  state: SkillInstallState
+}
+
+export interface SkillsStatus {
+  supported: boolean
+  detectedAgents: DetectedAgentSkills[]
+  skills: BundledSkillSummary[]
+  allInstalled: boolean
+  needsUpdate: boolean
+}
+
 export interface UpdateInfo {
   version: string
   date?: string
@@ -41,6 +66,8 @@ export interface UpdaterClient {
   relaunch: () => Promise<void>
   getCliStatus: () => Promise<CliStatus>
   installCli: () => Promise<CliStatus>
+  getSkillsStatus?: () => Promise<SkillsStatus>
+  installSkills?: () => Promise<SkillsStatus>
 }
 
 const UNSUPPORTED_CLI_STATUS: CliStatus = {
@@ -50,6 +77,14 @@ const UNSUPPORTED_CLI_STATUS: CliStatus = {
   managedByHomebrew: false,
   linkedToBundled: false,
   onPath: false,
+}
+
+const UNSUPPORTED_SKILLS_STATUS: SkillsStatus = {
+  supported: false,
+  detectedAgents: [],
+  skills: [],
+  allInstalled: false,
+  needsUpdate: false,
 }
 
 const isTauriRuntime = (): boolean =>
@@ -73,6 +108,14 @@ class UnsupportedUpdaterClient implements UpdaterClient {
 
   async installCli(): Promise<CliStatus> {
     return UNSUPPORTED_CLI_STATUS
+  }
+
+  async getSkillsStatus(): Promise<SkillsStatus> {
+    return UNSUPPORTED_SKILLS_STATUS
+  }
+
+  async installSkills(): Promise<SkillsStatus> {
+    return UNSUPPORTED_SKILLS_STATUS
   }
 }
 
@@ -157,6 +200,14 @@ export class TauriUpdaterClient implements UpdaterClient {
 
   async installCli(): Promise<CliStatus> {
     return this.invokeCommand<CliStatus>('cli_install')
+  }
+
+  async getSkillsStatus(): Promise<SkillsStatus> {
+    return this.invokeCommand<SkillsStatus>('skills_status')
+  }
+
+  async installSkills(): Promise<SkillsStatus> {
+    return this.invokeCommand<SkillsStatus>('skills_install')
   }
 }
 

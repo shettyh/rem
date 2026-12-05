@@ -73,6 +73,7 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.match(cask, /auto_updates true/)
   assert.match(cask, /app "rem\.app"/)
   assert.match(cask, /binary "#\{appdir\}\/rem\.app\/Contents\/MacOS\/rem"/)
+  assert.match(cask, /rem skill install/)
   console.log('ok   - renderHomebrewCask renders dual-arch notarized cask with bundled CLI binary')
 }
 
