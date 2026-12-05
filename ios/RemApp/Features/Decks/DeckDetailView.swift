@@ -8,6 +8,7 @@ struct DeckDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var cards: [CardDto] = []
     @State private var hasLoadedCards: Bool = false
     @State private var loadedDeckId: String?
@@ -458,7 +459,7 @@ struct DeckDetailView: View {
                             }
                         }
                     }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 6, trailing: 4))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .listRowBackground(Color.clear)
                 }
             }
@@ -652,6 +653,7 @@ struct DeckDetailView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
         .remReadableListMargins()
         .refreshable {
             if appState.needsReauth {
@@ -682,21 +684,30 @@ struct DeckDetailView: View {
         let button = Button {
             appState.startStudy(deckId: deckId)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: fullWidth ? 8 : 5) {
                 Image(systemName: "play.fill")
-                    .font(.caption2.weight(.bold))
+                    .font((fullWidth ? Font.footnote : Font.caption2).weight(.bold))
                 Text("Study (\(dueCount))")
-                    .font(.subheadline.weight(.semibold))
+                    .font((fullWidth ? Font.body : Font.subheadline).weight(.semibold))
             }
             .frame(maxWidth: fullWidth ? .infinity : nil)
+            .frame(minHeight: fullWidth ? 24 : nil)
         }
         .tint(RemColor.accent)
+        .hoverEffect(.lift)
         .accessibilityIdentifier("deckDetail.studyButton")
 
         if fullWidth {
-            button
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+            if #available(iOS 26.0, *), !reduceTransparency {
+                button
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+            } else {
+                button
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+            }
         } else if #available(iOS 26.0, *) {
             button.buttonStyle(.glassProminent)
         } else {

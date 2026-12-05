@@ -32,20 +32,29 @@ test('macOS overlay titlebar aligns unified 52px chrome across expanded sidebar 
     path: '/',
     element: <DeckListPage />,
   })
-  await expect.element(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+  const collapseBtn = page.getByRole('button', { name: 'Collapse sidebar' })
+  await expect.element(collapseBtn).toBeVisible()
 
+  const spacer = document.querySelector<HTMLElement>('.titlebar-spacer')!
   const sideBrand = document.querySelector<HTMLElement>('.side-brand')!
   const pageHeader = document.querySelector<HTMLElement>('.page-header')!
-  expect(sideBrand.getBoundingClientRect().height).toBe(52)
-  expect(pageHeader.getBoundingClientRect().height).toBe(52)
-  expect(getComputedStyle(sideBrand).paddingLeft).toBe('84px')
+  const collapseRect = collapseBtn.element().getBoundingClientRect()
+  const headerRect = pageHeader.getBoundingClientRect()
 
-  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  // Expanded sidebar reserves the 52px titlebar strip above the brand mark so
+  // the brand stays left-aligned with the nav column while the collapse toggle
+  // centers vertically with the traffic lights and page header.
+  expect(spacer.getBoundingClientRect().height).toBe(52)
+  expect(headerRect.height).toBe(52)
+  expect(sideBrand.getBoundingClientRect().top).toBe(52)
+  expect(getComputedStyle(sideBrand).paddingLeft).toBe('16px')
+  expect(Math.abs((collapseRect.top + collapseRect.bottom) / 2 - headerRect.height / 2)).toBeLessThan(1.5)
+
+  await collapseBtn.click()
   await expect.element(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible()
-  const spacer = document.querySelector<HTMLElement>('.titlebar-spacer')!
   const sidebarSlot = document.querySelector<HTMLElement>('.sidebar-slot')!
   expect(spacer.getBoundingClientRect().height).toBe(52)
-  await expect.poll(() => Math.round(sidebarSlot.getBoundingClientRect().width)).toBe(78)
+  await expect.poll(() => Math.round(sidebarSlot.getBoundingClientRect().width)).toBe(92)
 })
 
 test('focused review toolbar aligns with the unified 52px macOS overlay titlebar', async () => {

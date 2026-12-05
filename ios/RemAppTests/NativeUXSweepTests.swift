@@ -981,6 +981,130 @@ final class NativeUXSweepTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCompactDeckDetailStudyButtonSizingAndAlignment() async throws {
+        let (_, store) = try makeTempStore()
+        let now = RemStore.nowMs()
+
+        let systems = try await store.createDeck(name: "Systems", color: "#5a47e8", nowMs: now - 300)
+        let distributed = try await store.createDeck(name: "Systems::Distributed", color: "#5a47e8", nowMs: now - 250)
+        let rust = try await store.createDeck(name: "Systems::Rust", color: "#d97914", nowMs: now - 200)
+        _ = try await store.createCard(
+            deckId: distributed.id,
+            front: "Why does Raft require majority quorums?",
+            back: "Any two majorities intersect so committed entries survive leader changes.",
+            tags: ["raft"],
+            nowMs: now - 150
+        )
+        _ = try await store.createCard(
+            deckId: rust.id,
+            front: "What does Send mean in Rust?",
+            back: "Ownership of the value can safely transfer across threads.",
+            tags: ["rust"],
+            nowMs: now - 100
+        )
+
+        let appState = AppState(store: store)
+        appState.hasDismissedOnboarding = true
+        appState.collapsedDeckPaths = []
+        await appState.refreshAll()
+
+        let content = NavigationStack {
+            DeckDetailView(appState: appState, deckId: systems.id)
+        }
+
+        var inspectedCardFrame: CGRect?
+        let lightImg = try await hostAndInspect(
+            content,
+            viewport: .iphone,
+            interfaceStyle: .light,
+            settleMs: 180,
+            renderScale: 2.0
+        ) { _, rootView, _ in
+            self.assertNoHorizontalClipping(in: rootView, viewport: .iphone, context: "DeckDetailView(iphone)")
+            let views = self.visibleSubviews(in: rootView)
+            if let collectionView = views.compactMap({ $0 as? UICollectionView }).first,
+               let subdeckCell = collectionView.cellForItem(at: IndexPath(item: 0, section: 1)) {
+                inspectedCardFrame = subdeckCell.convert(subdeckCell.bounds, to: rootView)
+            }
+        }
+        let darkImg = try await hostAndInspect(
+            content,
+            viewport: .iphone,
+            interfaceStyle: .dark,
+            settleMs: 140,
+            renderScale: 2.0
+        )
+
+        let lightLum = try inspectImageNonEmpty(lightImg, expectedSize: SweepViewport.iphone.size, label: "DeckDetailView(iphone,light)")
+        let darkLum = try inspectImageNonEmpty(darkImg, expectedSize: SweepViewport.iphone.size, label: "DeckDetailView(iphone,dark)")
+        XCTAssertGreaterThan(lightLum, darkLum + 30)
+        exportScreenshotIfConfigured(lightImg, filename: "sweep-deck-detail-iphone-light.png")
+        exportScreenshotIfConfigured(darkImg, filename: "sweep-deck-detail-iphone-dark.png")
+
+        // Measure the rendered brand-indigo Study CTA bounds in the header band (above the Subdecks card).
+        let cardFrame = try XCTUnwrap(inspectedCardFrame, "Expected Subdecks card cell in compact DeckDetailView")
+        let cgImage = try XCTUnwrap(lightImg.cgImage, "Expected CGImage for compact DeckDetailView")
+        let imgW = cgImage.width
+        let imgH = cgImage.height
+        var rgba = [UInt8](repeating: 0, count: imgW * imgH * 4)
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: &rgba,
+                width: imgW,
+                height: imgH,
+                bitsPerComponent: 8,
+                bytesPerRow: imgW * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
+
+        let scale = CGFloat(imgW) / SweepViewport.iphone.size.width
+        let maxSearchY = min(imgH, Int(floor(cardFrame.minY * scale)))
+        var minX = imgW, maxX = 0, minY = imgH, maxY = 0
+        for y in 0..<maxSearchY {
+            for x in 0..<imgW {
+                let offset = (y * imgW + x) * 4
+                let r = Int(rgba[offset])
+                let g = Int(rgba[offset + 1])
+                let b = Int(rgba[offset + 2])
+                // Prominent brand indigo fill (#5A47E8 / glassProminent tinted indigo)
+                if b > 190 && r > 55 && r < 145 && g < 120 {
+                    minX = min(minX, x)
+                    maxX = max(maxX, x)
+                    minY = min(minY, y)
+                    maxY = max(maxY, y)
+                }
+            }
+        }
+        XCTAssertLessThan(minX, maxX, "Expected prominent Study button rendered above Subdecks card")
+        let studyBounds = CGRect(
+            x: CGFloat(minX) / scale,
+            y: CGFloat(minY) / scale,
+            width: CGFloat(maxX - minX + 1) / scale,
+            height: CGFloat(maxY - minY + 1) / scale
+        )
+        XCTAssertGreaterThanOrEqual(
+            studyBounds.height,
+            44.0,
+            "Compact Study button must meet Apple HIG >= 44pt height (.controlSize(.large)); got \(studyBounds.height)pt"
+        )
+        XCTAssertEqual(
+            studyBounds.minX,
+            cardFrame.minX,
+            accuracy: 2.0,
+            "Compact Study button leading edge (\(studyBounds.minX)) should align flush with grouped cards (\(cardFrame.minX))"
+        )
+        XCTAssertEqual(
+            studyBounds.maxX,
+            cardFrame.maxX,
+            accuracy: 2.0,
+            "Compact Study button trailing edge (\(studyBounds.maxX)) should align flush with grouped cards (\(cardFrame.maxX))"
+        )
+    }
+
     func testCrossDeviceDeckDisplayPathFormattingConsistency() {
         XCTAssertEqual(DeckTreeBuilder.displayPath("Systems::Distributed"), "Systems / Distributed")
         XCTAssertEqual(DeckTreeBuilder.displayPath("Anatomy::Unit 01::Cells"), "Anatomy / Unit 01 / Cells")
