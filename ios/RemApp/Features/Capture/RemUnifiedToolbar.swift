@@ -66,16 +66,17 @@ private struct RemUnobstructedViewportReaderModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear {
-                            onChange(RemViewportMetrics(size: proxy.size))
-                        }
-                        .onChange(of: proxy.size) { _, next in
-                            onChange(RemViewportMetrics(size: next))
-                        }
-                }
-                .ignoresSafeArea(.keyboard)
+                Color.clear
+                    .ignoresSafeArea(.keyboard)
+                    .onGeometryChange(for: CGSize.self) { proxy in
+                        CGSize(
+                            width: proxy.size.width.rounded(),
+                            height: proxy.size.height.rounded()
+                        )
+                    } action: { next in
+                        guard next.width >= 1, next.height >= 1 else { return }
+                        onChange(RemViewportMetrics(size: next))
+                    }
             )
     }
 }
@@ -178,6 +179,7 @@ final class KeyboardObserver {
 struct RemUnifiedCapsuleToolbar<Leading: View, Center: View, Trailing: View>: View {
     let metrics: RemViewportMetrics
     var accessibilityLabel: String = "Editor toolbar"
+    var centerScrollsOnCompact: Bool = false
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let center: () -> Center
     @ViewBuilder let trailing: () -> Trailing
@@ -280,24 +282,47 @@ struct RemUnifiedCapsuleToolbar<Leading: View, Center: View, Trailing: View>: Vi
     }
 
     private var compactFloatingCapsule: some View {
-        HStack(spacing: horizontalItemSpacing) {
+        let useCompactScroll = centerScrollsOnCompact
+            || metrics.isNarrowSlideOver
+            || dynamicTypeSize.isAccessibilitySize
+        return HStack(spacing: horizontalItemSpacing) {
             leading()
-            ScrollView(.horizontal, showsIndicators: false) {
+            if useCompactScroll {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: horizontalItemSpacing) {
+                        center()
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: metrics.barHeight)
+                }
+                .mask(
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 8)
+                        Rectangle().fill(.black)
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 8)
+                    }
+                )
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(height: metrics.barHeight)
+            } else {
                 HStack(spacing: horizontalItemSpacing) {
                     center()
                 }
+                .frame(minWidth: 0, maxWidth: .infinity)
                 .frame(height: metrics.barHeight)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: metrics.barHeight)
             trailing()
         }
         .padding(.horizontal, innerHorizontalPadding)
+        .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: metrics.barHeight)
         .modifier(RemCapsuleSurfaceModifier(
             prefersOpaque: prefersOpaqueChrome,
             colorScheme: colorScheme
         ))
+        .frame(minWidth: 0, maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 10)
         .padding(.top, metrics.outerTopPadding)
@@ -453,6 +478,11 @@ struct RemToolbarIconButton: View {
         return isDestructive ? RemColor.againBg : RemColor.accentTint
     }
 
+    private var activeBorderColor: Color {
+        guard isActive else { return .clear }
+        return isDestructive ? RemColor.danger.opacity(0.28) : (tint ?? RemColor.accent).opacity(0.28)
+    }
+
     private var visualWidth: CGFloat { compact ? 32 : 34 }
     private var hitWidth: CGFloat { compact ? 38 : 40 }
     private var hitHeight: CGFloat { max(barHeight, 38) }
@@ -463,6 +493,10 @@ struct RemToolbarIconButton: View {
                 .foregroundStyle(foregroundColor)
                 .frame(width: visualWidth, height: min(32, max(28, barHeight - 8)))
                 .background(activeBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(activeBorderColor, lineWidth: 0.75)
+                )
                 .frame(minWidth: hitWidth, minHeight: hitHeight)
                 .contentShape(Rectangle())
         }
