@@ -317,7 +317,7 @@ final class UXSweepUITests: XCTestCase {
         )
         newCardButton.tap()
 
-        let frontEditor = app.textViews.element(boundBy: 0)
+        let frontEditor = app.textViews["capture.frontEditor"].firstMatch
         XCTAssertTrue(
             waitUntilExists(frontEditor, timeout: Self.uiTimeout),
             "QuickCaptureSheet front Markdown editor should appear"
@@ -326,35 +326,84 @@ final class UXSweepUITests: XCTestCase {
         frontEditor.tap()
         frontEditor.typeText("What is zero-cost abstraction in ")
 
-        // Exercise unified formatting / cloze toolbar above keyboard.
+        // 1. Exercise Cloze button directly on the unified toolbar (must NOT silently bypass).
         let clozeButton = app.buttons["Insert cloze deletion"].firstMatch
-        let boldButton = app.buttons["Bold"].firstMatch
-        let formatToggle = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS[cd] 'Format' OR label ==[cd] 'Aa'")
-        ).firstMatch
-        if !clozeButton.exists && !boldButton.exists && waitUntilExists(formatToggle, timeout: 1.5) && formatToggle.isHittable {
-            formatToggle.tap()
-        }
-        if waitUntilExists(clozeButton, timeout: 2) && clozeButton.isHittable {
-            clozeButton.tap()
-            frontEditor.typeText("Rust")
-        } else if waitUntilExists(boldButton, timeout: 1.5) && boldButton.isHittable {
-            boldButton.tap()
-            frontEditor.typeText("Rust")
-        } else {
-            frontEditor.typeText("Rust")
-        }
+        XCTAssertTrue(
+            waitUntilExists(clozeButton, timeout: Self.uiTimeout) && clozeButton.isHittable,
+            "Insert cloze deletion button should appear and be hittable on the editor toolbar"
+        )
+        clozeButton.tap()
+        frontEditor.typeText("Rust")
 
-        // Jump to Answer field (via toolbar jump button or second textView) and type answer.
+        // Verify cloze quick-tray appears and `+ c2` chip inserts a second cloze cleanly.
+        let nextClozeChip = app.buttons["Insert new cloze c2"].firstMatch
+        XCTAssertTrue(
+            waitUntilExists(nextClozeChip, timeout: Self.uiTimeout),
+            "Cloze quick-tray `+ c2` chip should appear after inserting c1"
+        )
+        nextClozeChip.tap()
+        frontEditor.typeText("LLVM")
+
+        let frontAfterCloze = (frontEditor.value as? String) ?? ""
+        XCTAssertTrue(
+            frontAfterCloze.contains("{{c1::"),
+            "Front editor should contain c1 cloze markup (found: '\(frontAfterCloze)')"
+        )
+        XCTAssertTrue(
+            frontAfterCloze.contains("{{c2::"),
+            "Front editor should contain c2 cloze markup from quick-tray (found: '\(frontAfterCloze)')"
+        )
+
+        // 2. Exercise Aa Format Panel (must open, apply formatting, and close cleanly without keyboard collision).
+        let formatButton = app.buttons["Format text"].firstMatch
+        XCTAssertTrue(
+            waitUntilExists(formatButton, timeout: Self.uiTimeout) && formatButton.isHittable,
+            "Aa Format text button should exist and be hittable on the editor toolbar"
+        )
+        formatButton.tap()
+
+        let closeFormatButton = app.buttons["Close formatting"].firstMatch
+        XCTAssertTrue(
+            waitUntilExists(closeFormatButton, timeout: Self.uiTimeout),
+            "Format Panel should present with Close formatting button"
+        )
+        let titleStyleButton = app.buttons["Title"].firstMatch
+        XCTAssertTrue(
+            waitUntilExists(titleStyleButton, timeout: Self.uiTimeout) && titleStyleButton.isHittable,
+            "Format Panel Title heading button should be visible and hittable"
+        )
+        titleStyleButton.tap()
+
+        let frontAfterHeading = (frontEditor.value as? String) ?? ""
+        XCTAssertTrue(
+            frontAfterHeading.hasPrefix("# "),
+            "Tapping Title in Format Panel should apply H1 prefix to Front (found: '\(frontAfterHeading)')"
+        )
+
+        closeFormatButton.tap()
+        XCTAssertTrue(
+            waitUntilGone(closeFormatButton, timeout: Self.uiTimeout),
+            "Format Panel should dismiss after tapping Close formatting"
+        )
+
+        // 3. Jump to Answer field and type answer (must NOT silently skip Back).
+        let backEditor = app.textViews["capture.backEditor"].firstMatch
         let jumpToAnswer = app.buttons["Jump to Answer"].firstMatch
         if jumpToAnswer.exists && jumpToAnswer.isHittable {
             jumpToAnswer.tap()
+        } else if !backEditor.isHittable, app.scrollViews.firstMatch.exists {
+            app.scrollViews.firstMatch.swipeUp()
         }
-        let backEditor = app.textViews.element(boundBy: 1)
-        if waitUntilExists(backEditor, timeout: 4) && backEditor.isHittable {
-            backEditor.tap()
-            backEditor.typeText("Abstractions compile down with no runtime overhead.")
+        XCTAssertTrue(
+            waitUntilExists(backEditor, timeout: Self.uiTimeout),
+            "Back editor should exist in QuickCaptureSheet"
+        )
+        if !backEditor.isHittable, app.scrollViews.firstMatch.exists {
+            app.scrollViews.firstMatch.swipeUp()
         }
+        XCTAssertTrue(backEditor.isHittable, "Back editor should be hittable")
+        backEditor.tap()
+        backEditor.typeText("Abstractions compile down with no runtime overhead.")
 
         let saveButton = app.navigationBars.buttons["Save"].firstMatch
         let fallbackSave = app.buttons["Save"].firstMatch
@@ -379,15 +428,23 @@ final class UXSweepUITests: XCTestCase {
 
         // Tap card row to open in Edit mode and verify persisted content loads cleanly.
         createdCardRow.tap()
-        let editFront = app.textViews.element(boundBy: 0)
+        let editFront = app.textViews["capture.frontEditor"].firstMatch
         XCTAssertTrue(
             waitUntilExists(editFront, timeout: Self.uiTimeout),
             "Tapping a card row should open QuickCaptureSheet in edit mode"
         )
-        let editValue = (editFront.value as? String) ?? ""
+        let editFrontValue = (editFront.value as? String) ?? ""
         XCTAssertTrue(
-            editValue.localizedCaseInsensitiveContains("zero-cost abstraction"),
-            "Edit sheet should load saved card front text (found: '\(editValue)')"
+            editFrontValue.localizedCaseInsensitiveContains("zero-cost abstraction") && editFrontValue.contains("{{c1::"),
+            "Edit sheet should load saved card front text with cloze markup (found: '\(editFrontValue)')"
+        )
+
+        let editBack = app.textViews["capture.backEditor"].firstMatch
+        XCTAssertTrue(waitUntilExists(editBack, timeout: Self.uiTimeout), "Edit sheet should display Back editor")
+        let editBackValue = (editBack.value as? String) ?? ""
+        XCTAssertTrue(
+            editBackValue.localizedCaseInsensitiveContains("no runtime overhead"),
+            "Edit sheet should load saved card back text (found: '\(editBackValue)')"
         )
 
         let cancelButton = app.navigationBars.buttons["Cancel"].firstMatch
@@ -410,18 +467,25 @@ final class UXSweepUITests: XCTestCase {
         XCTAssertTrue(waitUntilExists(newCardButton, timeout: Self.uiTimeout))
         newCardButton.tap()
 
-        let frontEditor = app.textViews.element(boundBy: 0)
+        let frontEditor = app.textViews["capture.frontEditor"].firstMatch
         XCTAssertTrue(waitUntilExists(frontEditor, timeout: Self.uiTimeout))
         frontEditor.tap()
         frontEditor.typeText("What is RAII?")
 
-        let backEditor = app.textViews.element(boundBy: 1)
-        if waitUntilExists(backEditor, timeout: 4) && backEditor.isHittable {
-            backEditor.tap()
-            backEditor.typeText("Resource Acquisition Is Initialization.")
+        let backEditor = app.textViews["capture.backEditor"].firstMatch
+        let jumpToAnswer = app.buttons["Jump to Answer"].firstMatch
+        if jumpToAnswer.exists && jumpToAnswer.isHittable {
+            jumpToAnswer.tap()
         }
+        XCTAssertTrue(waitUntilExists(backEditor, timeout: Self.uiTimeout), "Back editor must exist")
+        if !backEditor.isHittable, app.scrollViews.firstMatch.exists {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(backEditor.isHittable, "Back editor must be hittable")
+        backEditor.tap()
+        backEditor.typeText("Resource Acquisition Is Initialization.")
 
-        // Toggle interactive preview (or split live preview on iPad) and reveal answer.
+        // Toggle interactive preview (or split live preview on iPad) and verify answer reveals.
         let previewToggle = app.buttons["capture.previewToggleButton"].firstMatch
         XCTAssertTrue(waitUntilExists(previewToggle, timeout: Self.uiTimeout), "Preview toggle should appear")
         previewToggle.tap()
@@ -429,6 +493,21 @@ final class UXSweepUITests: XCTestCase {
         let revealPreview = app.buttons["capture.previewRevealButton"].firstMatch
         XCTAssertTrue(waitUntilExists(revealPreview, timeout: Self.uiTimeout), "Interactive preview Show Answer button should appear")
         revealPreview.tap()
+
+        let hideAnswerButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'capture.previewRevealButton' AND label CONTAINS[cd] 'Hide'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitUntilExists(hideAnswerButton, timeout: Self.uiTimeout),
+            "Tapping Show answer in interactive preview must transition button to Hide answer"
+        )
+        let revealedAnswerText = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[cd] 'Resource Acquisition Is Initialization'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitUntilExists(revealedAnswerText, timeout: Self.uiTimeout),
+            "Interactive preview must render the revealed back answer text"
+        )
 
         // Exit preview back to write mode on compact layouts (or close split on iPad).
         previewToggle.tap()
@@ -441,11 +520,18 @@ final class UXSweepUITests: XCTestCase {
         XCTAssertTrue(waitUntilExists(saveAnother, timeout: Self.uiTimeout), "Save & Add Another button should exist")
         saveAnother.tap()
 
-        let nextFront = app.textViews.element(boundBy: 0)
+        let nextFront = app.textViews["capture.frontEditor"].firstMatch
         XCTAssertTrue(waitUntilExists(nextFront, timeout: Self.uiTimeout), "Editor should stay open after Save & Add Another")
+        XCTAssertTrue(
+            waitUntil(timeout: Self.uiTimeout) {
+                let current = (nextFront.value as? String) ?? ""
+                return !current.localizedCaseInsensitiveContains("RAII")
+            },
+            "Save & Add Another must clear Front editor text"
+        )
         dismissToastIfPresent(in: app)
 
-        // Type unsaved text and tap Cancel -> verify Discard unsaved changes confirmation appears.
+        // Type unsaved text and tap Cancel -> verify Discard unsaved changes confirmation appears and does NOT save draft.
         nextFront.tap()
         nextFront.typeText("Unsaved draft question")
 
@@ -461,11 +547,15 @@ final class UXSweepUITests: XCTestCase {
         )
         discardButton.tap()
 
-        // Verify the first saved card persisted in DeckDetailView.
+        // Verify the first saved card persisted in DeckDetailView and the discarded draft did NOT.
         let savedRow = app.buttons.matching(
             NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'RAII'")
         ).firstMatch
         XCTAssertTrue(waitUntilExists(savedRow, timeout: Self.uiTimeout), "Card saved via Save & Add Another should appear in deck")
+        let discardedDraftRow = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'Unsaved draft question'")
+        ).firstMatch
+        XCTAssertFalse(discardedDraftRow.exists, "Discarded draft must NOT be saved in DeckDetailView")
         assertNoErrorToast(in: app)
     }
 

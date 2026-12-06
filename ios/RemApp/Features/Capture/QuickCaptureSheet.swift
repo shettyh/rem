@@ -19,10 +19,22 @@ struct QuickCaptureSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private enum PendingModalAction {
+        case photoPicker
+        case occlusionPhotoPicker
+        case audioImporter
+        case deleteConfirm
+        case discardConfirm
+    }
+
     @State private var viewModel: CardEditorViewModel
     @State private var viewportMetrics = RemViewportMetrics()
+    @State private var hasMeasuredViewport: Bool = false
+    @State private var hasAutoFocusedOnAppear: Bool = false
+    @State private var isSheetVisible: Bool = false
+    @State private var pendingModalAction: PendingModalAction? = nil
+    @State private var showOcclusionDiscardConfirm: Bool = false
     @State private var keyboardObserver = KeyboardObserver()
-    @State private var showFormatPanel: Bool
     @FocusState private var isOcclusionHeaderFocused: Bool
     @FocusState private var isTagFieldFocused: Bool
 
@@ -40,40 +52,66 @@ struct QuickCaptureSheet: View {
         self.editingCard = editingCard
         self.onSaved = onSaved
         self.initialActiveField = initialActiveField
-        let vm = CardEditorViewModel(initialDeckId: initialDeckId, editingCard: editingCard)
+        let vm = CardEditorViewModel(
+            initialDeckId: initialDeckId,
+            editingCard: editingCard,
+            initialShowFormatPanel: initialShowFormatPanel
+        )
         vm.previewMode = initialPreviewMode
         if let initialActiveField {
             vm.activeEditorField = initialActiveField
             vm.lastActiveField = initialActiveField
         }
         _viewModel = State(initialValue: vm)
-        _showFormatPanel = State(initialValue: initialShowFormatPanel)
     }
 
     private var compactFormatPanelBinding: Binding<Bool> {
         Binding(
-            get: { showFormatPanel && !viewportMetrics.isRegularWidth },
+            get: {
+                viewModel.isFormatPanelPresented
+                    && !viewportMetrics.isRegularWidth
+                    && !viewModel.isFullPreview
+                    && !viewModel.isEditingOcclusionMasks
+            },
             set: { next in
-                if !next { showFormatPanel = false }
+                if !next { viewModel.isFormatPanelPresented = false }
             }
         )
     }
 
     private var regularFormatPanelBinding: Binding<Bool> {
         Binding(
-            get: { showFormatPanel && viewportMetrics.isRegularWidth },
+            get: {
+                viewModel.isFormatPanelPresented
+                    && viewportMetrics.isRegularWidth
+                    && !viewModel.isFullPreview
+                    && !viewModel.isEditingOcclusionMasks
+            },
             set: { next in
-                if !next { showFormatPanel = false }
+                if !next { viewModel.isFormatPanelPresented = false }
             }
         )
     }
 
-    private var effectiveEditorField: CardEditorField? {
-        viewModel.activeEditorField ?? (showFormatPanel ? viewModel.lastActiveField : nil)
+    private var compactFormatPanelPreferredDetent: PresentationDetent {
+        let available = viewportMetrics.unobstructedHeight
+        if available >= 760 {
+            let clamped = min(410, (available * 0.55).rounded())
+            return .height(clamped)
+        }
+        return .medium
+    }
+
+    private var compactFormatPanelDetents: Set<PresentationDetent> {
+        [compactFormatPanelPreferredDetent, .large]
     }
 
     private var areCaptureShortcutsEnabled: Bool {
-        !viewModel.isEditingOcclusionMasks && !viewModel.showDeleteConfirm && !viewModel.showDiscardConfirm
+        !viewModel.isSaving
+            && !viewModel.isEditingOcclusionMasks
+            && !viewModel.showDeleteConfirm
+            && !viewModel.showDiscardConfirm
+            && !showOcclusionDiscardConfirm
     }
 
     private var selectedDeck: DeckDto? {
@@ -93,9 +131,10 @@ struct QuickCaptureSheet: View {
     static func canShowImageOcclusionInMediaMenu(
         activeEditorField: CardEditorField?,
         isEditing: Bool,
-        isOcclusionNote: Bool
+        isOcclusionNote: Bool,
+        isClozeNote: Bool = false
     ) -> Bool {
-        activeEditorField == .front && !isEditing && !isOcclusionNote
+        activeEditorField == .front && !isEditing && !isOcclusionNote && !isClozeNote
     }
 
     private var showBottomCapsule: Bool {
@@ -103,13 +142,37 @@ struct QuickCaptureSheet: View {
             isEditingOcclusionMasks: viewModel.isEditingOcclusionMasks,
             isFullPreview: viewModel.isFullPreview,
             activeEditorField: viewModel.activeEditorField,
-            isFormatPanelPresented: showFormatPanel
+            isFormatPanelPresented: viewModel.isFormatPanelPresented
         )
     }
 
     private var shouldShowFieldJump: Bool {
-        effectiveEditorField == .front
-            || (effectiveEditorField == .back && !viewModel.isOcclusionNote)
+        viewModel.effectiveEditorField == .front
+            || (viewModel.effectiveEditorField == .back && !viewModel.isOcclusionNote)
+    }
+
+    private var useTightToolbarIcons: Bool {
+        viewportMetrics.isNarrowSlideOver || (!viewportMetrics.isRegularWidth && viewportMetrics.width < 385)
+    }
+
+    private var shouldScrollCompactCardCenter: Bool {
+        guard !viewportMetrics.isRegularWidth else { return false }
+        if viewportMetrics.isNarrowSlideOver || dynamicTypeSize >= .xLarge {
+            return true
+        }
+        if viewportMetrics.width < 385 {
+            return true
+        }
+        return viewportMetrics.width < 410
+            && viewModel.activeCanRedo
+            && keyboardObserver.isSoftwareKeyboardVisible
+    }
+
+    private var useCompactJumpIconOnly: Bool {
+        guard !viewportMetrics.isRegularWidth else { return false }
+        return viewportMetrics.isNarrowSlideOver
+            || dynamicTypeSize >= .xLarge
+            || (viewportMetrics.width < 410 && viewModel.activeCanRedo && keyboardObserver.isSoftwareKeyboardVisible)
     }
 
     var body: some View {
@@ -133,6 +196,7 @@ struct QuickCaptureSheet: View {
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
                     } else {
                         cardScrollCanvas
+                            .disabled(viewModel.isSaving)
                             .transition(.opacity)
                     }
                 }
@@ -149,6 +213,7 @@ struct QuickCaptureSheet: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if showBottomCapsule {
                         unifiedBottomCapsule(scrollProxy: scrollProxy)
+                            .disabled(viewModel.isSaving)
                             .transition(
                                 reduceMotion
                                     ? .opacity
@@ -162,21 +227,38 @@ struct QuickCaptureSheet: View {
             }
         }
         .onRemUnobstructedViewportChange { next in
+            let crossedRegularBoundary = hasMeasuredViewport && (viewportMetrics.isRegularWidth != next.isRegularWidth)
+            hasMeasuredViewport = true
             if viewportMetrics != next {
                 viewportMetrics = next
+                if crossedRegularBoundary && viewModel.isFormatPanelPresented {
+                    viewModel.isFormatPanelPresented = false
+                }
+                let wasFullPreview = viewModel.isFullPreview
                 viewModel.adaptPreviewModeForWidth(isRegularWidth: next.isRegularWidth)
+                if !wasFullPreview && viewModel.isFullPreview {
+                    dismissKeyboard()
+                }
             }
         }
-        .interactiveDismissDisabled(viewModel.isEditingOcclusionMasks || viewModel.hasUnsavedChanges)
+        .interactiveDismissDisabled(viewModel.isSaving || viewModel.isEditingOcclusionMasks || viewModel.hasUnsavedChanges)
         .tint(RemColor.accent)
         .modifier(QuickCapturePresentationSizingModifier())
-        .sheet(isPresented: compactFormatPanelBinding) {
-            CardEditorFormatPanel(viewModel: viewModel) {
-                showFormatPanel = false
+        .sheet(
+            isPresented: compactFormatPanelBinding,
+            onDismiss: {
+                if let action = pendingModalAction {
+                    pendingModalAction = nil
+                    triggerModalAction(action)
+                }
             }
-            .presentationDetents([.height(410), .medium])
+        ) {
+            CardEditorFormatPanel(viewModel: viewModel) {
+                viewModel.isFormatPanelPresented = false
+            }
+            .presentationDetents(compactFormatPanelDetents)
             .presentationDragIndicator(.visible)
-            .presentationBackgroundInteraction(.enabled(upThrough: .height(410)))
+            .presentationBackgroundInteraction(.enabled(upThrough: compactFormatPanelPreferredDetent))
         }
         .photosPicker(
             isPresented: $viewModel.showPhotoPicker,
@@ -198,17 +280,45 @@ struct QuickCaptureSheet: View {
             allowedContentTypes: [.audio],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
                 Task { await viewModel.attachAudio(from: url, appState: appState) }
+            case .failure(let error):
+                appState.showToast("Could not import audio: \(error.remDisplayMessage)")
             }
         }
         .onAppear {
+            isSheetVisible = true
             viewModel.configureIfNeeded(decks: appState.decks)
-            if !viewModel.isEditing && initialActiveField == nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    viewModel.frontController.focus()
+            if !hasAutoFocusedOnAppear {
+                hasAutoFocusedOnAppear = true
+                if !viewModel.isEditing
+                    && initialActiveField == nil
+                    && !viewModel.isFullPreview
+                    && !viewModel.isFormatPanelPresented
+                {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        guard isSheetVisible,
+                              !viewModel.isFullPreview,
+                              !viewModel.isFormatPanelPresented,
+                              !viewModel.isEditingOcclusionMasks,
+                              viewModel.activeEditorField == nil,
+                              !isTagFieldFocused,
+                              !isOcclusionHeaderFocused
+                        else { return }
+                        viewModel.frontController.focus()
+                    }
                 }
             }
+        }
+        .onDisappear {
+            isSheetVisible = false
+            pendingModalAction = nil
+            viewModel.cancelPendingMediaTasks()
+        }
+        .onChange(of: appState.decks.map(\.id)) { _, _ in
+            viewModel.updateAvailableDecks(appState.decks)
         }
         .task(id: viewModel.selectedDeckId) {
             await viewModel.loadDeckTagPoolIfNeeded(store: appState.store)
@@ -226,14 +336,26 @@ struct QuickCaptureSheet: View {
             guard let item else { return }
             Task { await viewModel.replaceOcclusionPhoto(item, appState: appState) }
         }
+        .onChange(of: viewModel.occlusionHeaderText) { _, _ in
+            if viewModel.isOcclusionNote {
+                viewModel.syncOcclusionHeaderToFront()
+            }
+        }
         .onChange(of: isOcclusionHeaderFocused) { _, focused in
-            if !focused {
+            if focused {
+                viewModel.isFormatPanelPresented = false
+            } else {
                 viewModel.syncOcclusionHeaderToFront()
             }
         }
         .onChange(of: isTagFieldFocused) { _, focused in
             if focused {
-                showFormatPanel = false
+                viewModel.isFormatPanelPresented = false
+            }
+        }
+        .onChange(of: viewModel.activeEditorField) { _, field in
+            if field != nil && !viewportMetrics.isRegularWidth && viewModel.isFormatPanelPresented {
+                viewModel.isFormatPanelPresented = false
             }
         }
         .confirmationDialog(
@@ -243,11 +365,29 @@ struct QuickCaptureSheet: View {
         ) {
             Button("Discard Changes", role: .destructive) {
                 dismissKeyboard()
+                viewModel.cancelPendingMediaTasks()
+                let store = appState.store
+                let vm = viewModel
+                Task {
+                    await vm.cleanupSessionAssetsOnDiscard(store: store)
+                }
                 dismiss()
             }
             Button("Keep Editing", role: .cancel) {}
         } message: {
             Text("Your edits to this card have not been saved.")
+        }
+        .confirmationDialog(
+            "Discard mask changes?",
+            isPresented: $showOcclusionDiscardConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Discard Masks", role: .destructive) {
+                viewModel.cancelOcclusionMaskEditing(store: appState.store)
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("Your unsaved occlusion mask edits will be lost.")
         }
         .alert("Delete card?", isPresented: $viewModel.showDeleteConfirm) {
             Button("Delete", role: .destructive) {
@@ -269,10 +409,14 @@ struct QuickCaptureSheet: View {
         if let occState = viewModel.occlusionEditorState {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", role: .cancel) {
-                    viewModel.cancelOcclusionMaskEditing()
+                    if occState.hasUnsavedChanges {
+                        showOcclusionDiscardConfirm = true
+                    } else {
+                        viewModel.cancelOcclusionMaskEditing(store: appState.store)
+                    }
                 }
                 .foregroundStyle(.primary)
-                .keyboardShortcut(.escape, modifiers: [])
+                .keyboardShortcut(showOcclusionDiscardConfirm ? nil : KeyboardShortcut(.escape, modifiers: []))
             }
             ToolbarItem(placement: .principal) {
                 occlusionStatusPill(state: occState)
@@ -292,10 +436,16 @@ struct QuickCaptureSheet: View {
                     requestCancel()
                 }
                 .foregroundStyle(.primary)
-                .keyboardShortcut(areCaptureShortcutsEnabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                .disabled(viewModel.isSaving)
+                .keyboardShortcut(
+                    areCaptureShortcutsEnabled && !viewModel.isFormatPanelPresented
+                        ? KeyboardShortcut(.escape, modifiers: [])
+                        : nil
+                )
             }
             ToolbarItem(placement: .principal) {
                 deckPickerPill
+                    .disabled(viewModel.isSaving)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 let isRegular = viewportMetrics.isRegularWidth
@@ -318,7 +468,6 @@ struct QuickCaptureSheet: View {
                         viewModel.togglePreview(isRegularWidth: isRegular)
                     }
                     if viewModel.isFullPreview {
-                        showFormatPanel = false
                         dismissKeyboard()
                     }
                 } label: {
@@ -326,6 +475,7 @@ struct QuickCaptureSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(isActivePreview ? RemColor.accent : .primary)
                 }
+                .disabled(viewModel.isSaving)
                 .hoverEffect(.highlight)
                 .help("\(a11yLabel) (⌘P)")
                 .accessibilityLabel(a11yLabel)
@@ -334,14 +484,14 @@ struct QuickCaptureSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(viewModel.isSaving ? "Saving…" : "Save") {
-                    showFormatPanel = false
+                    viewModel.isFormatPanelPresented = false
                     Task {
-                        let shouldDismiss = await viewModel.save(
+                        let outcome = await viewModel.save(
                             addAnother: false,
                             appState: appState,
                             onSaved: onSaved
                         )
-                        if shouldDismiss { dismiss() }
+                        if outcome == .dismiss { dismiss() }
                     }
                 }
                 .fontWeight(.semibold)
@@ -372,7 +522,11 @@ struct QuickCaptureSheet: View {
     @ViewBuilder
     private var captureKeyboardShortcuts: some View {
         Group {
-            if !viewModel.showDeleteConfirm && !viewModel.showDiscardConfirm {
+            if !viewModel.isSaving
+                && !viewModel.showDeleteConfirm
+                && !viewModel.showDiscardConfirm
+                && !showOcclusionDiscardConfirm
+            {
                 if let occState = viewModel.occlusionEditorState {
                     Button("Undo") { occState.undo() }
                         .keyboardShortcut("z", modifiers: .command)
@@ -394,6 +548,13 @@ struct QuickCaptureSheet: View {
                             .keyboardShortcut("g", modifiers: [])
                     }
                 } else {
+                    if viewModel.isFormatPanelPresented {
+                        Button("Close formatting") {
+                            viewModel.isFormatPanelPresented = false
+                        }
+                        .keyboardShortcut(.escape, modifiers: [])
+                    }
+
                     if !viewModel.isEditing && viewModel.canSave {
                         Button("Save and add another") {
                             saveAndAddAnother()
@@ -401,7 +562,7 @@ struct QuickCaptureSheet: View {
                         .keyboardShortcut(.return, modifiers: [.command, .shift])
                     }
 
-                    if !viewModel.isFullPreview && viewModel.activeEditorField != nil {
+                    if !viewModel.isFullPreview && viewModel.effectiveEditorField != nil {
                         Button("Undo") { viewModel.performUndo() }
                             .keyboardShortcut("z", modifiers: .command)
                             .disabled(!viewModel.activeCanUndo)
@@ -422,7 +583,7 @@ struct QuickCaptureSheet: View {
                             .keyboardShortcut("x", modifiers: [.command, .shift])
                         Button("Inline math") { viewModel.applyFormat(.inlineMath) }
                             .keyboardShortcut("m", modifiers: [.command, .shift])
-                        if viewModel.activeEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote {
+                        if viewModel.effectiveEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote {
                             Button("Cloze deletion") {
                                 viewModel.insertNextCloze()
                             }
@@ -535,13 +696,16 @@ struct QuickCaptureSheet: View {
                 appState: appState,
                 compactHeight: compactHeight,
                 isOcclusionHeaderFocused: $isOcclusionHeaderFocused,
+                onPrepareFrontFocus: {
+                    isTagFieldFocused = false
+                },
                 onOpenOcclusion: { doc in
                     dismissKeyboard()
                     viewModel.openInSheetOcclusion(doc: doc)
                     postVoiceOverAnnouncement("Editing occlusion masks")
                 },
                 onStartNewOcclusion: {
-                    viewModel.showOcclusionPhotoPicker = true
+                    presentModalAction(.occlusionPhotoPicker)
                 }
             )
 
@@ -565,7 +729,7 @@ struct QuickCaptureSheet: View {
                     }
                 },
                 onRequestDelete: {
-                    viewModel.showDeleteConfirm = true
+                    presentModalAction(.deleteConfirm)
                 }
             )
         }
@@ -625,7 +789,7 @@ struct QuickCaptureSheet: View {
             RemUnifiedCapsuleToolbar(
                 metrics: viewportMetrics,
                 accessibilityLabel: "Editor toolbar",
-                centerScrollsOnCompact: false
+                centerScrollsOnCompact: shouldScrollCompactCardCenter
             ) {
                 leadingUndoRedoCluster
             } center: {
@@ -643,14 +807,14 @@ struct QuickCaptureSheet: View {
     @ViewBuilder
     private var leadingUndoRedoCluster: some View {
         let showRedo = viewportMetrics.isRegularWidth || viewModel.activeCanRedo
-        HStack(spacing: viewportMetrics.isNarrowSlideOver ? 0 : 2) {
+        HStack(spacing: useTightToolbarIcons ? 0 : 2) {
             RemToolbarIconButton(
                 systemName: "arrow.uturn.backward",
                 label: "Undo",
                 tooltip: "Undo (⌘Z)",
                 isDisabled: !viewModel.activeCanUndo,
                 barHeight: viewportMetrics.barHeight,
-                compact: viewportMetrics.isNarrowSlideOver
+                compact: useTightToolbarIcons
             ) {
                 viewModel.performUndo()
             }
@@ -662,7 +826,7 @@ struct QuickCaptureSheet: View {
                     tooltip: "Redo (⌘⇧Z)",
                     isDisabled: !viewModel.activeCanRedo,
                     barHeight: viewportMetrics.barHeight,
-                    compact: viewportMetrics.isNarrowSlideOver
+                    compact: useTightToolbarIcons
                 ) {
                     viewModel.performRedo()
                 }
@@ -676,38 +840,39 @@ struct QuickCaptureSheet: View {
 
     private var insertMediaMenu: some View {
         let showOcclusionOption = Self.canShowImageOcclusionInMediaMenu(
-            activeEditorField: effectiveEditorField,
+            activeEditorField: viewModel.effectiveEditorField,
             isEditing: viewModel.isEditing,
-            isOcclusionNote: viewModel.isOcclusionNote
+            isOcclusionNote: viewModel.isOcclusionNote,
+            isClozeNote: viewModel.isClozeNote
         )
         return Menu {
             Button {
-                viewModel.pendingMediaTargetField = viewModel.activeEditorField ?? viewModel.lastActiveField
-                viewModel.showPhotoPicker = true
+                viewModel.pendingMediaTargetField = viewModel.effectiveEditorField ?? viewModel.lastActiveField
+                presentModalAction(.photoPicker)
             } label: {
                 Label("Attach Photo", systemImage: "photo")
             }
 
             if showOcclusionOption {
                 Button {
-                    viewModel.showOcclusionPhotoPicker = true
+                    presentModalAction(.occlusionPhotoPicker)
                 } label: {
                     Label("Image Occlusion…", systemImage: "rectangle.dashed")
                 }
             }
 
             Button {
-                viewModel.pendingMediaTargetField = viewModel.activeEditorField ?? viewModel.lastActiveField
-                viewModel.showAudioImporter = true
+                viewModel.pendingMediaTargetField = viewModel.effectiveEditorField ?? viewModel.lastActiveField
+                presentModalAction(.audioImporter)
             } label: {
                 Label("Attach Audio…", systemImage: "waveform")
             }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: viewportMetrics.isNarrowSlideOver ? 15 : 16, weight: .semibold))
+                .font(.system(size: useTightToolbarIcons ? 15 : 16, weight: .semibold))
                 .foregroundStyle(RemColor.text)
-                .frame(width: viewportMetrics.isNarrowSlideOver ? 32 : 34, height: min(32, max(28, viewportMetrics.barHeight - 8)))
-                .frame(minWidth: viewportMetrics.isNarrowSlideOver ? 38 : 40, minHeight: max(viewportMetrics.barHeight, 38))
+                .frame(width: useTightToolbarIcons ? 32 : 34, height: min(32, max(28, viewportMetrics.barHeight - 8)))
+                .frame(minWidth: useTightToolbarIcons ? 38 : 40, minHeight: max(viewportMetrics.barHeight, 38))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -721,24 +886,28 @@ struct QuickCaptureSheet: View {
 
     @ViewBuilder
     private func formatPanelButton(isRegular: Bool) -> some View {
-        let marks = viewModel.activeController?.activeMarks ?? []
+        let marks = viewModel.effectiveController?.activeMarks ?? []
         let hasExtendedMark = marks.contains(.heading)
             || marks.contains(.blockquote)
             || marks.contains(.orderedList)
             || marks.contains(.inlineMath)
             || marks.contains(.strikethrough)
-        let isActive = showFormatPanel
+        let isActive = viewModel.isFormatPanelPresented
             || viewModel.hasUserTextSelection
             || (isRegular && hasExtendedMark)
-        let compact = !isRegular && viewportMetrics.isNarrowSlideOver
+        let compact = !isRegular && useTightToolbarIcons
         let visualHeight = min(32, max(28, viewportMetrics.barHeight - 8))
 
         let button = Button {
+            let willOpen = !viewModel.isFormatPanelPresented
+            if willOpen && !isRegular {
+                resignEditorFocus()
+            }
             if reduceMotion {
-                showFormatPanel.toggle()
+                viewModel.isFormatPanelPresented = willOpen
             } else {
                 withAnimation(.snappy(duration: 0.2)) {
-                    showFormatPanel.toggle()
+                    viewModel.isFormatPanelPresented = willOpen
                 }
             }
         } label: {
@@ -773,7 +942,7 @@ struct QuickCaptureSheet: View {
             button
                 .popover(isPresented: regularFormatPanelBinding, arrowEdge: .bottom) {
                     CardEditorFormatPanel(viewModel: viewModel) {
-                        showFormatPanel = false
+                        viewModel.isFormatPanelPresented = false
                     }
                     .frame(width: 340)
                     .presentationCompactAdaptation(.popover)
@@ -787,10 +956,10 @@ struct QuickCaptureSheet: View {
     private func regularCardCenterContent(scrollProxy: ScrollViewProxy) -> some View {
         insertMediaMenu
 
-        if effectiveEditorField != nil {
+        if viewModel.effectiveEditorField != nil {
             RemToolbarDivider()
             formattingButtonsRow(includeCodeBlock: true)
-            if effectiveEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote {
+            if viewModel.effectiveEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote {
                 clozeToolbarButton
             }
             formatPanelButton(isRegular: true)
@@ -802,13 +971,13 @@ struct QuickCaptureSheet: View {
         }
     }
 
-    /// Zero-scroll clean compact bar on iPhone: `Aa` Format Panel, Cloze, and Insert Media.
-    /// Falls back to horizontal scrolling only on narrow Slide Over (< 360pt) or AX Dynamic Type.
+    /// Clean compact bar on iPhone: `Aa` Format Panel, Cloze, and Insert Media.
+    /// Distributes evenly when room permits; scrolls smoothly on tight widths or `.xLarge`+ Dynamic Type.
     @ViewBuilder
     private var compactCardCenterContent: some View {
-        let showFormat = effectiveEditorField != nil
-        let showCloze = effectiveEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote
-        let distributeEvenly = !viewportMetrics.isNarrowSlideOver && !dynamicTypeSize.isAccessibilitySize
+        let showFormat = viewModel.effectiveEditorField != nil
+        let showCloze = viewModel.effectiveEditorField == .front && viewModel.canInsertCloze && !viewModel.isOcclusionNote
+        let distributeEvenly = !shouldScrollCompactCardCenter
 
         if distributeEvenly {
             Spacer(minLength: 0)
@@ -837,8 +1006,8 @@ struct QuickCaptureSheet: View {
 
     @ViewBuilder
     private func formattingButtonsRow(includeCodeBlock: Bool) -> some View {
-        let marks = viewModel.activeController?.activeMarks ?? []
-        let compact = viewportMetrics.isNarrowSlideOver
+        let marks = viewModel.effectiveController?.activeMarks ?? []
+        let compact = useTightToolbarIcons
         let h = viewportMetrics.barHeight
 
         RemToolbarIconButton(
@@ -900,7 +1069,7 @@ struct QuickCaptureSheet: View {
     }
 
     private var clozeToolbarButton: some View {
-        let marks = viewModel.activeController?.activeMarks ?? []
+        let marks = viewModel.effectiveController?.activeMarks ?? []
         return RemToolbarIconButton(
             text: "[…]",
             monospaced: true,
@@ -909,7 +1078,7 @@ struct QuickCaptureSheet: View {
             isActive: marks.contains(.cloze),
             tint: RemColor.accent,
             barHeight: viewportMetrics.barHeight,
-            compact: viewportMetrics.isNarrowSlideOver
+            compact: useTightToolbarIcons
         ) {
             viewModel.insertNextCloze()
         }
@@ -917,9 +1086,9 @@ struct QuickCaptureSheet: View {
 
     @ViewBuilder
     private func fieldJumpPill(scrollProxy: ScrollViewProxy) -> some View {
-        if effectiveEditorField == .front {
+        if viewModel.effectiveEditorField == .front {
             RemToolbarPillButton(
-                title: viewportMetrics.isNarrowSlideOver ? nil : "Answer",
+                title: useCompactJumpIconOnly ? nil : "Answer",
                 systemImage: "arrow.down",
                 accessibilityLabel: "Jump to Answer",
                 tooltip: "Jump to Answer",
@@ -931,9 +1100,9 @@ struct QuickCaptureSheet: View {
                     scrollProxy.scrollTo("back", anchor: .top)
                 }
             }
-        } else if effectiveEditorField == .back && !viewModel.isOcclusionNote {
+        } else if viewModel.effectiveEditorField == .back && !viewModel.isOcclusionNote {
             RemToolbarPillButton(
-                title: viewportMetrics.isNarrowSlideOver ? nil : "Question",
+                title: useCompactJumpIconOnly ? nil : "Question",
                 systemImage: "arrow.up",
                 accessibilityLabel: "Jump to Question",
                 tooltip: "Jump to Question",
@@ -953,7 +1122,7 @@ struct QuickCaptureSheet: View {
         let showPinnedJump = !viewportMetrics.isRegularWidth && shouldShowFieldJump
         let showHideKb = keyboardObserver.isSoftwareKeyboardVisible
         if showPinnedJump || showHideKb {
-            HStack(spacing: 2) {
+            HStack(spacing: useTightToolbarIcons ? 0 : 2) {
                 RemToolbarDivider()
                 if showPinnedJump {
                     fieldJumpPill(scrollProxy: scrollProxy)
@@ -965,7 +1134,7 @@ struct QuickCaptureSheet: View {
                         tooltip: "Hide keyboard",
                         tint: RemColor.muted,
                         barHeight: viewportMetrics.barHeight,
-                        compact: viewportMetrics.isNarrowSlideOver
+                        compact: useTightToolbarIcons
                     ) {
                         dismissKeyboard()
                     }
@@ -1121,10 +1290,38 @@ struct QuickCaptureSheet: View {
 
     // MARK: - Actions
 
-    private func requestCancel() {
-        if viewModel.hasUnsavedChanges {
-            dismissKeyboard()
+    private func presentModalAction(_ action: PendingModalAction) {
+        if compactFormatPanelBinding.wrappedValue {
+            pendingModalAction = action
+            viewModel.isFormatPanelPresented = false
+        } else {
+            if viewModel.isFormatPanelPresented {
+                viewModel.isFormatPanelPresented = false
+            }
+            triggerModalAction(action)
+        }
+    }
+
+    private func triggerModalAction(_ action: PendingModalAction) {
+        switch action {
+        case .photoPicker:
+            viewModel.showPhotoPicker = true
+        case .occlusionPhotoPicker:
+            viewModel.showOcclusionPhotoPicker = true
+        case .audioImporter:
+            viewModel.showAudioImporter = true
+        case .deleteConfirm:
+            viewModel.showDeleteConfirm = true
+        case .discardConfirm:
             viewModel.showDiscardConfirm = true
+        }
+    }
+
+    private func requestCancel() {
+        guard !viewModel.isSaving else { return }
+        if viewModel.hasUnsavedChanges {
+            resignEditorFocus()
+            presentModalAction(.discardConfirm)
         } else {
             dismissKeyboard()
             dismiss()
@@ -1132,31 +1329,42 @@ struct QuickCaptureSheet: View {
     }
 
     private func saveAndAddAnother() {
-        showFormatPanel = false
+        viewModel.isFormatPanelPresented = false
         Task {
-            let shouldDismiss = await viewModel.save(
+            let outcome = await viewModel.save(
                 addAnother: true,
                 appState: appState,
                 onSaved: onSaved
             )
-            if shouldDismiss {
+            switch outcome {
+            case .dismiss:
                 dismiss()
-            } else {
+            case .savedAndReset:
+                guard isSheetVisible, !viewModel.isFullPreview else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    guard isSheetVisible, !viewModel.isFullPreview else { return }
                     viewModel.frontController.focus()
                 }
+            case .failed:
+                break
             }
         }
     }
 
-    private func dismissKeyboard() {
-        showFormatPanel = false
+    /// Resigns editor first responders without closing the Format Panel or clearing `lastActiveField`,
+    /// so compact Format Panel actions and Undo/Redo continue targeting the active card field.
+    private func resignEditorFocus() {
         viewModel.frontController.blur()
         viewModel.backController.blur()
         isOcclusionHeaderFocused = false
         isTagFieldFocused = false
         viewModel.activeEditorField = nil
         viewModel.hasTextSelection = false
+    }
+
+    private func dismissKeyboard() {
+        viewModel.isFormatPanelPresented = false
+        resignEditorFocus()
     }
 
     private func postVoiceOverAnnouncement(_ message: String) {

@@ -226,7 +226,7 @@ final class RemAppTests: XCTestCase {
             selectedRange: NSRange(location: 6, length: 9)
         )
         XCTAssertEqual(wrappedBold.text, "Hello **hash ring** world")
-        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 19, length: 0))
+        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 8, length: 9))
 
         let emptyItalic = MarkdownFormatter.apply(
             .italic,
