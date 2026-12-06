@@ -2,15 +2,25 @@ import {
   decodeBase64Url,
   decodeBase64UrlToString,
   encodeBase64Url,
+  isDevAuthEnabled,
   pkceS256Challenge,
   randomToken,
   sha256HexString,
   signHs256Jwt,
   timingSafeStringEqual,
   verifyHs256Jwt,
+  verifyJwtAccountExists,
 } from './auth'
 import { getUpgradeUrl, isSubscriptionRequired } from './entitlements'
-import { revokePolarSubscriptionForAccountDeletion } from './polar'
+import {
+  BodyTooLargeError,
+  InvalidContentTypeError,
+  isSafeHttpsUrl,
+  noStoreJson,
+  readFormParamsWithCap,
+  readJsonWithCap,
+} from './http'
+import { getPolarApiBase } from './polar'
 import type {
   AppleNativeAuthRequest,
   AuthProvidersResponse,
@@ -22,13 +32,35 @@ import type {
   TokenRefreshRequest,
 } from './types'
 
+export { verifyJwtAccountExists }
+
 const ACCESS_TOKEN_TTL_SEC = 15 * 60
 const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000
-/** Allow a same-device retry of a just-rotated refresh token within 60s (dropped response / wake / race). */
-export const REFRESH_ROTATION_GRACE_MS = 60 * 1000
+/** Allow a same-device retry of a just-rotated refresh token within 15s (dropped response / wake / race). */
+export const REFRESH_ROTATION_GRACE_MS = 15 * 1000
 const MAX_ACTIVE_FAMILY_TOKENS = 3
 const OAUTH_STATE_TTL_SEC = 10 * 60
 const OAUTH_CODE_TTL_MS = 2 * 60 * 1000
+const MAX_AUTH_BODY_BYTES = 64 * 1024
+
+const JWKS_MIN_TTL_SEC = 60
+const JWKS_MAX_TTL_SEC = 3600
+const JWKS_DEFAULT_TTL_SEC = 300
+const JWKS_UNKNOWN_KID_COOLDOWN_MS = 30 * 1000
+
+const OAUTH_STATE_COOKIE_NAME = 'rem_oauth_state'
+const ENC_TOKEN_PREFIX = 'enc:v1:'
+
+const ALLOWED_IDP_ERRORS = new Set([
+  'access_denied',
+  'temporarily_unavailable',
+  'invalid_request',
+  'unauthorized_client',
+  'unsupported_response_type',
+  'invalid_scope',
+  'server_error',
+  'user_cancelled_authorize',
+])
 
 const DEFAULT_GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const DEFAULT_GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -42,6 +74,25 @@ const DEFAULT_APPLE_REVOKE_URL = 'https://appleid.apple.com/auth/revoke'
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/
 const TEXT_ENCODER = new TextEncoder()
+const TEXT_DECODER = new TextDecoder()
+
+interface JwkKey extends JsonWebKey {
+  kid?: string
+  alg?: string
+  use?: string
+}
+
+interface JwksCacheEntry {
+  keys: JwkKey[]
+  expiresAtMs: number
+  lastUnknownKidFetchMs: number
+}
+
+const jwksCache = new Map<string, JwksCacheEntry>()
+
+export function resetJwksCache(): void {
+  jwksCache.clear()
+}
 
 export function isGoogleConfigured(env: Env): boolean {
   return Boolean(
@@ -76,11 +127,21 @@ function canSignAppleClientSecret(env: Env): boolean {
   return Boolean(env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY)
 }
 
+function resolveOAuthUrl(override: string | undefined, defaultUrl: string, env: Env): string {
+  const trimmed = override?.trim()
+  if (!trimmed) return defaultUrl
+  if (isSafeHttpsUrl(trimmed)) return trimmed
+  if (env.ALLOW_UNSAFE_TEST_OVERRIDES?.trim().toLowerCase() === 'true') {
+    return trimmed
+  }
+  throw new Error('unsafe_oauth_url_override')
+}
+
 export function getAuthProviders(env: Env): AuthProvidersResponse {
   return {
     google: isGoogleConfigured(env),
     apple: isAppleConfigured(env),
-    devToken: Boolean(env.DEV_AUTH_TOKEN && env.DEV_AUTH_TOKEN.length > 0),
+    devToken: isDevAuthEnabled(env),
     subscriptionRequired: isSubscriptionRequired(env),
     upgradeUrl: getUpgradeUrl(env),
   }
@@ -115,16 +176,103 @@ export function isAllowedClientRedirectUri(raw: string, requestOrigin?: string):
   return Number.isInteger(port) && port >= 1024 && port <= 65535
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
+async function readAuthJson<T>(
+  request: Request,
+): Promise<{ ok: true; body: T } | { ok: false; response: Response }> {
+  try {
+    const body = await readJsonWithCap<T>(request, MAX_AUTH_BODY_BYTES)
+    return { ok: true, body }
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return { ok: false, response: noStoreJson({ error: 'payload_too_large' }, 413) }
+    }
+    return { ok: false, response: noStoreJson({ error: 'invalid_json' }, 400) }
+  }
+}
+
+async function bestEffortCloseWebSockets(
+  env: Env,
+  userId: string,
+  reason: string,
+): Promise<void> {
+  if (!env.USER_SYNC) return
+  try {
+    const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId)) as unknown as {
+      closeWebSockets?: (reason?: string) => Promise<number>
+    }
+    if (typeof stub.closeWebSockets === 'function') {
+      await stub.closeWebSockets(reason)
+    }
+  } catch {
+    // Best-effort revocation of active WebSockets.
+  }
+}
+
+function signAccessJwt(
+  userId: string,
+  familyId: string,
+  nowSec: number,
+  jwtSecret: string,
+): Promise<string> {
+  return signHs256Jwt(
+    {
+      sub: userId,
+      typ: 'access',
+      fam: familyId,
+      iat: nowSec,
+      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
+    },
+    jwtSecret,
+  )
+}
+
+function extractVerifiedOidcEmail(claims: Record<string, unknown>): {
+  email: string | null
+  emailVerified: boolean
+} {
+  const verified = claims.email_verified === true || claims.email_verified === 'true'
+  if (verified && typeof claims.email === 'string' && claims.email.trim().length > 0) {
+    return { email: claims.email.trim(), emailVerified: true }
+  }
+  return { email: null, emailVerified: false }
+}
+
+function getCookieValue(request: Request, name: string): string | null {
+  const header = request.headers.get('Cookie')
+  if (!header) return null
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=')
+    if (eqIdx === -1) continue
+    const k = part.slice(0, eqIdx).trim()
+    if (k === name) {
+      return part.slice(eqIdx + 1).trim()
+    }
+  }
+  return null
+}
+
+function buildOAuthStateCookie(
+  stateId: string,
+  provider: OAuthProvider,
+  isHttps: boolean,
+): string {
+  // Apple uses cross-site `response_mode=form_post`, which requires `SameSite=None; Secure` on HTTPS
+  // for browsers that permit third-party cookies; Google uses top-level GET (`SameSite=Lax`).
+  const sameSite = provider === 'apple' && isHttps ? 'None' : 'Lax'
+  const securePart = isHttps ? '; Secure' : ''
+  return `${OAUTH_STATE_COOKIE_NAME}=${stateId}; HttpOnly; Path=/v1/auth/; Max-Age=${OAUTH_STATE_TTL_SEC}; SameSite=${sameSite}${securePart}`
+}
+
+function buildClearOAuthStateCookie(provider: OAuthProvider, isHttps: boolean): string {
+  const sameSite = provider === 'apple' && isHttps ? 'None' : 'Lax'
+  const securePart = isHttps ? '; Secure' : ''
+  return `${OAUTH_STATE_COOKIE_NAME}=; HttpOnly; Path=/v1/auth/; Max-Age=0; SameSite=${sameSite}${securePart}`
 }
 
 function redirectToClient(
   redirectUri: string,
   params: Record<string, string | undefined>,
+  extraHeaders?: Record<string, string>,
 ): Response {
   const url = new URL(redirectUri)
   for (const [k, v] of Object.entries(params)) {
@@ -137,6 +285,8 @@ function redirectToClient(
     headers: {
       Location: url.toString(),
       'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      ...extraHeaders,
     },
   })
 }
@@ -150,6 +300,73 @@ function serverCallbackUrl(requestUrl: URL, provider: OAuthProvider): string {
   return `${requestUrl.origin}/v1/auth/${provider}/callback`
 }
 
+async function deriveTokenAesKey(secret: string): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    TEXT_ENCODER.encode(`rem:apple-refresh-token:v1:${secret}`),
+  )
+  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ])
+}
+
+async function encryptProviderRefreshToken(env: Env, plaintext: string): Promise<string> {
+  const secret = env.APPLE_TOKEN_ENCRYPTION_KEY?.trim() || env.JWT_SECRET?.trim()
+  if (!secret) {
+    throw new Error('missing_token_encryption_key')
+  }
+  const key = await deriveTokenAesKey(secret)
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    TEXT_ENCODER.encode(plaintext),
+  )
+  return `${ENC_TOKEN_PREFIX}${encodeBase64Url(iv)}:${encodeBase64Url(new Uint8Array(ct))}`
+}
+
+async function decryptProviderRefreshToken(env: Env, stored: string): Promise<string | null> {
+  if (!stored.startsWith(ENC_TOKEN_PREFIX)) {
+    // Backwards-compatible fallback for legacy plaintext rows created before encryption at rest.
+    return stored
+  }
+  const body = stored.slice(ENC_TOKEN_PREFIX.length)
+  const colonIdx = body.indexOf(':')
+  if (colonIdx === -1) return null
+  const ivB64 = body.slice(0, colonIdx)
+  const ctB64 = body.slice(colonIdx + 1)
+  if (!ivB64 || !ctB64 || ctB64.includes(':')) return null
+
+  let iv: Uint8Array
+  let ct: Uint8Array
+  try {
+    iv = decodeBase64Url(ivB64)
+    ct = decodeBase64Url(ctB64)
+  } catch {
+    return null
+  }
+  if (iv.byteLength !== 12 || ct.byteLength === 0) return null
+
+  const candidateSecrets = [
+    env.APPLE_TOKEN_ENCRYPTION_KEY?.trim(),
+    env.JWT_SECRET?.trim(),
+  ].filter((s, idx, arr): s is string => Boolean(s && s.length > 0 && arr.indexOf(s) === idx))
+
+  for (const secret of candidateSecrets) {
+    try {
+      const key = await deriveTokenAesKey(secret)
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
+      return TEXT_DECODER.decode(pt)
+    } catch {
+      // Try next fallback key if available.
+    }
+  }
+  console.error('[oauth] failed to decrypt stored provider_refresh_token')
+  return null
+}
+
 export async function handleOAuthStart(
   request: Request,
   env: Env,
@@ -157,36 +374,57 @@ export async function handleOAuthStart(
 ): Promise<Response> {
   const provider = parseProvider(rawProvider)
   if (!provider) {
-    return jsonResponse({ error: 'unsupported_provider' }, 404)
+    return noStoreJson({ error: 'unsupported_provider' }, 404)
   }
   if (provider === 'google' && !isGoogleConfigured(env)) {
-    return jsonResponse({ error: 'provider_not_configured' }, 503)
+    return noStoreJson({ error: 'provider_not_configured' }, 503)
   }
   if (provider === 'apple' && !isAppleConfigured(env)) {
-    return jsonResponse({ error: 'provider_not_configured' }, 503)
+    return noStoreJson({ error: 'provider_not_configured' }, 503)
   }
 
   const url = new URL(request.url)
   const redirectUri = url.searchParams.get('redirect_uri') ?? ''
   const codeChallenge = url.searchParams.get('code_challenge') ?? ''
   const method = url.searchParams.get('code_challenge_method') ?? 'S256'
-  const clientState = url.searchParams.get('state') ?? undefined
+  const clientState = (url.searchParams.get('state') ?? '').trim()
 
   if (!isAllowedClientRedirectUri(redirectUri, url.origin)) {
-    return jsonResponse({ error: 'invalid_redirect_uri' }, 400)
+    return noStoreJson({ error: 'invalid_redirect_uri' }, 400)
   }
   if (method !== 'S256' || !PKCE_CHALLENGE_RE.test(codeChallenge)) {
-    return jsonResponse({ error: 'invalid_pkce_challenge' }, 400)
+    return noStoreJson({ error: 'invalid_pkce_challenge' }, 400)
   }
-  if (clientState !== undefined && clientState.length > 256) {
-    return jsonResponse({ error: 'invalid_state' }, 400)
+  if (clientState.length === 0 || clientState.length > 256) {
+    return noStoreJson({ error: 'invalid_state' }, 400)
+  }
+
+  let baseAuthUrl: string
+  try {
+    baseAuthUrl =
+      provider === 'google'
+        ? resolveOAuthUrl(env.GOOGLE_AUTH_URL, DEFAULT_GOOGLE_AUTH_URL, env)
+        : resolveOAuthUrl(env.APPLE_AUTH_URL, DEFAULT_APPLE_AUTH_URL, env)
+  } catch (err) {
+    console.error('[oauth] invalid auth URL configuration:', err)
+    return noStoreJson({ error: 'provider_not_configured' }, 503)
   }
 
   const nonce = randomToken(16)
-  const nowSec = Math.floor(Date.now() / 1000)
+  const stateId = randomToken(24)
+  const nowMs = Date.now()
+  const nowSec = Math.floor(nowMs / 1000)
+
+  await env.DB!.prepare(
+    'INSERT INTO oauth_states(state_id, created_at, expires_at) VALUES (?1, ?2, ?3)',
+  )
+    .bind(stateId, nowMs, nowMs + OAUTH_STATE_TTL_SEC * 1000)
+    .run()
+
   const stateToken = await signHs256Jwt(
     {
       typ: 'oauth_state',
+      jti: stateId,
       provider,
       redirectUri,
       codeChallenge,
@@ -198,8 +436,11 @@ export async function handleOAuthStart(
   )
 
   const callbackUrl = serverCallbackUrl(url, provider)
+  const isHttps = url.protocol === 'https:'
+  const stateCookie = buildOAuthStateCookie(stateId, provider, isHttps)
+
   if (provider === 'google') {
-    const authUrl = new URL(env.GOOGLE_AUTH_URL ?? DEFAULT_GOOGLE_AUTH_URL)
+    const authUrl = new URL(baseAuthUrl)
     authUrl.searchParams.set('client_id', env.GOOGLE_CLIENT_ID!)
     authUrl.searchParams.set('redirect_uri', callbackUrl)
     authUrl.searchParams.set('response_type', 'code')
@@ -209,11 +450,16 @@ export async function handleOAuthStart(
     authUrl.searchParams.set('prompt', 'select_account')
     return new Response(null, {
       status: 302,
-      headers: { Location: authUrl.toString(), 'Cache-Control': 'no-store' },
+      headers: {
+        Location: authUrl.toString(),
+        'Cache-Control': 'no-store',
+        Pragma: 'no-cache',
+        'Set-Cookie': stateCookie,
+      },
     })
   }
 
-  const authUrl = new URL(env.APPLE_AUTH_URL ?? DEFAULT_APPLE_AUTH_URL)
+  const authUrl = new URL(baseAuthUrl)
   authUrl.searchParams.set('client_id', env.APPLE_CLIENT_ID!)
   authUrl.searchParams.set('redirect_uri', callbackUrl)
   authUrl.searchParams.set('response_type', 'code')
@@ -223,7 +469,12 @@ export async function handleOAuthStart(
   authUrl.searchParams.set('nonce', nonce)
   return new Response(null, {
     status: 302,
-    headers: { Location: authUrl.toString(), 'Cache-Control': 'no-store' },
+    headers: {
+      Location: authUrl.toString(),
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'Set-Cookie': stateCookie,
+    },
   })
 }
 
@@ -234,34 +485,35 @@ export async function handleOAuthCallback(
 ): Promise<Response> {
   const provider = parseProvider(rawProvider)
   if (!provider) {
-    return jsonResponse({ error: 'unsupported_provider' }, 404)
+    return noStoreJson({ error: 'unsupported_provider' }, 404)
   }
   if (!env.DB || !env.JWT_SECRET) {
-    return jsonResponse({ error: 'auth_not_configured' }, 503)
+    return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
   const url = new URL(request.url)
+  const isHttps = url.protocol === 'https:'
+  const clearCookieHeader = { 'Set-Cookie': buildClearOAuthStateCookie(provider, isHttps) }
   let code = ''
   let state = ''
   let idpError = ''
-  let appleUserEmail: string | null = null
 
   if (request.method === 'POST') {
-    const form = await request.formData()
-    code = String(form.get('code') ?? '')
-    state = String(form.get('state') ?? '')
-    idpError = String(form.get('error') ?? '')
-    const userJson = form.get('user')
-    if (typeof userJson === 'string' && userJson.length > 0) {
-      try {
-        const parsed = JSON.parse(userJson) as { email?: unknown }
-        if (typeof parsed.email === 'string' && parsed.email.length > 0) {
-          appleUserEmail = parsed.email
-        }
-      } catch {
-        // Ignore malformed optional Apple user payload.
+    let form: URLSearchParams
+    try {
+      form = await readFormParamsWithCap(request, MAX_AUTH_BODY_BYTES)
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return noStoreJson({ error: 'payload_too_large' }, 413)
       }
+      if (err instanceof InvalidContentTypeError) {
+        return noStoreJson({ error: 'invalid_content_type' }, 400)
+      }
+      return noStoreJson({ error: 'invalid_request' }, 400)
     }
+    code = form.get('code') ?? ''
+    state = form.get('state') ?? ''
+    idpError = form.get('error') ?? ''
   } else {
     code = url.searchParams.get('code') ?? ''
     state = url.searchParams.get('state') ?? ''
@@ -272,48 +524,86 @@ export async function handleOAuthCallback(
   if (
     !statePayload ||
     statePayload.typ !== 'oauth_state' ||
+    typeof statePayload.jti !== 'string' ||
+    statePayload.jti.length === 0 ||
     statePayload.provider !== provider ||
     typeof statePayload.redirectUri !== 'string' ||
     !isAllowedClientRedirectUri(statePayload.redirectUri, url.origin) ||
     typeof statePayload.codeChallenge !== 'string' ||
-    typeof statePayload.nonce !== 'string'
+    typeof statePayload.nonce !== 'string' ||
+    typeof statePayload.clientState !== 'string' ||
+    statePayload.clientState.length === 0
   ) {
-    return jsonResponse({ error: 'invalid_oauth_state' }, 400)
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
+  }
+
+  // Defense-in-depth browser cookie binding: when the browser sends the `rem_oauth_state` cookie
+  // issued on `/start`, require an exact match with the signed `state` JWT's `jti`.
+  // When absent (e.g. strict third-party cookie blocking on Apple's cross-site `form_post` or
+  // cookie-less native/test flows), single-use D1 `oauth_states` + mandatory PKCE S256 + client
+  // `state` still enforce CSRF and replay protection.
+  const stateCookie = getCookieValue(request, OAUTH_STATE_COOKIE_NAME)
+  if (stateCookie !== null && !timingSafeStringEqual(stateCookie, statePayload.jti)) {
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
+  }
+
+  // Atomically consume the single-use OAuth state transaction in D1 before any IdP token calls.
+  const consumed = await env.DB.prepare(
+    'DELETE FROM oauth_states WHERE state_id = ?1 AND expires_at > ?2 RETURNING state_id',
+  )
+    .bind(statePayload.jti, Date.now())
+    .first<{ state_id: string }>()
+  if (!consumed) {
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
   }
 
   const clientRedirectUri = statePayload.redirectUri
-  const clientState =
-    typeof statePayload.clientState === 'string' ? statePayload.clientState : undefined
+  const clientState = statePayload.clientState
 
   if (idpError) {
-    return redirectToClient(clientRedirectUri, { error: idpError, state: clientState })
+    const sanitizedError = ALLOWED_IDP_ERRORS.has(idpError) ? idpError : 'provider_error'
+    return redirectToClient(
+      clientRedirectUri,
+      { error: sanitizedError, state: clientState },
+      clearCookieHeader,
+    )
   }
   if (!code) {
-    return redirectToClient(clientRedirectUri, { error: 'missing_code', state: clientState })
+    return redirectToClient(
+      clientRedirectUri,
+      { error: 'missing_code', state: clientState },
+      clearCookieHeader,
+    )
   }
 
   const callbackUrl = serverCallbackUrl(url, provider)
-  let identity: { sub: string; email: string | null; refreshToken?: string | null }
+  let identity: {
+    sub: string
+    email: string | null
+    emailVerified: boolean
+    refreshToken?: string | null
+  }
   try {
     identity =
       provider === 'google'
         ? await exchangeGoogleCode(env, code, callbackUrl, statePayload.nonce)
-        : await exchangeAppleCode(env, code, callbackUrl, statePayload.nonce, appleUserEmail)
+        : await exchangeAppleCode(env, code, callbackUrl, statePayload.nonce)
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'oauth_exchange_failed'
-    return redirectToClient(clientRedirectUri, {
-      error: 'oauth_exchange_failed',
-      error_description: reason,
-      state: clientState,
-    })
+    console.error(`[oauth] ${provider} callback code exchange failed:`, err)
+    return redirectToClient(
+      clientRedirectUri,
+      { error: 'oauth_failed', state: clientState },
+      clearCookieHeader,
+    )
   }
 
   const now = Date.now()
   const userId = await upsertOAuthUser(
-    env.DB,
+    env,
     provider,
     identity.sub,
     identity.email,
+    identity.emailVerified,
     now,
     identity.refreshToken ?? null,
   )
@@ -337,20 +627,21 @@ export async function handleOAuthCallback(
     )
     .run()
 
-  return redirectToClient(clientRedirectUri, { code: oneTimeCode, state: clientState })
+  return redirectToClient(
+    clientRedirectUri,
+    { code: oneTimeCode, state: clientState },
+    clearCookieHeader,
+  )
 }
 
 export async function handleTokenExchange(request: Request, env: Env): Promise<Response> {
   if (!env.DB || !env.JWT_SECRET) {
-    return jsonResponse({ error: 'auth_not_configured' }, 503)
+    return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
-  let body: TokenExchangeRequest
-  try {
-    body = (await request.json()) as TokenExchangeRequest
-  } catch {
-    return jsonResponse({ error: 'invalid_json' }, 400)
-  }
+  const parsed = await readAuthJson<TokenExchangeRequest>(request)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.body
 
   const requestOrigin = new URL(request.url).origin
   if (
@@ -362,7 +653,7 @@ export async function handleTokenExchange(request: Request, env: Env): Promise<R
     typeof body.redirectUri !== 'string' ||
     !isAllowedClientRedirectUri(body.redirectUri, requestOrigin)
   ) {
-    return jsonResponse({ error: 'invalid_request' }, 400)
+    return noStoreJson({ error: 'invalid_request' }, 400)
   }
 
   const codeHash = await sha256HexString(body.code)
@@ -382,27 +673,27 @@ export async function handleTokenExchange(request: Request, env: Env): Promise<R
     }>()
 
   if (!row) {
-    return jsonResponse({ error: 'invalid_code' }, 401)
+    return noStoreJson({ error: 'invalid_code' }, 401)
   }
 
   const deleted = await env.DB.prepare('DELETE FROM oauth_codes WHERE code_hash = ?1')
     .bind(codeHash)
     .run()
   if ((deleted.meta.changes ?? 0) !== 1) {
-    return jsonResponse({ error: 'invalid_code' }, 401)
+    return noStoreJson({ error: 'invalid_code' }, 401)
   }
 
   const now = Date.now()
   if (row.expires_at <= now) {
-    return jsonResponse({ error: 'code_expired' }, 401)
+    return noStoreJson({ error: 'code_expired' }, 401)
   }
   if (row.redirect_uri !== body.redirectUri) {
-    return jsonResponse({ error: 'redirect_uri_mismatch' }, 401)
+    return noStoreJson({ error: 'redirect_uri_mismatch' }, 401)
   }
 
   const computedChallenge = await pkceS256Challenge(body.codeVerifier)
   if (!timingSafeStringEqual(computedChallenge, row.code_challenge)) {
-    return jsonResponse({ error: 'invalid_pkce_verifier' }, 401)
+    return noStoreJson({ error: 'invalid_pkce_verifier' }, 401)
   }
 
   const deviceId = normalizeDeviceId(body.deviceId)
@@ -426,29 +717,34 @@ export async function handleTokenExchange(request: Request, env: Env): Promise<R
       provider: row.provider,
     },
   }
-  return jsonResponse(response)
+  return noStoreJson(response)
 }
 
 export async function handleAppleNativeAuth(request: Request, env: Env): Promise<Response> {
   if (!env.DB || !env.JWT_SECRET) {
-    return jsonResponse({ error: 'auth_not_configured' }, 503)
+    return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
   const nativeClientId = getAppleNativeClientId(env)
   if (!nativeClientId) {
-    return jsonResponse({ error: 'provider_not_configured' }, 503)
+    return noStoreJson({ error: 'provider_not_configured' }, 503)
   }
 
-  let body: AppleNativeAuthRequest
-  try {
-    body = (await request.json()) as AppleNativeAuthRequest
-  } catch {
-    return jsonResponse({ error: 'invalid_json' }, 400)
-  }
+  const parsed = await readAuthJson<AppleNativeAuthRequest>(request)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.body
 
   const identityToken = typeof body?.identityToken === 'string' ? body.identityToken.trim() : ''
   const rawNonce = typeof body?.nonce === 'string' ? body.nonce.trim() : ''
   if (!identityToken || rawNonce.length < 16 || rawNonce.length > 256) {
-    return jsonResponse({ error: 'invalid_request' }, 400)
+    return noStoreJson({ error: 'invalid_request' }, 400)
+  }
+
+  let appleJwksUrl: string
+  try {
+    appleJwksUrl = resolveOAuthUrl(env.APPLE_JWKS_URL, DEFAULT_APPLE_JWKS_URL, env)
+  } catch (err) {
+    console.error('[oauth] invalid apple JWKS URL configuration:', err)
+    return noStoreJson({ error: 'provider_not_configured' }, 503)
   }
 
   const expectedNonce = await sha256HexString(rawNonce)
@@ -456,29 +752,41 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
   try {
     claims = await verifyOidcIdToken({
       idToken: identityToken,
-      jwksUrl: env.APPLE_JWKS_URL ?? DEFAULT_APPLE_JWKS_URL,
+      jwksUrl: appleJwksUrl,
       allowedIssuers: ['https://appleid.apple.com'],
       expectedAudience: nativeClientId,
       expectedNonce,
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'invalid_identity_token'
-    return jsonResponse({ error: 'invalid_identity_token', message }, 401)
+    console.error('[oauth] apple native identityToken verification failed:', err)
+    return noStoreJson({ error: 'invalid_identity_token' }, 401)
   }
 
+  // Single-use replay protection for native Apple sign-in keyed on canonical verified (sub, nonce)
+  // rather than raw JWT encoding so base64url/ECDSA signature malleability cannot bypass replay checks.
   const sub = String(claims.sub)
-  const fallbackEmail =
-    typeof body.email === 'string' && body.email.trim().length > 0 ? body.email.trim() : null
-  const email =
-    typeof claims.email === 'string' && claims.email.length > 0 ? claims.email : fallbackEmail
+  const replayKeyHash = await sha256HexString(`apple_native:${sub}:${expectedNonce}`)
+  const tokenExpiresAtMs = Math.floor(Number(claims.exp)) * 1000
+  const consumeRes = await env.DB.prepare(
+    'INSERT OR IGNORE INTO consumed_apple_tokens(token_hash, expires_at) VALUES (?1, ?2)',
+  )
+    .bind(replayKeyHash, tokenExpiresAtMs)
+    .run()
+  if ((consumeRes.meta.changes ?? 0) !== 1) {
+    return noStoreJson({ error: 'token_replayed' }, 401)
+  }
+
+  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
 
   // Exchange native authorizationCode (when provided) to capture Apple's refresh_token
   // for Guideline 5.1.1(v) token revocation during DELETE /v1/account.
+  // Verify the returned id_token cryptographically and bind its `sub` to `claims.sub`.
   let refreshToken: string | null = null
   const authCode =
     typeof body.authorizationCode === 'string' ? body.authorizationCode.trim() : ''
   if (authCode.length > 0 && canSignAppleClientSecret(env)) {
     try {
+      const appleTokenUrl = resolveOAuthUrl(env.APPLE_TOKEN_URL, DEFAULT_APPLE_TOKEN_URL, env)
       const clientSecret = await signAppleClientSecret(env, nativeClientId)
       const form = new URLSearchParams({
         code: authCode,
@@ -486,24 +794,41 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
         client_secret: clientSecret,
         grant_type: 'authorization_code',
       })
-      const resp = await fetch(env.APPLE_TOKEN_URL ?? DEFAULT_APPLE_TOKEN_URL, {
+      const resp = await fetch(appleTokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: form.toString(),
       })
       if (resp.ok) {
-        const data = (await resp.json()) as { refresh_token?: unknown }
-        if (typeof data.refresh_token === 'string' && data.refresh_token.length > 0) {
-          refreshToken = data.refresh_token
+        const data = (await resp.json()) as { id_token?: unknown; refresh_token?: unknown }
+        if (
+          typeof data.id_token === 'string' &&
+          data.id_token.length > 0 &&
+          typeof data.refresh_token === 'string' &&
+          data.refresh_token.length > 0
+        ) {
+          const exchangedClaims = await verifyOidcIdToken({
+            idToken: data.id_token,
+            jwksUrl: appleJwksUrl,
+            allowedIssuers: ['https://appleid.apple.com'],
+            expectedAudience: nativeClientId,
+            requireNonce: false,
+          })
+          if (String(exchangedClaims.sub) === sub) {
+            refreshToken = data.refresh_token
+          } else {
+            console.error('[oauth] apple native authorizationCode id_token sub mismatch')
+          }
         }
       }
-    } catch {
+    } catch (err) {
       // Identity token is already cryptographically verified; don't fail sign-in on transient token fetch error.
+      console.error('[oauth] apple native authorizationCode exchange failed:', err)
     }
   }
 
   const now = Date.now()
-  const userId = await upsertOAuthUser(env.DB, 'apple', sub, email, now, refreshToken)
+  const userId = await upsertOAuthUser(env, 'apple', sub, email, emailVerified, now, refreshToken)
   const deviceId = normalizeDeviceId(body.deviceId)
   const familyId = `fam_${randomToken(16)}`
   const tokens = await issueSessionTokens(
@@ -525,22 +850,19 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
       provider: 'apple',
     },
   }
-  return jsonResponse(response)
+  return noStoreJson(response)
 }
 
 export async function handleTokenRefresh(request: Request, env: Env): Promise<Response> {
   if (!env.DB || !env.JWT_SECRET) {
-    return jsonResponse({ error: 'auth_not_configured' }, 503)
+    return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
-  let body: TokenRefreshRequest
-  try {
-    body = (await request.json()) as TokenRefreshRequest
-  } catch {
-    return jsonResponse({ error: 'invalid_json' }, 400)
-  }
+  const parsed = await readAuthJson<TokenRefreshRequest>(request)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.body
   if (!body || typeof body.refreshToken !== 'string' || body.refreshToken.length === 0) {
-    return jsonResponse({ error: 'invalid_request' }, 400)
+    return noStoreJson({ error: 'invalid_request' }, 400)
   }
 
   const tokenHash = await sha256HexString(body.refreshToken)
@@ -559,19 +881,19 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     }>()
 
   if (!row) {
-    return jsonResponse({ error: 'invalid_refresh_token' }, 401)
+    return noStoreJson({ error: 'invalid_refresh_token' }, 401)
   }
 
   const now = Date.now()
   if (row.expires_at <= now) {
-    return jsonResponse({ error: 'refresh_token_expired' }, 401)
+    return noStoreJson({ error: 'refresh_token_expired' }, 401)
   }
 
   const user = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?1')
     .bind(row.user_id)
     .first<{ id: string; email: string | null }>()
   if (!user) {
-    return jsonResponse({ error: 'account_not_found' }, 401)
+    return noStoreJson({ error: 'account_not_found' }, 401)
   }
   const identity = await env.DB.prepare(
     'SELECT provider FROM auth_identities WHERE user_id = ?1 ORDER BY created_at ASC LIMIT 1',
@@ -612,20 +934,18 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
         refreshToken: grace.refreshToken,
         account,
       }
-      return jsonResponse(response)
-    }
-    if (grace.status === 'rate_limited') {
-      return jsonResponse({ error: 'too_many_refresh_attempts' }, 429)
+      return noStoreJson(response)
     }
 
-    // Refresh token reuse detected outside grace window or from a different/logged-out session:
-    // revoke the entire token family immediately.
+    // Refresh token reuse detected outside grace window, from a different/logged-out session,
+    // or exceeding the grace burst limit: revoke the entire token family and close WebSockets.
     await env.DB!.prepare(
       'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
     )
       .bind(graceNow, targetRow.family_id)
       .run()
-    return jsonResponse({ error: 'refresh_token_reused' }, 401)
+    await bestEffortCloseWebSockets(env, targetRow.user_id, 'session_revoked')
+    return noStoreJson({ error: 'refresh_token_reused' }, 401)
   }
 
   if (row.revoked_at !== null) {
@@ -663,7 +983,8 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
       )
         .bind(retryNow, row.family_id)
         .run()
-      return jsonResponse({ error: 'refresh_token_reused' }, 401)
+      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked')
+      return noStoreJson({ error: 'refresh_token_reused' }, 401)
     }
     return respondGraceOrReuse(refreshedRow, retryNow)
   }
@@ -674,12 +995,11 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     refreshToken: rotated.refreshToken,
     account,
   }
-  return jsonResponse(response)
+  return noStoreJson(response)
 }
 
 type GraceIssuanceResult =
   | { status: 'issued'; accessToken: string; refreshToken: string }
-  | { status: 'rate_limited' }
   | { status: 'reused' }
 
 async function issueGraceTokensAtomically(
@@ -706,15 +1026,7 @@ async function issueGraceTokensAtomically(
   if (nowMs - row.revoked_at > REFRESH_ROTATION_GRACE_MS) return { status: 'reused' }
 
   const nowSec = Math.floor(nowMs / 1000)
-  const accessToken = await signHs256Jwt(
-    {
-      sub: row.user_id,
-      typ: 'access',
-      iat: nowSec,
-      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
-    },
-    jwtSecret,
-  )
+  const accessToken = await signAccessJwt(row.user_id, row.family_id, nowSec, jwtSecret)
 
   const refreshToken = `rem_rt_${randomToken(32)}`
   const tokenHash = await sha256HexString(refreshToken)
@@ -773,23 +1085,7 @@ async function issueGraceTokensAtomically(
     return { status: 'issued', accessToken, refreshToken }
   }
 
-  // Distinguish same-device burst hitting MAX_ACTIVE_FAMILY_TOKENS (throttle with 429 without
-  // killing valid siblings) from logout/cross-device/revocation reuse (revoke family + 401).
-  const activeState = await db
-    .prepare(
-      `SELECT
-         COUNT(*) AS active_count,
-         SUM(CASE WHEN device_id != ?3 THEN 1 ELSE 0 END) AS other_device_count
-       FROM refresh_tokens
-       WHERE family_id = ?1 AND revoked_at IS NULL AND expires_at > ?2`,
-    )
-    .bind(row.family_id, nowMs, callerDeviceId)
-    .first<{ active_count: number; other_device_count: number | null }>()
-  const activeCount = Number(activeState?.active_count ?? 0)
-  const otherDeviceCount = Number(activeState?.other_device_count ?? 0)
-  if (activeCount >= MAX_ACTIVE_FAMILY_TOKENS && otherDeviceCount === 0) {
-    return { status: 'rate_limited' }
-  }
+  // Exceeding the grace burst cap, cross-device replay, or logged-out replay all trigger family revocation.
   return { status: 'reused' }
 }
 
@@ -803,15 +1099,7 @@ async function rotateSessionTokensAtomically(
   nowMs: number,
 ): Promise<{ accessToken: string; refreshToken: string } | null> {
   const nowSec = Math.floor(nowMs / 1000)
-  const accessToken = await signHs256Jwt(
-    {
-      sub: userId,
-      typ: 'access',
-      iat: nowSec,
-      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
-    },
-    jwtSecret,
-  )
+  const accessToken = await signAccessJwt(userId, familyId, nowSec, jwtSecret)
 
   const refreshToken = `rem_rt_${randomToken(32)}`
   const tokenHash = await sha256HexString(refreshToken)
@@ -819,7 +1107,9 @@ async function rotateSessionTokensAtomically(
   const orphanRevokedAtMs = Math.max(0, orphanCutoffMs - 1)
   const [revokeRes, insertRes] = await db.batch([
     db
-      .prepare('UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL')
+      .prepare(
+        'UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2 AND revoked_at IS NULL',
+      )
       .bind(nowMs, previousTokenHash),
     db
       .prepare(
@@ -852,69 +1142,87 @@ async function rotateSessionTokensAtomically(
 }
 
 export async function handleLogout(request: Request, env: Env): Promise<Response> {
-  let body: LogoutRequest
-  try {
-    body = (await request.json()) as LogoutRequest
-  } catch {
-    return jsonResponse({ error: 'invalid_json' }, 400)
-  }
+  const parsed = await readAuthJson<LogoutRequest>(request)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.body
   if (!body || typeof body.refreshToken !== 'string' || body.refreshToken.length === 0) {
-    return jsonResponse({ error: 'invalid_request' }, 400)
+    return noStoreJson({ error: 'invalid_request' }, 400)
   }
 
   if (env.DB) {
     const tokenHash = await sha256HexString(body.refreshToken)
-    const row = await env.DB.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?1')
+    const row = await env.DB.prepare(
+      'SELECT family_id, user_id FROM refresh_tokens WHERE token_hash = ?1',
+    )
       .bind(tokenHash)
-      .first<{ family_id: string }>()
+      .first<{ family_id: string; user_id: string }>()
     if (row) {
       await env.DB.prepare(
         'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
       )
         .bind(Date.now(), row.family_id)
         .run()
+      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked')
     }
   }
 
-  return jsonResponse({ ok: true })
+  return noStoreJson({ ok: true })
 }
 
 export async function deleteAccountData(env: Env, userId: string): Promise<void> {
-  // 0a. Revoke Sign in with Apple token (App Store Review Guideline 5.1.1(v)).
-  await revokeAppleTokensForAccountDeletion(env, userId)
+  // 1. Read external revocation credentials (Apple refresh tokens & Polar subscription ID)
+  //    into memory BEFORE deleting D1 records so concurrent requests cannot race against
+  //    external network calls or DO/R2 purges.
+  const appleRefreshTokens = await readAppleRefreshTokensForUser(env, userId)
+  const polarSubscriptionId = await readPolarSubscriptionIdForUser(env, userId)
 
-  // 0b. Best-effort cancel any active Polar subscription before removing entitlement records.
-  await revokePolarSubscriptionForAccountDeletion(env, userId)
-
-  // 1. Delete all SQLite data in the user's Durable Object first so a DO failure never leaves
-  //    poisoned metadata pointing at already-deleted R2 objects.
-  const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId))
-  await stub.deleteAllData()
-
-  // 2. Delete all user objects in R2 (both assets/* and snapshots/*).
-  const prefix = `users/${userId}/`
-  let cursor: string | undefined
-  do {
-    const listed = await env.ASSETS.list({ prefix, cursor, limit: 1000 })
-    if (listed.objects.length > 0) {
-      await env.ASSETS.delete(listed.objects.map((o) => o.key))
-    }
-    cursor = listed.truncated ? listed.cursor : undefined
-  } while (cursor)
-
-  // 3. Delete all auth/account rows in D1.
+  // 2. Immediately delete D1 auth/account/entitlement rows (preserving persistent anti-abuse
+  //    tables `trial_claims` and `revoked_apple_transactions`) so concurrent requests
+  //    immediately fail `verifyJwtAccountExists` before DO/R2 deletion begins.
   if (env.DB) {
-    try {
-      await env.DB.prepare('DELETE FROM user_entitlements WHERE user_id = ?1').bind(userId).run()
-    } catch {
-      // Ignore if entitlements table has not been migrated yet.
-    }
     await env.DB.batch([
       env.DB.prepare('DELETE FROM oauth_codes WHERE user_id = ?1').bind(userId),
       env.DB.prepare('DELETE FROM refresh_tokens WHERE user_id = ?1').bind(userId),
       env.DB.prepare('DELETE FROM auth_identities WHERE user_id = ?1').bind(userId),
       env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
     ])
+    try {
+      await env.DB.prepare('DELETE FROM user_entitlements WHERE user_id = ?1').bind(userId).run()
+    } catch {
+      // Ignore if entitlements table has not been migrated yet.
+    }
+  }
+
+  // 3-5. Close DO WebSockets, delete DO data, and purge R2 prefix.
+  // Always run external Apple & Polar revocations in `finally` once D1 deletion commits so a
+  // transient DO or R2 failure never leaves a deleted account actively billed by Polar or with
+  // an unrevoked Apple refresh token.
+  try {
+    await bestEffortCloseWebSockets(env, userId, 'account_deleted')
+
+    const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId))
+    await stub.deleteAllData()
+
+    const prefix = `users/${userId}/`
+    let cursor: string | undefined
+    do {
+      const listed = await env.ASSETS.list({ prefix, cursor, limit: 1000 })
+      if (listed.objects.length > 0) {
+        await env.ASSETS.delete(listed.objects.map((o) => o.key))
+      }
+      cursor = listed.truncated ? listed.cursor : undefined
+    } while (cursor)
+  } finally {
+    try {
+      await revokeAppleRefreshTokens(env, appleRefreshTokens)
+    } catch (err) {
+      console.error('[oauth] apple token revocation failed during account deletion:', err)
+    }
+    try {
+      await revokePolarSubscriptionById(env, polarSubscriptionId)
+    } catch (err) {
+      console.error('[oauth] polar subscription cancellation failed during account deletion:', err)
+    }
   }
 }
 
@@ -927,15 +1235,7 @@ async function issueSessionTokens(
   nowMs: number,
 ): Promise<{ accessToken: string; refreshToken: string }> {
   const nowSec = Math.floor(nowMs / 1000)
-  const accessToken = await signHs256Jwt(
-    {
-      sub: userId,
-      typ: 'access',
-      iat: nowSec,
-      exp: nowSec + ACCESS_TOKEN_TTL_SEC,
-    },
-    jwtSecret,
-  )
+  const accessToken = await signAccessJwt(userId, familyId, nowSec, jwtSecret)
 
   const refreshToken = `rem_rt_${randomToken(32)}`
   const tokenHash = await sha256HexString(refreshToken)
@@ -951,18 +1251,8 @@ async function issueSessionTokens(
   return { accessToken, refreshToken }
 }
 
-async function revokeAppleTokensForAccountDeletion(env: Env, userId: string): Promise<void> {
-  if (!env.DB || !canSignAppleClientSecret(env)) return
-
-  const clientIds = [
-    ...new Set(
-      [env.APPLE_CLIENT_ID?.trim(), getAppleNativeClientId(env)].filter(
-        (id): id is string => Boolean(id && id.length > 0),
-      ),
-    ),
-  ]
-  if (clientIds.length === 0) return
-
+async function readAppleRefreshTokensForUser(env: Env, userId: string): Promise<string[]> {
+  if (!env.DB || !canSignAppleClientSecret(env)) return []
   let rows: { provider_refresh_token: string | null }[] = []
   try {
     const result = await env.DB.prepare(
@@ -974,15 +1264,41 @@ async function revokeAppleTokensForAccountDeletion(env: Env, userId: string): Pr
     rows = result.results ?? []
   } catch {
     // Ignore if 0005_apple_refresh_token migration has not been applied yet.
+    return []
+  }
+
+  const tokens: string[] = []
+  for (const row of rows) {
+    const raw = row.provider_refresh_token?.trim() ?? ''
+    if (!raw) continue
+    const decrypted = await decryptProviderRefreshToken(env, raw)
+    if (decrypted && decrypted.trim().length > 0) {
+      tokens.push(decrypted.trim())
+    }
+  }
+  return tokens
+}
+
+async function revokeAppleRefreshTokens(env: Env, tokens: string[]): Promise<void> {
+  if (tokens.length === 0 || !canSignAppleClientSecret(env)) return
+
+  const clientIds = [
+    ...new Set(
+      [env.APPLE_CLIENT_ID?.trim(), getAppleNativeClientId(env)].filter(
+        (id): id is string => Boolean(id && id.length > 0),
+      ),
+    ),
+  ]
+  if (clientIds.length === 0) return
+
+  let revokeUrl: string
+  try {
+    revokeUrl = resolveOAuthUrl(env.APPLE_REVOKE_URL, DEFAULT_APPLE_REVOKE_URL, env)
+  } catch (err) {
+    console.error('[oauth] invalid apple revoke URL configuration:', err)
     return
   }
 
-  const tokens = rows
-    .map((r) => r.provider_refresh_token?.trim() ?? '')
-    .filter((token) => token.length > 0)
-  if (tokens.length === 0) return
-
-  const revokeUrl = env.APPLE_REVOKE_URL ?? DEFAULT_APPLE_REVOKE_URL
   for (const token of tokens) {
     for (const clientId of clientIds) {
       try {
@@ -1006,37 +1322,98 @@ async function revokeAppleTokensForAccountDeletion(env: Env, userId: string): Pr
   }
 }
 
+async function readPolarSubscriptionIdForUser(env: Env, userId: string): Promise<string | null> {
+  if (!env.DB || !env.POLAR_ACCESS_TOKEN?.trim()) return null
+  try {
+    const row = await env.DB.prepare(
+      `SELECT provider, status, provider_subscription_id
+       FROM user_entitlements WHERE user_id = ?1`,
+    )
+      .bind(userId)
+      .first<{
+        provider: string | null
+        status: string
+        provider_subscription_id: string | null
+      }>()
+    if (
+      row?.provider === 'polar' &&
+      row.provider_subscription_id &&
+      (row.status === 'active' || row.status === 'past_due')
+    ) {
+      return row.provider_subscription_id
+    }
+  } catch {
+    // Ignore if entitlements table has not been migrated yet.
+  }
+  return null
+}
+
+async function revokePolarSubscriptionById(
+  env: Env,
+  subscriptionId: string | null,
+): Promise<void> {
+  if (!subscriptionId || !env.POLAR_ACCESS_TOKEN?.trim()) return
+  try {
+    await fetch(
+      `${getPolarApiBase(env)}/v1/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN.trim()}`,
+          Accept: 'application/json',
+        },
+      },
+    )
+  } catch {
+    // Best-effort cancellation: never block user-requested account deletion.
+  }
+}
+
 async function upsertOAuthUser(
-  db: D1Database,
+  env: Env,
   provider: OAuthProvider,
   providerSub: string,
   email: string | null,
+  emailVerified: boolean,
   now: number,
   providerRefreshToken: string | null = null,
 ): Promise<string> {
+  const db = env.DB!
+  const verifiedFlag = email && emailVerified ? 1 : 0
+  const verifiedEmail = verifiedFlag === 1 ? email : null
+  const encryptedRefreshToken = providerRefreshToken
+    ? await encryptProviderRefreshToken(env, providerRefreshToken)
+    : null
+
   const existing = await db
     .prepare('SELECT user_id FROM auth_identities WHERE provider = ?1 AND provider_sub = ?2')
     .bind(provider, providerSub)
     .first<{ user_id: string }>()
 
   if (existing) {
-    if (email) {
+    if (verifiedEmail) {
       await db.batch([
         db
           .prepare('UPDATE auth_identities SET email = ?1 WHERE provider = ?2 AND provider_sub = ?3')
-          .bind(email, provider, providerSub),
+          .bind(verifiedEmail, provider, providerSub),
         db
-          .prepare('UPDATE users SET email = COALESCE(email, ?1) WHERE id = ?2')
-          .bind(email, existing.user_id),
+          .prepare('UPDATE users SET email = ?1, email_verified = 1 WHERE id = ?2')
+          .bind(verifiedEmail, existing.user_id),
       ])
+    } else {
+      // Never promote an unverified login to email_verified = 1; clear any unverified email.
+      await db
+        .prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?1 AND email_verified = 0')
+        .bind(existing.user_id)
+        .run()
     }
-    if (providerRefreshToken) {
+    if (encryptedRefreshToken) {
       try {
         await db
           .prepare(
             'UPDATE auth_identities SET provider_refresh_token = ?1 WHERE provider = ?2 AND provider_sub = ?3',
           )
-          .bind(providerRefreshToken, provider, providerSub)
+          .bind(encryptedRefreshToken, provider, providerSub)
           .run()
       } catch {
         // Ignore if 0005_apple_refresh_token migration has not been applied yet.
@@ -1048,22 +1425,22 @@ async function upsertOAuthUser(
   const userId = `usr_${randomToken(16)}`
   await db.batch([
     db
-      .prepare('INSERT INTO users(id, email, created_at) VALUES (?1, ?2, ?3)')
-      .bind(userId, email, now),
+      .prepare('INSERT INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, ?3, ?4)')
+      .bind(userId, verifiedEmail, verifiedFlag, now),
     db
       .prepare(
         `INSERT INTO auth_identities(provider, provider_sub, user_id, email, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)`,
       )
-      .bind(provider, providerSub, userId, email, now),
+      .bind(provider, providerSub, userId, verifiedEmail, now),
   ])
-  if (providerRefreshToken) {
+  if (encryptedRefreshToken) {
     try {
       await db
         .prepare(
           'UPDATE auth_identities SET provider_refresh_token = ?1 WHERE provider = ?2 AND provider_sub = ?3',
         )
-        .bind(providerRefreshToken, provider, providerSub)
+        .bind(encryptedRefreshToken, provider, providerSub)
         .run()
     } catch {
       // Ignore if 0005_apple_refresh_token migration has not been applied yet.
@@ -1084,7 +1461,10 @@ async function exchangeGoogleCode(
   code: string,
   callbackUrl: string,
   expectedNonce: string,
-): Promise<{ sub: string; email: string | null }> {
+): Promise<{ sub: string; email: string | null; emailVerified: boolean }> {
+  const tokenUrl = resolveOAuthUrl(env.GOOGLE_TOKEN_URL, DEFAULT_GOOGLE_TOKEN_URL, env)
+  const jwksUrl = resolveOAuthUrl(env.GOOGLE_JWKS_URL, DEFAULT_GOOGLE_JWKS_URL, env)
+
   const form = new URLSearchParams({
     code,
     client_id: env.GOOGLE_CLIENT_ID!,
@@ -1092,7 +1472,7 @@ async function exchangeGoogleCode(
     redirect_uri: callbackUrl,
     grant_type: 'authorization_code',
   })
-  const resp = await fetch(env.GOOGLE_TOKEN_URL ?? DEFAULT_GOOGLE_TOKEN_URL, {
+  const resp = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
@@ -1107,13 +1487,13 @@ async function exchangeGoogleCode(
 
   const claims = await verifyOidcIdToken({
     idToken: data.id_token,
-    jwksUrl: env.GOOGLE_JWKS_URL ?? DEFAULT_GOOGLE_JWKS_URL,
+    jwksUrl,
     allowedIssuers: ['https://accounts.google.com', 'accounts.google.com'],
     expectedAudience: env.GOOGLE_CLIENT_ID!,
     expectedNonce,
   })
-  const email = typeof claims.email === 'string' && claims.email.length > 0 ? claims.email : null
-  return { sub: String(claims.sub), email }
+  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
+  return { sub: String(claims.sub), email, emailVerified }
 }
 
 async function exchangeAppleCode(
@@ -1121,8 +1501,10 @@ async function exchangeAppleCode(
   code: string,
   callbackUrl: string,
   expectedNonce: string,
-  fallbackEmail: string | null,
-): Promise<{ sub: string; email: string | null; refreshToken: string | null }> {
+): Promise<{ sub: string; email: string | null; emailVerified: boolean; refreshToken: string | null }> {
+  const tokenUrl = resolveOAuthUrl(env.APPLE_TOKEN_URL, DEFAULT_APPLE_TOKEN_URL, env)
+  const jwksUrl = resolveOAuthUrl(env.APPLE_JWKS_URL, DEFAULT_APPLE_JWKS_URL, env)
+
   const clientSecret = await signAppleClientSecret(env)
   const form = new URLSearchParams({
     code,
@@ -1131,7 +1513,7 @@ async function exchangeAppleCode(
     redirect_uri: callbackUrl,
     grant_type: 'authorization_code',
   })
-  const resp = await fetch(env.APPLE_TOKEN_URL ?? DEFAULT_APPLE_TOKEN_URL, {
+  const resp = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
@@ -1146,18 +1528,17 @@ async function exchangeAppleCode(
 
   const claims = await verifyOidcIdToken({
     idToken: data.id_token,
-    jwksUrl: env.APPLE_JWKS_URL ?? DEFAULT_APPLE_JWKS_URL,
+    jwksUrl,
     allowedIssuers: ['https://appleid.apple.com'],
     expectedAudience: env.APPLE_CLIENT_ID!,
     expectedNonce,
   })
-  const email =
-    typeof claims.email === 'string' && claims.email.length > 0 ? claims.email : fallbackEmail
+  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
   const refreshToken =
     typeof data.refresh_token === 'string' && data.refresh_token.length > 0
       ? data.refresh_token
       : null
-  return { sub: String(claims.sub), email, refreshToken }
+  return { sub: String(claims.sub), email, emailVerified, refreshToken }
 }
 
 async function signAppleClientSecret(env: Env, clientIdOverride?: string): Promise<string> {
@@ -1207,45 +1588,147 @@ function pemToDer(pem: string): ArrayBuffer {
   return bytes.buffer
 }
 
-interface JwkKey extends JsonWebKey {
-  kid?: string
-  alg?: string
+function parseCacheControlMaxAgeSec(cacheControl: string | null): number {
+  if (!cacheControl) return JWKS_DEFAULT_TTL_SEC
+  const match = /(?:^|,)\s*max-age\s*=\s*(\d+)/i.exec(cacheControl)
+  if (!match) return JWKS_DEFAULT_TTL_SEC
+  const parsed = Number.parseInt(match[1], 10)
+  if (!Number.isFinite(parsed)) return JWKS_DEFAULT_TTL_SEC
+  return Math.max(JWKS_MIN_TTL_SEC, Math.min(JWKS_MAX_TTL_SEC, parsed))
 }
 
-async function verifyOidcIdToken(opts: {
+function matchJwk(keys: JwkKey[], kid: string, alg: 'RS256' | 'ES256'): JwkKey | null {
+  const expectedKty = alg === 'RS256' ? 'RSA' : 'EC'
+  for (const k of keys) {
+    if (!k || typeof k !== 'object') continue
+    if (k.kid !== kid) continue
+    if (k.use !== undefined && k.use !== 'sig') continue
+    if (k.alg !== undefined && k.alg !== alg) continue
+    if (k.kty !== undefined && k.kty !== expectedKty) continue
+    return k
+  }
+  return null
+}
+
+async function fetchJwksWithCaching(
+  jwksUrl: string,
+  kid: string,
+  alg: 'RS256' | 'ES256',
+  nowMs = Date.now(),
+): Promise<JwkKey | null> {
+  const cached = jwksCache.get(jwksUrl)
+  if (cached && cached.expiresAtMs > nowMs) {
+    const hit = matchJwk(cached.keys, kid, alg)
+    if (hit) return hit
+    // Unknown kid while cache is fresh: apply cooldown so dummy-kid traffic cannot amplify fetches.
+    if (nowMs - cached.lastUnknownKidFetchMs < JWKS_UNKNOWN_KID_COOLDOWN_MS) {
+      return null
+    }
+  }
+
+  const jwksResp = await fetch(jwksUrl)
+  if (!jwksResp.ok) {
+    throw new Error(`jwks fetch failed: ${jwksResp.status}`)
+  }
+  const jwks = (await jwksResp.json()) as { keys?: JwkKey[] }
+  const keys = Array.isArray(jwks?.keys) ? jwks.keys : []
+  const ttlSec = parseCacheControlMaxAgeSec(jwksResp.headers.get('Cache-Control'))
+  const matched = matchJwk(keys, kid, alg)
+  jwksCache.set(jwksUrl, {
+    keys,
+    expiresAtMs: nowMs + ttlSec * 1000,
+    lastUnknownKidFetchMs: matched ? (cached?.lastUnknownKidFetchMs ?? 0) : nowMs,
+  })
+  return matched
+}
+
+export async function verifyOidcIdToken(opts: {
   idToken: string
   jwksUrl: string
   allowedIssuers: string[]
   expectedAudience: string
-  expectedNonce: string
+  expectedNonce?: string
+  requireNonce?: boolean
 }): Promise<Record<string, unknown>> {
   const parts = opts.idToken.split('.')
   if (parts.length !== 3) throw new Error('malformed id_token')
   const [headerB64, payloadB64, sigB64] = parts
 
-  let header: { alg?: unknown; kid?: unknown }
-  let payload: Record<string, unknown>
+  let rawHeader: unknown
+  let rawPayload: unknown
+  try {
+    rawHeader = JSON.parse(decodeBase64UrlToString(headerB64))
+    rawPayload = JSON.parse(decodeBase64UrlToString(payloadB64))
+  } catch {
+    throw new Error('malformed id_token encoding')
+  }
+
+  if (
+    !rawHeader ||
+    typeof rawHeader !== 'object' ||
+    Array.isArray(rawHeader) ||
+    !rawPayload ||
+    typeof rawPayload !== 'object' ||
+    Array.isArray(rawPayload)
+  ) {
+    throw new Error('malformed id_token structure')
+  }
+
+  const header = rawHeader as { alg?: unknown; kid?: unknown }
+  const payload = rawPayload as Record<string, unknown>
+
+  if (header.alg !== 'RS256' && header.alg !== 'ES256') {
+    throw new Error(`unsupported id_token alg: ${String(header.alg)}`)
+  }
+  if (typeof header.kid !== 'string' || header.kid.trim().length === 0) {
+    throw new Error('id_token missing kid')
+  }
+
   let signatureBytes: Uint8Array
   try {
-    header = JSON.parse(decodeBase64UrlToString(headerB64)) as { alg?: unknown; kid?: unknown }
-    payload = JSON.parse(decodeBase64UrlToString(payloadB64)) as Record<string, unknown>
     signatureBytes = decodeBase64Url(sigB64)
   } catch {
     throw new Error('malformed id_token encoding')
   }
 
-  if (header.alg !== 'RS256' && header.alg !== 'ES256') {
-    throw new Error(`unsupported id_token alg: ${String(header.alg)}`)
+  // Validate cheap claims before fetching JWKS so garbage/expired/wrong-issuer tokens
+  // cannot trigger outbound JWKS fetches.
+  if (typeof payload.iss !== 'string' || !opts.allowedIssuers.includes(payload.iss)) {
+    throw new Error('invalid id_token issuer')
   }
-  const jwksResp = await fetch(opts.jwksUrl)
-  if (!jwksResp.ok) {
-    throw new Error(`jwks fetch failed: ${jwksResp.status}`)
+  if (Array.isArray(payload.aud)) {
+    if (!payload.aud.includes(opts.expectedAudience)) {
+      throw new Error('invalid id_token audience')
+    }
+    if (payload.aud.length > 1) {
+      if (typeof payload.azp !== 'string' || payload.azp !== opts.expectedAudience) {
+        throw new Error('invalid id_token azp')
+      }
+    }
+  } else if (payload.aud !== opts.expectedAudience) {
+    throw new Error('invalid id_token audience')
   }
-  const jwks = (await jwksResp.json()) as { keys?: JwkKey[] }
-  const keys = Array.isArray(jwks.keys) ? jwks.keys : []
-  const matched = keys.find(
-    (k) => (typeof header.kid !== 'string' || k.kid === header.kid) && (!k.alg || k.alg === header.alg),
-  )
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+    throw new Error('expired id_token')
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
+    throw new Error('id_token missing sub')
+  }
+
+  const requireNonce = opts.requireNonce !== false
+  if (requireNonce) {
+    if (
+      typeof opts.expectedNonce !== 'string' ||
+      typeof payload.nonce !== 'string' ||
+      !timingSafeStringEqual(payload.nonce, opts.expectedNonce)
+    ) {
+      throw new Error('id_token nonce mismatch')
+    }
+  }
+
+  const matched = await fetchJwksWithCaching(opts.jwksUrl, header.kid, header.alg)
   if (!matched) {
     throw new Error('no matching jwk for id_token')
   }
@@ -1278,26 +1761,6 @@ async function verifyOidcIdToken(opts: {
   }
   if (!valid) {
     throw new Error('invalid id_token signature')
-  }
-
-  if (typeof payload.iss !== 'string' || !opts.allowedIssuers.includes(payload.iss)) {
-    throw new Error('invalid id_token issuer')
-  }
-  const audValid =
-    payload.aud === opts.expectedAudience ||
-    (Array.isArray(payload.aud) && payload.aud.includes(opts.expectedAudience))
-  if (!audValid) {
-    throw new Error('invalid id_token audience')
-  }
-  const nowSec = Math.floor(Date.now() / 1000)
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('expired id_token')
-  }
-  if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
-    throw new Error('id_token missing sub')
-  }
-  if (typeof payload.nonce !== 'string' || !timingSafeStringEqual(payload.nonce, opts.expectedNonce)) {
-    throw new Error('id_token nonce mismatch')
   }
 
   return payload

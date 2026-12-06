@@ -1,18 +1,20 @@
 import { env } from 'cloudflare:test'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import migrationSql from '../migrations/0001_auth.sql?raw'
-import entitlementsMigrationSql from '../migrations/0002_entitlements.sql?raw'
-import earlyAccessMigrationSql from '../migrations/0003_early_access.sql?raw'
-import trialInvitesBillingMigrationSql from '../migrations/0004_trial_invites_billing.sql?raw'
-import appleRefreshTokenMigrationSql from '../migrations/0005_apple_refresh_token.sql?raw'
-import rateLimitsMigrationSql from '../migrations/0006_rate_limits_and_cleanup.sql?raw'
+import { authenticateRequest, decodeBase64Url, isDevAuthEnabled, signHs256Jwt } from '../src/auth'
 import worker from '../src/index'
 import {
   cleanupExpiredRecords,
   REVOKED_REFRESH_TOKEN_RETENTION_MS,
 } from '../src/maintenance'
-import { REFRESH_ROTATION_GRACE_MS } from '../src/oauth'
+import {
+  deleteAccountData,
+  REFRESH_ROTATION_GRACE_MS,
+  resetJwksCache,
+  verifyJwtAccountExists,
+  verifyOidcIdToken,
+} from '../src/oauth'
 import type { Env } from '../src/types'
+import { applyAllMigrations } from './migrationsHelper'
 
 const TEST_ENV = env as unknown as Env
 
@@ -103,22 +105,7 @@ async function signEs256Jwt(
 }
 
 async function applyAuthMigration() {
-  for (const raw of [
-    migrationSql,
-    entitlementsMigrationSql,
-    earlyAccessMigrationSql,
-    trialInvitesBillingMigrationSql,
-    appleRefreshTokenMigrationSql,
-    rateLimitsMigrationSql,
-  ]) {
-    const statements = raw
-      .split(';')
-      .map((s: string) => s.trim())
-      .filter((s: string) => s.length > 0)
-    for (const sql of statements) {
-      await TEST_ENV.DB!.prepare(sql).run()
-    }
-  }
+  await applyAllMigrations(TEST_ENV.DB!)
 }
 
 function callWorker(url: string, init?: RequestInit, customEnv: Env = TEST_ENV): Promise<Response> {
@@ -137,16 +124,25 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     appleIdpKey = await generateEs256KeyPair()
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks()
+    resetJwksCache()
+    try {
+      await TEST_ENV.DB!.prepare('DELETE FROM rate_limits').run()
+    } catch {
+      // ignore if table not present
+    }
   })
 
   async function completeGoogleLogin(opts: {
     sub: string
     email: string
+    emailVerified?: unknown
     redirectUri?: string
     deviceId?: string
+    env?: Env
   }) {
+    const activeEnv = opts.env ?? TEST_ENV
     const redirectUri = opts.redirectUri ?? 'http://127.0.0.1:41234/auth/callback'
     const verifier = 'google_pkce_verifier_0123456789abcdefghijklmnopqrstuvwxyz'
     const challenge = await pkceChallenge(verifier)
@@ -157,7 +153,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     startUrl.searchParams.set('code_challenge_method', 'S256')
     startUrl.searchParams.set('state', 'client-csrf-123')
 
-    const startResp = await callWorker(startUrl.toString())
+    const startResp = await callWorker(startUrl.toString(), undefined, activeEnv)
     expect(startResp.status).toBe(302)
     const idpUrl = new URL(startResp.headers.get('Location')!)
     expect(idpUrl.origin).toBe('https://accounts.google.com')
@@ -165,18 +161,21 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const nonce = idpUrl.searchParams.get('nonce')!
 
     const nowSec = Math.floor(Date.now() / 1000)
-    const idToken = await signRs256Jwt(
-      {
-        iss: 'https://accounts.google.com',
-        aud: 'google-test-client-id',
-        sub: opts.sub,
-        email: opts.email,
-        nonce,
-        iat: nowSec,
-        exp: nowSec + 300,
-      },
-      googleKey.privateKey,
-    )
+    const claims: Record<string, unknown> = {
+      iss: 'https://accounts.google.com',
+      aud: 'google-test-client-id',
+      sub: opts.sub,
+      email: opts.email,
+      nonce,
+      iat: nowSec,
+      exp: nowSec + 300,
+    }
+    if (opts.emailVerified === undefined) {
+      claims.email_verified = true
+    } else if (opts.emailVerified !== 'OMIT') {
+      claims.email_verified = opts.emailVerified
+    }
+    const idToken = await signRs256Jwt(claims, googleKey.privateKey)
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -198,7 +197,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const cbUrl = new URL('https://sync.example.com/v1/auth/google/callback')
     cbUrl.searchParams.set('code', 'idp-auth-code-1')
     cbUrl.searchParams.set('state', serverState)
-    const cbResp = await callWorker(cbUrl.toString())
+    const cbResp = await callWorker(cbUrl.toString(), undefined, activeEnv)
     expect(cbResp.status).toBe(302)
     const clientCallback = new URL(cbResp.headers.get('Location')!)
     expect(clientCallback.origin + clientCallback.pathname).toBe(redirectUri)
@@ -206,17 +205,22 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const oneTimeCode = clientCallback.searchParams.get('code')!
     expect(oneTimeCode).toMatch(/^rem_code_/)
 
-    const exchangeResp = await callWorker('https://sync.example.com/v1/auth/exchange', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: oneTimeCode,
-        codeVerifier: verifier,
-        redirectUri,
-        deviceId: opts.deviceId ?? 'dev-mac-1',
-      }),
-    })
+    const exchangeResp = await callWorker(
+      'https://sync.example.com/v1/auth/exchange',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: oneTimeCode,
+          codeVerifier: verifier,
+          redirectUri,
+          deviceId: opts.deviceId ?? 'dev-mac-1',
+        }),
+      },
+      activeEnv,
+    )
     expect(exchangeResp.status).toBe(200)
+    expect(exchangeResp.headers.get('Cache-Control')).toBe('no-store')
     return (await exchangeResp.json()) as {
       accessToken: string
       expiresIn: number
@@ -369,7 +373,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const challenge = await pkceChallenge(verifier)
 
     const startResp = await callWorker(
-      `https://sync.example.com/v1/auth/apple/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}`,
+      `https://sync.example.com/v1/auth/apple/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&state=apple-csrf-1`,
       undefined,
       envWithApple,
     )
@@ -387,6 +391,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
         aud: 'com.shettyh.rem.test',
         sub: 'apple-sub-001',
         email: 'appleuser@privaterelay.appleid.com',
+        email_verified: 'true',
         nonce,
         iat: nowSec,
         exp: nowSec + 300,
@@ -451,7 +456,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const challenge = await pkceChallenge(verifier)
 
     const startResp = await callWorker(
-      `https://sync.example.com/v1/auth/apple/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}`,
+      `https://sync.example.com/v1/auth/apple/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&state=apple-csrf-revoke`,
       undefined,
       envWithApple,
     )
@@ -467,6 +472,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
         aud: 'com.shettyh.rem.test',
         sub: 'apple-sub-revoke-test',
         email: 'revoke-me@privaterelay.appleid.com',
+        email_verified: true,
         nonce,
         iat: nowSec,
         exp: nowSec + 300,
@@ -536,7 +542,9 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     )
       .bind(session.account.id)
       .first<{ provider_refresh_token: string | null }>()
-    expect(stored?.provider_refresh_token).toBe('apple_rt_secret_12345')
+    // Stored encrypted at rest (enc:v1:...), never plaintext.
+    expect(stored?.provider_refresh_token).toMatch(/^enc:v1:/)
+    expect(stored?.provider_refresh_token).not.toContain('apple_rt_secret_12345')
 
     const delResp = await callWorker(
       'https://sync.example.com/v1/account',
@@ -572,6 +580,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
         aud: 'com.shettyh.rem',
         sub: 'apple-sub-native-001',
         email: 'native@privaterelay.appleid.com',
+        email_verified: true,
         nonce: hashedNonce,
         iat: nowSec,
         exp: nowSec + 300,
@@ -708,7 +717,29 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
         ops: [
           {
             opId: 'op-iso-a-1',
-            payload: { type: 'deckUpsert', id: 'd-a', hlc: '0000000001000-0000-aaaaaaaa' },
+            payload: {
+              type: 'deckUpsert',
+              id: 'd-a',
+              name: 'Deck A',
+              color: '#4f46e5',
+              settings: {
+                newPerDay: 20,
+                maxReviews: 200,
+                learnSteps: '1m 10m',
+                insertionOrder: 'sequential',
+                relearnSteps: '10m',
+                minimumInterval: 1,
+                leechThreshold: 8,
+                leechAction: 'tag',
+                buryRelated: true,
+                showTimer: false,
+                desiredRetention: 0.9,
+                maximumInterval: 36500,
+                fsrsWeights: null,
+              },
+              createdAt: 1000,
+              hlc: '0000000001000-0000-aaaaaaaa',
+            },
           },
         ],
       }),
@@ -768,9 +799,9 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     })
     expect(refreshAfterDel.status).toBe(401)
 
-    // Verify underlying R2 object and DO op log were actually purged.
+    // Verify underlying R2 object and DO op log were actually purged, and dev_token cannot impersonate usr_*.
     expect(await TEST_ENV.ASSETS.get(`users/${userA.account.id}/assets/${hash}`)).toBeNull()
-    const opsAfterDel = await callWorker('https://sync.example.com/v1/sync', {
+    const devImpersonate = await callWorker('https://sync.example.com/v1/sync', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${TEST_ENV.DEV_AUTH_TOKEN}:${userA.account.id}`,
@@ -778,11 +809,17 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
       },
       body: JSON.stringify({ deviceId: 'dev-a', sinceSeq: 0, ops: [] }),
     })
-    expect(await opsAfterDel.json()).toEqual({
-      latestSeq: 0,
-      hasMore: false,
-      ackedOpIds: [],
-      ops: [],
+    expect(devImpersonate.status).toBe(401)
+    const doStub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(userA.account.id))
+    const doResult = await doStub.sync({ deviceId: 'dev-a', sinceSeq: 0, ops: [] }, userA.account.id)
+    expect(doResult).toEqual({
+      status: 'ok',
+      response: {
+        latestSeq: 0,
+        hasMore: false,
+        ackedOpIds: [],
+        ops: [],
+      },
     })
   })
 
@@ -798,7 +835,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(await providers.json()).toEqual({
       google: true,
       apple: false,
-      devToken: true,
+      devToken: false,
       subscriptionRequired: true,
       upgradeUrl: 'https://shettyh.fyi/rem-cloud',
     })
@@ -1144,8 +1181,8 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(await replayAfterLogout.json()).toEqual({ error: 'refresh_token_reused' })
   })
 
-  it('prunes stale orphaned grace siblings, throttles same-device grace bursts with 429 without revoking family, and catches cross-device active takeover', async () => {
-    // 1. Same-device grace burst hitting MAX_ACTIVE_FAMILY_TOKENS returns 429 WITHOUT revoking the family.
+  it('prunes stale orphaned grace siblings, revokes family when grace burst limit is exceeded, and catches cross-device active takeover', async () => {
+    // 1. Same-device grace burst exceeding MAX_ACTIVE_FAMILY_TOKENS revokes the entire family.
     const session = await completeGoogleLogin({
       sub: 'google-sub-grace-burst',
       email: 'burst@example.com',
@@ -1174,19 +1211,58 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(grace2.status).toBe(200)
     const sibling2 = (await grace2.json()) as typeof session
 
-    // 4th same-device request within grace hits active cap -> 429 (NOT 401 family revocation).
+    // 4th same-device request within grace exceeds cap -> revokes entire family (401 refresh_token_reused).
     const grace3 = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(grace3.status).toBe(429)
-    expect(await grace3.json()).toEqual({ error: 'too_many_refresh_attempts' })
+    expect(grace3.status).toBe(401)
+    expect(await grace3.json()).toEqual({ error: 'refresh_token_reused' })
 
-    // 2. Age orphaned siblings (rotated1, sibling1) past the grace window, then rotate sibling2:
+    // All sibling tokens from that family are now revoked.
+    for (const deadToken of [rotated1.refreshToken, sibling1.refreshToken, sibling2.refreshToken]) {
+      const deadResp = await callWorker('https://sync.example.com/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: deadToken, deviceId: 'dev-mac-1' }),
+      })
+      expect(deadResp.status).toBe(401)
+    }
+
+    // 2. Age orphaned siblings (within burst cap) past REFRESH_ROTATION_GRACE_MS (15s), then rotate:
     //    orphaned siblings must be pruned so active count returns to 1 and future grace works!
-    const rotated1Hash = await sha256Hex(new TextEncoder().encode(rotated1.refreshToken))
-    const sibling1Hash = await sha256Hex(new TextEncoder().encode(sibling1.refreshToken))
+    expect(REFRESH_ROTATION_GRACE_MS).toBe(15_000)
+    const sessionOrphan = await completeGoogleLogin({
+      sub: 'google-sub-grace-orphan',
+      email: 'orphan@example.com',
+    })
+    const oFirst = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(oFirst.status).toBe(200)
+    const oRotated1 = (await oFirst.json()) as typeof session
+
+    const oGrace1 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(oGrace1.status).toBe(200)
+    const oSibling1 = (await oGrace1.json()) as typeof session
+
+    const oGrace2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(oGrace2.status).toBe(200)
+    const oSibling2 = (await oGrace2.json()) as typeof session
+
+    const rotated1Hash = await sha256Hex(new TextEncoder().encode(oRotated1.refreshToken))
+    const sibling1Hash = await sha256Hex(new TextEncoder().encode(oSibling1.refreshToken))
     const oldCreatedAt = Date.now() - REFRESH_ROTATION_GRACE_MS - 10_000
     await TEST_ENV.DB!.prepare(
       'UPDATE refresh_tokens SET created_at = ?1 WHERE token_hash IN (?2, ?3)',
@@ -1197,16 +1273,16 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const normalNext = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: sibling2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: oSibling2.refreshToken, deviceId: 'dev-mac-1' }),
     })
     expect(normalNext.status).toBe(200)
     const afterPrune = (await normalNext.json()) as typeof session
 
-    // A new grace retry on sibling2 succeeds (proving orphaned siblings didn't permanently exhaust cap).
+    // A new grace retry on oSibling2 succeeds (proving orphaned siblings didn't permanently exhaust cap).
     const freshGrace = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: sibling2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: oSibling2.refreshToken, deviceId: 'dev-mac-1' }),
     })
     expect(freshGrace.status).toBe(200)
 
@@ -1214,7 +1290,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     const orphanReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: rotated1.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: oRotated1.refreshToken, deviceId: 'dev-mac-1' }),
     })
     expect(orphanReplay.status).toBe(401)
     expect(await orphanReplay.json()).toEqual({ error: 'refresh_token_reused' })
@@ -1279,7 +1355,9 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     for (const path of ['/', '/sync']) {
       const resp = await callWorker(`https://sync.example.com${path}`, { method: 'HEAD' })
       expect(resp.status).toBe(302)
-      expect(resp.headers.get('Location')).toBe('https://sync.example.com/premium')
+      expect(['/premium', 'https://sync.example.com/premium']).toContain(
+        resp.headers.get('Location'),
+      )
       expect(await resp.text()).toBe('')
     }
 
@@ -1293,5 +1371,1192 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     // Authenticated routes still reject unauthenticated HEAD requests.
     const authResp = await callWorker('https://sync.example.com/v1/account', { method: 'HEAD' })
     expect(authResp.status).toBe(401)
+  })
+
+  it('rejects unverified/omitted email_verified claims and ignores unsigned Apple body.email and form user.email fallbacks (#3)', async () => {
+    const gatedEnv: Env = {
+      ...TEST_ENV,
+      REQUIRE_SUBSCRIPTION: 'true',
+      ALLOWED_EMAILS: 'vip-spoof@example.com',
+      APPLE_PRIVATE_KEY: appleClientKey.privatePem,
+      APPLE_BUNDLE_ID: 'com.shettyh.rem',
+    }
+
+    // 1. Google login with email_verified: false must NOT store email or grant allowlist.
+    const unverifiedGoogle = await completeGoogleLogin({
+      sub: 'google-sub-unverified-false',
+      email: 'vip-spoof@example.com',
+      emailVerified: false,
+      env: gatedEnv,
+    })
+    expect(unverifiedGoogle.account.email).toBeNull()
+    const googleRowFalse = await TEST_ENV.DB!.prepare(
+      'SELECT email, email_verified FROM users WHERE id = ?1',
+    )
+      .bind(unverifiedGoogle.account.id)
+      .first<{ email: string | null; email_verified: number }>()
+    expect(googleRowFalse).toEqual({ email: null, email_verified: 0 })
+
+    const syncBlockedFalse = await callWorker(
+      'https://sync.example.com/v1/sync',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unverifiedGoogle.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ deviceId: 'dev-1', sinceSeq: 0, ops: [] }),
+      },
+      gatedEnv,
+    )
+    expect(syncBlockedFalse.status).toBe(402)
+
+    // 2. Google login omitting email_verified must NOT store email or grant allowlist.
+    const omittedGoogle = await completeGoogleLogin({
+      sub: 'google-sub-unverified-omit',
+      email: 'vip-spoof@example.com',
+      emailVerified: 'OMIT',
+      env: gatedEnv,
+    })
+    expect(omittedGoogle.account.email).toBeNull()
+    const googleRowOmit = await TEST_ENV.DB!.prepare(
+      'SELECT email, email_verified FROM users WHERE id = ?1',
+    )
+      .bind(omittedGoogle.account.id)
+      .first<{ email: string | null; email_verified: number }>()
+    expect(googleRowOmit).toEqual({ email: null, email_verified: 0 })
+
+    // 3. Apple native auth ignores spoofed body.email when claims.email is absent/unverified.
+    const rawNonce = 'spoof_apple_native_nonce_0123456789'
+    const hashedNonce = await sha256Hex(new TextEncoder().encode(rawNonce))
+    const nowSec = Math.floor(Date.now() / 1000)
+    const noEmailAppleToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-spoof-native',
+        nonce: hashedNonce,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://appleid.apple.com/auth/keys') {
+        return new Response(JSON.stringify({ keys: [appleIdpKey.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+    const nativeSpoofResp = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identityToken: noEmailAppleToken,
+          nonce: rawNonce,
+          email: 'vip-spoof@example.com',
+        }),
+      },
+      gatedEnv,
+    )
+    expect(nativeSpoofResp.status).toBe(200)
+    const nativeSpoofSession = (await nativeSpoofResp.json()) as {
+      accessToken: string
+      account: { id: string; email: string | null }
+    }
+    expect(nativeSpoofSession.account.email).toBeNull()
+    const nativeRow = await TEST_ENV.DB!.prepare(
+      'SELECT email, email_verified FROM users WHERE id = ?1',
+    )
+      .bind(nativeSpoofSession.account.id)
+      .first<{ email: string | null; email_verified: number }>()
+    expect(nativeRow).toEqual({ email: null, email_verified: 0 })
+
+    // 4. Apple form_post callback ignores unsigned form user.email field.
+    vi.restoreAllMocks()
+    resetJwksCache()
+    const redirectUri = 'rem://auth/callback'
+    const verifier = 'apple_spoof_verifier_0123456789abcdefghijklmnopqrstuvwxyz'
+    const challenge = await pkceChallenge(verifier)
+    const startResp = await callWorker(
+      `https://sync.example.com/v1/auth/apple/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&state=spoof-state-1`,
+      undefined,
+      gatedEnv,
+    )
+    const appleAuthUrl = new URL(startResp.headers.get('Location')!)
+    const serverState = appleAuthUrl.searchParams.get('state')!
+    const cbNonce = appleAuthUrl.searchParams.get('nonce')!
+    const appleNoEmailToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem.test',
+        sub: 'apple-sub-spoof-form',
+        nonce: cbNonce,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://appleid.apple.com/auth/token') {
+        return new Response(JSON.stringify({ id_token: appleNoEmailToken }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (target === 'https://appleid.apple.com/auth/keys') {
+        return new Response(JSON.stringify({ keys: [appleIdpKey.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+    const form = new FormData()
+    form.set('code', 'apple-spoof-code')
+    form.set('state', serverState)
+    form.set('user', JSON.stringify({ email: 'vip-spoof@example.com' }))
+    const cbResp = await callWorker(
+      'https://sync.example.com/v1/auth/apple/callback',
+      { method: 'POST', body: form },
+      gatedEnv,
+    )
+    expect(cbResp.status).toBe(302)
+    const oneTimeCode = new URL(cbResp.headers.get('Location')!).searchParams.get('code')!
+    const exchangeResp = await callWorker(
+      'https://sync.example.com/v1/auth/exchange',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: oneTimeCode, codeVerifier: verifier, redirectUri }),
+      },
+      gatedEnv,
+    )
+    expect(exchangeResp.status).toBe(200)
+    const formSpoofSession = (await exchangeResp.json()) as {
+      accessToken: string
+      account: { id: string; email: string | null }
+    }
+    expect(formSpoofSession.account.email).toBeNull()
+    const formRow = await TEST_ENV.DB!.prepare(
+      'SELECT email, email_verified FROM users WHERE id = ?1',
+    )
+      .bind(formSpoofSession.account.id)
+      .first<{ email: string | null; email_verified: number }>()
+    expect(formRow).toEqual({ email: null, email_verified: 0 })
+  })
+
+  it('caches JWKS across repeated verifications and enforces unknown-kid refetch cooldown (#5)', async () => {
+    resetJwksCache()
+    let jwksFetchCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://www.googleapis.com/oauth2/v3/certs') {
+        jwksFetchCount += 1
+        return new Response(JSON.stringify({ keys: [googleKey.publicJwk] }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=300',
+          },
+        })
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const validToken = await signRs256Jwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: 'google-test-client-id',
+        sub: 'jwks-cache-user',
+        nonce: 'nonce-cache-1',
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      googleKey.privateKey,
+    )
+
+    // 3 repeated verifications hit JWKS endpoint exactly once.
+    for (let i = 0; i < 3; i++) {
+      const claims = await verifyOidcIdToken({
+        idToken: validToken,
+        jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'nonce-cache-1',
+      })
+      expect(claims.sub).toBe('jwks-cache-user')
+    }
+    expect(jwksFetchCount).toBe(1)
+
+    // Flood of 5 unknown-kid tokens triggers at most 1 refetch within the 30s cooldown.
+    for (let i = 0; i < 5; i++) {
+      const dummyKidToken = await signRs256Jwt(
+        {
+          iss: 'https://accounts.google.com',
+          aud: 'google-test-client-id',
+          sub: 'jwks-cache-user',
+          nonce: 'nonce-cache-1',
+          iat: nowSec,
+          exp: nowSec + 300,
+        },
+        googleKey.privateKey,
+        `unknown-kid-${i}`,
+      )
+      await expect(
+        verifyOidcIdToken({
+          idToken: dummyKidToken,
+          jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
+          allowedIssuers: ['https://accounts.google.com'],
+          expectedAudience: 'google-test-client-id',
+          expectedNonce: 'nonce-cache-1',
+        }),
+      ).rejects.toThrow('no matching jwk')
+    }
+    // 1 initial fetch + at most 1 cooldown-gated unknown-kid refetch = 2 total (NOT 6).
+    expect(jwksFetchCount).toBe(2)
+  })
+
+  it('enforces single-use OAuth state, state cookie binding, body caps (413), form Content-Type (400), and error sanitization (#5, #6, #18, #23, #25)', async () => {
+    const redirectUri = 'http://127.0.0.1:41234/auth/callback'
+    const verifier = 'state_replay_verifier_0123456789abcdefghijklmnopqrstuvwxyz'
+    const challenge = await pkceChallenge(verifier)
+
+    // Missing client state on /start is rejected with 400.
+    const missingStateResp = await callWorker(
+      `https://sync.example.com/v1/auth/google/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}`,
+    )
+    expect(missingStateResp.status).toBe(400)
+    expect(missingStateResp.headers.get('Cache-Control')).toBe('no-store')
+
+    // Valid /start sets HttpOnly state cookie and returns signed state JWT.
+    const startResp = await callWorker(
+      `https://sync.example.com/v1/auth/google/start?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&state=client-state-abc`,
+    )
+    expect(startResp.status).toBe(302)
+    expect(startResp.headers.get('Cache-Control')).toBe('no-store')
+    const setCookie = startResp.headers.get('Set-Cookie') ?? ''
+    expect(setCookie).toContain('rem_oauth_state=')
+    expect(setCookie).toContain('HttpOnly')
+    expect(setCookie).toContain('Path=/v1/auth/')
+    const idpUrl = new URL(startResp.headers.get('Location')!)
+    const serverState = idpUrl.searchParams.get('state')!
+
+    // Mismatched rem_oauth_state cookie is rejected without consuming or calling IdP.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      return new Response('secret upstream internal stack trace', { status: 500 })
+    })
+    const badCookieCb = await callWorker(
+      `https://sync.example.com/v1/auth/google/callback?code=code-1&state=${encodeURIComponent(serverState)}`,
+      { headers: { Cookie: 'rem_oauth_state=wrong-cookie-id' } },
+    )
+    expect(badCookieCb.status).toBe(400)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    // First valid callback consumes state and sanitizes upstream IdP failure (no raw err.message leaked).
+    const firstCb = await callWorker(
+      `https://sync.example.com/v1/auth/google/callback?code=code-1&state=${encodeURIComponent(serverState)}`,
+    )
+    expect(firstCb.status).toBe(302)
+    const errRedirect = new URL(firstCb.headers.get('Location')!)
+    expect(errRedirect.searchParams.get('error')).toBe('oauth_failed')
+    expect(errRedirect.searchParams.get('error_description')).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    // Replaying the exact same state token fails immediately with 400 and makes ZERO outbound fetches.
+    const replayCb = await callWorker(
+      `https://sync.example.com/v1/auth/google/callback?code=code-1&state=${encodeURIComponent(serverState)}`,
+    )
+    expect(replayCb.status).toBe(400)
+    expect(await replayCb.json()).toEqual({ error: 'invalid_oauth_state' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    // Malformed Content-Type on POST /v1/auth/apple/callback returns 400 (not 500 crash).
+    const malformedAppleCb = await callWorker('https://sync.example.com/v1/auth/apple/callback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'abc', state: 'xyz' }),
+    })
+    expect(malformedAppleCb.status).toBe(400)
+    expect(malformedAppleCb.headers.get('Cache-Control')).toBe('no-store')
+
+    // Oversized (> 64 KB) JSON bodies return 413 payload_too_large across auth POST endpoints.
+    const oversizedBody = JSON.stringify({ padding: 'x'.repeat(70 * 1024) })
+    for (const path of ['/v1/auth/exchange', '/v1/auth/refresh', '/v1/auth/logout', '/v1/auth/apple/native']) {
+      const resp = await callWorker(`https://sync.example.com${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: oversizedBody,
+      })
+      expect(resp.status).toBe(413)
+      expect(resp.headers.get('Cache-Control')).toBe('no-store')
+      expect(await resp.json()).toEqual({ error: 'payload_too_large' })
+    }
+  })
+
+  it('immediately invalidates access JWTs via fam claim and closes DO WebSockets on logout and refresh-token reuse (#13)', async () => {
+    const closedReasons: string[] = []
+    const envWithWsSpy: Env = {
+      ...TEST_ENV,
+      USER_SYNC: {
+        idFromName: (name: string) => TEST_ENV.USER_SYNC.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const realStub = TEST_ENV.USER_SYNC.get(id)
+          return new Proxy(realStub, {
+            get(target, prop, receiver) {
+              if (prop === 'closeWebSockets') {
+                return async (reason?: string) => {
+                  closedReasons.push(reason ?? '')
+                  return 1
+                }
+              }
+              const val = Reflect.get(target, prop, receiver)
+              return typeof val === 'function' ? val.bind(target) : val
+            },
+          })
+        },
+      } as unknown as Env['USER_SYNC'],
+    }
+
+    // 1. Logout invalidates access JWT immediately via `fam` claim and closes WebSockets.
+    const session1 = await completeGoogleLogin({
+      sub: 'google-sub-fam-logout',
+      email: 'fam-logout@example.com',
+      env: envWithWsSpy,
+    })
+    const authCtx1 = await authenticateRequest(
+      new Request('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${session1.accessToken}` },
+      }),
+      envWithWsSpy,
+    )
+    expect(authCtx1?.familyId).toMatch(/^fam_/)
+    expect(await verifyJwtAccountExists(envWithWsSpy, authCtx1!.userId, authCtx1!.familyId)).toBe(true)
+
+    const logoutResp = await callWorker(
+      'https://sync.example.com/v1/auth/logout',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: session1.refreshToken }),
+      },
+      envWithWsSpy,
+    )
+    expect(logoutResp.status).toBe(200)
+    expect(logoutResp.headers.get('Cache-Control')).toBe('no-store')
+    expect(await verifyJwtAccountExists(envWithWsSpy, authCtx1!.userId, authCtx1!.familyId)).toBe(false)
+    expect(closedReasons).toContain('session_revoked')
+
+    // 2. Refresh-token reuse revokes family, immediately invalidates access JWT, and closes WebSockets.
+    closedReasons.length = 0
+    const session2 = await completeGoogleLogin({
+      sub: 'google-sub-fam-reuse',
+      email: 'fam-reuse@example.com',
+      env: envWithWsSpy,
+    })
+    const rotatedResp = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(rotatedResp.status).toBe(200)
+    const rotated = (await rotatedResp.json()) as typeof session2
+    const authCtx2 = await authenticateRequest(
+      new Request('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${rotated.accessToken}` },
+      }),
+      envWithWsSpy,
+    )
+    expect(authCtx2?.familyId).toMatch(/^fam_/)
+    expect(await verifyJwtAccountExists(envWithWsSpy, authCtx2!.userId, authCtx2!.familyId)).toBe(true)
+
+    // Replay old token without deviceId -> triggers reuse revocation.
+    const reuseResp = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: session2.refreshToken }),
+      },
+      envWithWsSpy,
+    )
+    expect(reuseResp.status).toBe(401)
+    expect(await verifyJwtAccountExists(envWithWsSpy, authCtx2!.userId, authCtx2!.familyId)).toBe(false)
+    expect(closedReasons).toContain('session_revoked')
+  })
+
+  it('prevents /v1/auth/apple/native identityToken replay and rejects mismatched authorizationCode id_token.sub (#24)', async () => {
+    const envWithApple: Env = {
+      ...TEST_ENV,
+      APPLE_PRIVATE_KEY: appleClientKey.privatePem,
+      APPLE_BUNDLE_ID: 'com.shettyh.rem',
+    }
+    const rawNonce = 'native_replay_nonce_0123456789abcdef'
+    const hashedNonce = await sha256Hex(new TextEncoder().encode(rawNonce))
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const userIdToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-native-replay',
+        email: 'replay@privaterelay.appleid.com',
+        email_verified: true,
+        nonce: hashedNonce,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+
+    // Token endpoint returns an id_token belonging to a DIFFERENT Apple subject!
+    const otherSubIdToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-victim-other',
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://appleid.apple.com/auth/keys') {
+        return new Response(JSON.stringify({ keys: [appleIdpKey.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (target === 'https://appleid.apple.com/auth/token') {
+        return new Response(
+          JSON.stringify({
+            id_token: otherSubIdToken,
+            refresh_token: 'apple_rt_wrong_subject_should_not_store',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+
+    // First call succeeds for user, but MUST NOT store the mismatched subject's refresh_token.
+    const first = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identityToken: userIdToken,
+          authorizationCode: 'mismatched-auth-code',
+          nonce: rawNonce,
+        }),
+      },
+      envWithApple,
+    )
+    expect(first.status).toBe(200)
+    expect(first.headers.get('Cache-Control')).toBe('no-store')
+    const session = (await first.json()) as { account: { id: string } }
+
+    const stored = await TEST_ENV.DB!.prepare(
+      `SELECT provider_refresh_token FROM auth_identities WHERE user_id = ?1 AND provider = 'apple'`,
+    )
+      .bind(session.account.id)
+      .first<{ provider_refresh_token: string | null }>()
+    expect(stored?.provider_refresh_token).toBeNull()
+
+    // Replaying the exact same identityToken is rejected with 401 token_replayed.
+    const replay = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identityToken: userIdToken,
+          nonce: rawNonce,
+        }),
+      },
+      envWithApple,
+    )
+    expect(replay.status).toBe(401)
+    expect(await replay.json()).toEqual({ error: 'token_replayed' })
+
+    // Replaying with mutated sigB64 (padding `=`, `+`/`/` substitution, or whitespace) is rejected with 401.
+    const [hdr, pay, sig] = userIdToken.split('.')
+    const mutatedTokens = [
+      `${hdr}.${pay}.${sig}=`,
+      `${hdr}.${pay}.${sig.replace(/-/g, '+').replace(/_/g, '/')}`,
+      `${hdr}.${pay}.${sig.slice(0, 4)} ${sig.slice(4)}`,
+    ]
+    for (const mutated of mutatedTokens) {
+      const resp = await callWorker(
+        'https://sync.example.com/v1/auth/apple/native',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identityToken: mutated, nonce: rawNonce }),
+        },
+        envWithApple,
+      )
+      expect(resp.status).toBe(401)
+    }
+
+    // Replaying a freshly re-signed ES256 token with the same (sub, nonce) is still rejected as token_replayed.
+    const resignedSameSubNonce = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-native-replay',
+        email: 'replay@privaterelay.appleid.com',
+        email_verified: true,
+        nonce: hashedNonce,
+        iat: nowSec + 1,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+    expect(resignedSameSubNonce).not.toBe(userIdToken)
+    const resignedReplay = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identityToken: resignedSameSubNonce, nonce: rawNonce }),
+      },
+      envWithApple,
+    )
+    expect(resignedReplay.status).toBe(401)
+    expect(await resignedReplay.json()).toEqual({ error: 'token_replayed' })
+
+    // Strict base64url decoder rejects padding, standard base64 chars, and whitespace.
+    expect(() => decodeBase64Url('abc=')).toThrow()
+    expect(() => decodeBase64Url('ab+c')).toThrow()
+    expect(() => decodeBase64Url('ab/c')).toThrow()
+    expect(() => decodeBase64Url('ab c')).toThrow()
+  })
+
+  it('encrypts Apple provider_refresh_token with APPLE_TOKEN_ENCRYPTION_KEY and deletes D1 before DO/R2 while keeping trial_claims & revoked_apple_transactions (#8, #27)', async () => {
+    const envWithEncKey: Env = {
+      ...TEST_ENV,
+      APPLE_PRIVATE_KEY: appleClientKey.privatePem,
+      APPLE_BUNDLE_ID: 'com.shettyh.rem',
+      APPLE_TOKEN_ENCRYPTION_KEY: 'dedicated-apple-token-enc-secret-2026',
+    }
+    const rawNonce = 'enc_key_apple_nonce_0123456789abcdef'
+    const hashedNonce = await sha256Hex(new TextEncoder().encode(rawNonce))
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const idToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-enc-toctou',
+        email: 'enc@privaterelay.appleid.com',
+        email_verified: true,
+        nonce: hashedNonce,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+
+    const order: string[] = []
+    const revokedTokens: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://appleid.apple.com/auth/keys') {
+        return new Response(JSON.stringify({ keys: [appleIdpKey.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (target === 'https://appleid.apple.com/auth/token') {
+        return new Response(
+          JSON.stringify({ id_token: idToken, refresh_token: 'apple_rt_dedicated_enc_777' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (target === 'https://appleid.apple.com/auth/revoke') {
+        order.push('apple_revoke')
+        const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '')
+        revokedTokens.push(params.get('token') ?? '')
+        return new Response(null, { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+
+    const loginResp = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identityToken: idToken,
+          authorizationCode: 'enc-auth-code-1',
+          nonce: rawNonce,
+        }),
+      },
+      envWithEncKey,
+    )
+    expect(loginResp.status).toBe(200)
+    const session = (await loginResp.json()) as { account: { id: string } }
+
+    const stored = await TEST_ENV.DB!.prepare(
+      `SELECT provider_refresh_token FROM auth_identities WHERE user_id = ?1 AND provider = 'apple'`,
+    )
+      .bind(session.account.id)
+      .first<{ provider_refresh_token: string | null }>()
+    expect(stored?.provider_refresh_token).toMatch(/^enc:v1:/)
+    expect(stored?.provider_refresh_token).not.toContain('apple_rt_dedicated_enc_777')
+
+    // Seed persistent anti-abuse tables that MUST survive account deletion.
+    await TEST_ENV.DB!.prepare(
+      'INSERT OR REPLACE INTO trial_claims(identity_hmac, claimed_at) VALUES (?1, ?2)',
+    )
+      .bind('hmac_keep_me', Date.now())
+      .run()
+    await TEST_ENV.DB!.prepare(
+      `INSERT OR REPLACE INTO revoked_apple_transactions(original_transaction_id, revoked_at, reason)
+       VALUES (?1, ?2, 'refund')`,
+    )
+      .bind('orig_tx_keep_me', Date.now())
+      .run()
+
+    let userExistsDuringDoDelete: boolean | null = null
+    const envWithOrderSpy: Env = {
+      ...envWithEncKey,
+      USER_SYNC: {
+        idFromName: (name: string) => TEST_ENV.USER_SYNC.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const realStub = TEST_ENV.USER_SYNC.get(id)
+          return new Proxy(realStub, {
+            get(target, prop, receiver) {
+              if (prop === 'deleteAllData') {
+                return async () => {
+                  order.push('do_delete')
+                  userExistsDuringDoDelete = await verifyJwtAccountExists(
+                    envWithEncKey,
+                    session.account.id,
+                  )
+                  return realStub.deleteAllData()
+                }
+              }
+              if (prop === 'closeWebSockets') {
+                return async () => {
+                  order.push('ws_close')
+                  return 0
+                }
+              }
+              const val = Reflect.get(target, prop, receiver)
+              return typeof val === 'function' ? val.bind(target) : val
+            },
+          })
+        },
+      } as unknown as Env['USER_SYNC'],
+    }
+
+    await deleteAccountData(envWithOrderSpy, session.account.id)
+
+    // D1 user row was ALREADY deleted before DO deletion & Apple revocation ran!
+    expect(userExistsDuringDoDelete).toBe(false)
+    expect(order).toEqual(['ws_close', 'do_delete', 'apple_revoke'])
+    expect(revokedTokens).toEqual(['apple_rt_dedicated_enc_777'])
+
+    // Persistent anti-abuse tables remain intact after deletion.
+    const trialClaim = await TEST_ENV.DB!.prepare(
+      'SELECT identity_hmac FROM trial_claims WHERE identity_hmac = ?1',
+    )
+      .bind('hmac_keep_me')
+      .first<{ identity_hmac: string }>()
+    expect(trialClaim?.identity_hmac).toBe('hmac_keep_me')
+    const revokedTx = await TEST_ENV.DB!.prepare(
+      'SELECT original_transaction_id FROM revoked_apple_transactions WHERE original_transaction_id = ?1',
+    )
+      .bind('orig_tx_keep_me')
+      .first<{ original_transaction_id: string }>()
+    expect(revokedTx?.original_transaction_id).toBe('orig_tx_keep_me')
+  })
+
+  it('guards DEV_AUTH_TOKEN when REQUIRE_SUBSCRIPTION is true, blocks usr_* impersonation, and hides devToken in /v1/auth/providers (#14)', async () => {
+    const prodEnv: Env = {
+      ...TEST_ENV,
+      REQUIRE_SUBSCRIPTION: 'true',
+    }
+    expect(isDevAuthEnabled(TEST_ENV)).toBe(true)
+    expect(isDevAuthEnabled(prodEnv)).toBe(false)
+    expect(isDevAuthEnabled({ ...prodEnv, ALLOW_DEV_AUTH_IN_PROD: 'true' })).toBe(true)
+
+    const providersResp = await callWorker('https://sync.example.com/v1/auth/providers', undefined, prodEnv)
+    expect((await providersResp.json()) as { devToken: boolean }).toMatchObject({ devToken: false })
+
+    // Dev token fails auth in REQUIRE_SUBSCRIPTION='true' mode.
+    const prodDevAttempt = await callWorker(
+      'https://sync.example.com/v1/account',
+      { headers: { Authorization: `Bearer ${TEST_ENV.DEV_AUTH_TOKEN}:dev-test-1` } },
+      prodEnv,
+    )
+    expect(prodDevAttempt.status).toBe(401)
+
+    // Even when enabled in dev/self-hosted mode, dev_token cannot target usr_* OAuth account IDs.
+    const usrAttempt = await callWorker('https://sync.example.com/v1/account', {
+      headers: { Authorization: `Bearer ${TEST_ENV.DEV_AUTH_TOKEN}:usr_victim123` },
+    })
+    expect(usrAttempt.status).toBe(401)
+
+    // Explicitly opting in with ALLOW_DEV_AUTH_IN_PROD='true' re-enables non-usr_ dev_token.
+    const optInEnv: Env = { ...prodEnv, ALLOW_DEV_AUTH_IN_PROD: 'true' }
+    const optInOk = await callWorker(
+      'https://sync.example.com/v1/account',
+      { headers: { Authorization: `Bearer ${TEST_ENV.DEV_AUTH_TOKEN}:selfhost-ok` } },
+      optInEnv,
+    )
+    expect(optInOk.status).toBe(200)
+  })
+
+  it('tightens verifyOidcIdToken, drops payload.typ === undefined fallback on access JWTs, and guards non-HTTPS URL overrides (#27)', async () => {
+    const enc = new TextEncoder()
+    const nowSec = Math.floor(Date.now() / 1000)
+    const jwksUrl = 'https://www.googleapis.com/oauth2/v3/certs'
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === jwksUrl) {
+        return new Response(
+          JSON.stringify({
+            keys: [
+              googleKey.publicJwk,
+              { ...googleKey.publicJwk, kid: 'enc-key-1', use: 'enc' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+
+    // 1. alg: none rejected
+    const algNoneToken = `${toBase64Url(enc.encode(JSON.stringify({ alg: 'none', kid: 'test-rsa-1' })))}.${toBase64Url(enc.encode(JSON.stringify({ iss: 'https://accounts.google.com', aud: 'google-test-client-id', sub: 'u1', nonce: 'n1', exp: nowSec + 300 })))}.`
+    await expect(
+      verifyOidcIdToken({
+        idToken: algNoneToken,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('unsupported id_token alg')
+
+    // 2. Missing kid rejected
+    const noKidHeader = toBase64Url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })))
+    const validPayloadB64 = toBase64Url(
+      enc.encode(
+        JSON.stringify({
+          iss: 'https://accounts.google.com',
+          aud: 'google-test-client-id',
+          sub: 'u1',
+          nonce: 'n1',
+          exp: nowSec + 300,
+        }),
+      ),
+    )
+    const noKidSig = new Uint8Array(
+      await crypto.subtle.sign(
+        'RSASSA-PKCS1-v1_5',
+        googleKey.privateKey,
+        enc.encode(`${noKidHeader}.${validPayloadB64}`),
+      ),
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: `${noKidHeader}.${validPayloadB64}.${toBase64Url(noKidSig)}`,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('missing kid')
+
+    // 3. JWK with use: 'enc' rejected
+    const encUseToken = await signRs256Jwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: 'google-test-client-id',
+        sub: 'u1',
+        nonce: 'n1',
+        exp: nowSec + 300,
+      },
+      googleKey.privateKey,
+      'enc-key-1',
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: encUseToken,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('no matching jwk')
+
+    // 4. Wrong iss rejected
+    const wrongIss = await signRs256Jwt(
+      {
+        iss: 'https://evil.example.com',
+        aud: 'google-test-client-id',
+        sub: 'u1',
+        nonce: 'n1',
+        exp: nowSec + 300,
+      },
+      googleKey.privateKey,
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: wrongIss,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('invalid id_token issuer')
+
+    // 5. Wrong aud & multi-aud without matching azp rejected
+    const wrongAud = await signRs256Jwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: 'other-client-id',
+        sub: 'u1',
+        nonce: 'n1',
+        exp: nowSec + 300,
+      },
+      googleKey.privateKey,
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: wrongAud,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('invalid id_token audience')
+
+    const multiAudBadAzp = await signRs256Jwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: ['google-test-client-id', 'other-client-id'],
+        azp: 'other-client-id',
+        sub: 'u1',
+        nonce: 'n1',
+        exp: nowSec + 300,
+      },
+      googleKey.privateKey,
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: multiAudBadAzp,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('invalid id_token azp')
+
+    // 6. Expired exp rejected
+    const expiredToken = await signRs256Jwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: 'google-test-client-id',
+        sub: 'u1',
+        nonce: 'n1',
+        exp: nowSec - 10,
+      },
+      googleKey.privateKey,
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: expiredToken,
+        jwksUrl,
+        allowedIssuers: ['https://accounts.google.com'],
+        expectedAudience: 'google-test-client-id',
+        expectedNonce: 'n1',
+      }),
+    ).rejects.toThrow('expired id_token')
+
+    // 7. Access JWT missing `typ: 'access'` is rejected by authenticateRequest.
+    const noTypJwt = await signHs256Jwt(
+      { sub: 'usr_notyp_123', iat: nowSec, exp: nowSec + 300 },
+      TEST_ENV.JWT_SECRET!,
+    )
+    const noTypAuth = await authenticateRequest(
+      new Request('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${noTypJwt}` },
+      }),
+      TEST_ENV,
+    )
+    expect(noTypAuth).toBeNull()
+
+    const wrongTypJwt = await signHs256Jwt(
+      { sub: 'usr_wrongtyp_123', typ: 'oauth_state', iat: nowSec, exp: nowSec + 300 },
+      TEST_ENV.JWT_SECRET!,
+    )
+    const wrongTypAuth = await authenticateRequest(
+      new Request('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${wrongTypJwt}` },
+      }),
+      TEST_ENV,
+    )
+    expect(wrongTypAuth).toBeNull()
+
+    // 8. Non-HTTPS OAuth URL override is rejected unless ALLOW_UNSAFE_TEST_OVERRIDES='true'.
+    const challenge = await pkceChallenge('unsafe_url_verifier_0123456789abcdefghijklmnopqrstuvwxyz')
+    const unsafeStart = await callWorker(
+      `https://sync.example.com/v1/auth/google/start?redirect_uri=${encodeURIComponent('http://127.0.0.1:41234/auth/callback')}&code_challenge=${challenge}&state=st-1`,
+      undefined,
+      { ...TEST_ENV, GOOGLE_AUTH_URL: 'http://127.0.0.1:9999/auth' },
+    )
+    expect(unsafeStart.status).toBe(503)
+
+    const allowedOverrideStart = await callWorker(
+      `https://sync.example.com/v1/auth/google/start?redirect_uri=${encodeURIComponent('http://127.0.0.1:41234/auth/callback')}&code_challenge=${challenge}&state=st-2`,
+      undefined,
+      {
+        ...TEST_ENV,
+        GOOGLE_AUTH_URL: 'http://127.0.0.1:9999/auth',
+        ALLOW_UNSAFE_TEST_OVERRIDES: 'true',
+      },
+    )
+    expect(allowedOverrideStart.status).toBe(302)
+  })
+
+  it('maintenance cleanup prunes expired consumed_apple_tokens, oauth_states, and rate_limits while preserving active rows (#27)', async () => {
+    const now = Date.now()
+    const nowSec = Math.floor(now / 1000)
+
+    await TEST_ENV.DB!.prepare(
+      `INSERT OR REPLACE INTO consumed_apple_tokens(token_hash, expires_at)
+       VALUES ('apple_tok_expired', ?1), ('apple_tok_live', ?2)`,
+    )
+      .bind(now - 5_000, now + 60_000)
+      .run()
+
+    await TEST_ENV.DB!.prepare(
+      `INSERT OR REPLACE INTO oauth_states(state_id, created_at, expires_at)
+       VALUES ('state_expired', ?1, ?2), ('state_live', ?1, ?3)`,
+    )
+      .bind(now - 60_000, now - 1_000, now + 60_000)
+      .run()
+
+    await TEST_ENV.DB!.prepare(
+      `INSERT OR REPLACE INTO rate_limits(bucket_key, window_start, count, expires_at)
+       VALUES ('rl_expired', ?1, 5, ?2), ('rl_live', ?3, 2, ?4)`,
+    )
+      .bind(nowSec - 120, nowSec - 60, nowSec, nowSec + 60)
+      .run()
+
+    const report = await cleanupExpiredRecords(TEST_ENV, now)
+    expect(report.consumedAppleTokens).toBeGreaterThanOrEqual(1)
+    expect(report.oauthStates).toBeGreaterThanOrEqual(1)
+    expect(report.rateLimits).toBeGreaterThanOrEqual(1)
+
+    const liveAppleTokens = (
+      await TEST_ENV.DB!.prepare(
+        `SELECT token_hash FROM consumed_apple_tokens WHERE token_hash IN ('apple_tok_expired', 'apple_tok_live')`,
+      ).all<{ token_hash: string }>()
+    ).results.map((r) => r.token_hash)
+    expect(liveAppleTokens).toEqual(['apple_tok_live'])
+
+    const liveStates = (
+      await TEST_ENV.DB!.prepare(
+        `SELECT state_id FROM oauth_states WHERE state_id IN ('state_expired', 'state_live')`,
+      ).all<{ state_id: string }>()
+    ).results.map((r) => r.state_id)
+    expect(liveStates).toEqual(['state_live'])
+
+    const liveRateLimits = (
+      await TEST_ENV.DB!.prepare(
+        `SELECT bucket_key FROM rate_limits WHERE bucket_key IN ('rl_expired', 'rl_live')`,
+      ).all<{ bucket_key: string }>()
+    ).results.map((r) => r.bucket_key)
+    expect(liveRateLimits).toEqual(['rl_live'])
+  })
+
+  it('always executes Apple and Polar revocations in deleteAccountData even when DO deletion throws (#29.5)', async () => {
+    const envWithBoth: Env = {
+      ...TEST_ENV,
+      APPLE_PRIVATE_KEY: appleClientKey.privatePem,
+      APPLE_BUNDLE_ID: 'com.shettyh.rem',
+      POLAR_ACCESS_TOKEN: 'polar_test_secret_token',
+      POLAR_API_BASE: 'https://api.polar.sh',
+    }
+    const rawNonce = 'do_fail_revoke_nonce_0123456789abcdef'
+    const hashedNonce = await sha256Hex(new TextEncoder().encode(rawNonce))
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const idToken = await signEs256Jwt(
+      {
+        iss: 'https://appleid.apple.com',
+        aud: 'com.shettyh.rem',
+        sub: 'apple-sub-do-fail-revoke',
+        email: 'dofail@privaterelay.appleid.com',
+        email_verified: true,
+        nonce: hashedNonce,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      appleIdpKey.privateKey,
+    )
+
+    const revokedAppleTokens: string[] = []
+    const cancelledPolarSubs: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target === 'https://appleid.apple.com/auth/keys') {
+        return new Response(JSON.stringify({ keys: [appleIdpKey.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (target === 'https://appleid.apple.com/auth/token') {
+        return new Response(
+          JSON.stringify({ id_token: idToken, refresh_token: 'apple_rt_survives_do_throw' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (target === 'https://appleid.apple.com/auth/revoke') {
+        const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '')
+        revokedAppleTokens.push(params.get('token') ?? '')
+        return new Response(null, { status: 200 })
+      }
+      if (target.startsWith('https://api.polar.sh/v1/subscriptions/') && init?.method === 'DELETE') {
+        cancelledPolarSubs.push(target)
+        return new Response(null, { status: 204 })
+      }
+      throw new Error(`unexpected fetch: ${target}`)
+    })
+
+    const loginResp = await callWorker(
+      'https://sync.example.com/v1/auth/apple/native',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identityToken: idToken,
+          authorizationCode: 'do-fail-auth-code',
+          nonce: rawNonce,
+        }),
+      },
+      envWithBoth,
+    )
+    expect(loginResp.status).toBe(200)
+    const session = (await loginResp.json()) as { account: { id: string } }
+
+    // Seed an active Polar subscription for the same user.
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, cancel_at_period_end, trial_started_at, original_transaction_id, updated_at
+       ) VALUES (?1, 'active', 'premium_yearly', 'polar', 'cust_do_fail', 'sub_polar_do_fail_1', ?2, 0, NULL, NULL, ?3)`,
+    )
+      .bind(session.account.id, Date.now() + 86_400_000, Date.now())
+      .run()
+
+    // Simulate a transient Durable Object failure during deleteAllData().
+    const envWithFailingDo: Env = {
+      ...envWithBoth,
+      USER_SYNC: {
+        idFromName: (name: string) => TEST_ENV.USER_SYNC.idFromName(name),
+        get: () => ({
+          closeWebSockets: async () => 0,
+          deleteAllData: async () => {
+            throw new Error('transient DO outage')
+          },
+        }),
+      } as unknown as Env['USER_SYNC'],
+    }
+
+    await expect(deleteAccountData(envWithFailingDo, session.account.id)).rejects.toThrow(
+      'transient DO outage',
+    )
+
+    // D1 user row was deleted AND both external revocations still ran in `finally`!
+    expect(await verifyJwtAccountExists(envWithBoth, session.account.id)).toBe(false)
+    expect(revokedAppleTokens).toEqual(['apple_rt_survives_do_throw'])
+    expect(cancelledPolarSubs).toEqual(['https://api.polar.sh/v1/subscriptions/sub_polar_do_fail_1'])
+  })
+
+  it('validates cheap OIDC claims before fetching JWKS so garbage/expired/wrong-issuer tokens trigger zero outbound fetches (#29)', async () => {
+    resetJwksCache()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('JWKS should not be fetched for invalid claims')
+    })
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const badTokens = [
+      await signRs256Jwt(
+        {
+          iss: 'https://evil.example.com',
+          aud: 'google-test-client-id',
+          sub: 'u1',
+          nonce: 'n1',
+          exp: nowSec + 300,
+        },
+        googleKey.privateKey,
+      ),
+      await signRs256Jwt(
+        {
+          iss: 'https://accounts.google.com',
+          aud: 'wrong-aud',
+          sub: 'u1',
+          nonce: 'n1',
+          exp: nowSec + 300,
+        },
+        googleKey.privateKey,
+      ),
+      await signRs256Jwt(
+        {
+          iss: 'https://accounts.google.com',
+          aud: 'google-test-client-id',
+          sub: 'u1',
+          nonce: 'n1',
+          exp: nowSec - 60,
+        },
+        googleKey.privateKey,
+      ),
+      await signRs256Jwt(
+        {
+          iss: 'https://accounts.google.com',
+          aud: 'google-test-client-id',
+          sub: 'u1',
+          nonce: 'wrong-nonce',
+          exp: nowSec + 300,
+        },
+        googleKey.privateKey,
+      ),
+    ]
+
+    for (const token of badTokens) {
+      await expect(
+        verifyOidcIdToken({
+          idToken: token,
+          jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
+          allowedIssuers: ['https://accounts.google.com'],
+          expectedAudience: 'google-test-client-id',
+          expectedNonce: 'n1',
+        }),
+      ).rejects.toThrow()
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

@@ -1,16 +1,27 @@
+import { timingSafeHmacEqual } from './http'
 import type { Env } from './types'
 
 const USER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const MAX_FAMILY_ID_LENGTH = 128
 const TEXT_ENCODER = new TextEncoder()
 const TEXT_DECODER = new TextDecoder()
 
 export interface AuthContext {
   userId: string
   authMethod: 'jwt' | 'dev_token'
+  familyId?: string
 }
 
 export function isValidUserId(userId: string): boolean {
   return USER_ID_RE.test(userId)
+}
+
+export function isDevAuthEnabled(env: Env): boolean {
+  if (!env.DEV_AUTH_TOKEN?.trim()) return false
+  const requireSub = env.REQUIRE_SUBSCRIPTION?.trim().toLowerCase() === 'true'
+  const allowInProd = env.ALLOW_DEV_AUTH_IN_PROD?.trim().toLowerCase() === 'true'
+  if (requireSub && !allowInProd) return false
+  return true
 }
 
 export async function authenticateRequest(
@@ -29,27 +40,55 @@ export async function authenticateRequest(
       payload &&
       typeof payload.sub === 'string' &&
       isValidUserId(payload.sub) &&
-      (payload.typ === undefined || payload.typ === 'access')
+      payload.typ === 'access'
     ) {
+      if (payload.fam !== undefined) {
+        if (
+          typeof payload.fam !== 'string' ||
+          payload.fam.length === 0 ||
+          payload.fam.length > MAX_FAMILY_ID_LENGTH
+        ) {
+          return null
+        }
+        return { userId: payload.sub, authMethod: 'jwt', familyId: payload.fam }
+      }
       return { userId: payload.sub, authMethod: 'jwt' }
     }
   }
 
-  if (env.DEV_AUTH_TOKEN && env.DEV_AUTH_TOKEN.length > 0) {
-    const userId = verifyDevToken(token, env.DEV_AUTH_TOKEN)
+  if (isDevAuthEnabled(env)) {
+    const userId = await verifyDevToken(token, env)
     if (userId) return { userId, authMethod: 'dev_token' }
   }
 
   return null
 }
 
-export async function verifyJwtAccountExists(env: Env, userId: string): Promise<boolean> {
+export async function verifyJwtAccountExists(
+  env: Env,
+  userId: string,
+  familyId?: string,
+): Promise<boolean> {
   if (!env.DB) return true
   try {
     const row = await env.DB.prepare('SELECT id FROM users WHERE id = ?1')
       .bind(userId)
       .first<{ id: string }>()
-    return row !== null
+    if (!row) return false
+
+    if (familyId !== undefined) {
+      if (familyId.length === 0) return false
+      const session = await env.DB.prepare(
+        `SELECT 1 AS active FROM refresh_tokens
+         WHERE user_id = ?1 AND family_id = ?2 AND revoked_at IS NULL AND expires_at > ?3
+         LIMIT 1`,
+      )
+        .bind(userId, familyId, Date.now())
+        .first<{ active: number }>()
+      return session !== null
+    }
+
+    return true
   } catch (err) {
     const message = err instanceof Error ? err.message : ''
     if (message.includes('no such table')) {
@@ -59,15 +98,19 @@ export async function verifyJwtAccountExists(env: Env, userId: string): Promise<
   }
 }
 
-function verifyDevToken(token: string, expectedSecret: string): string | null {
+async function verifyDevToken(token: string, env: Env): Promise<string | null> {
+  if (!isDevAuthEnabled(env)) return null
+  const expectedSecret = env.DEV_AUTH_TOKEN!
   const colonIdx = token.indexOf(':')
   if (colonIdx === -1) {
-    return timingSafeStringEqual(token, expectedSecret) ? 'dev-user' : null
+    return (await timingSafeHmacEqual(token, expectedSecret)) ? 'dev-user' : null
   }
   const secretPart = token.slice(0, colonIdx)
   const userIdPart = token.slice(colonIdx + 1)
-  if (!timingSafeStringEqual(secretPart, expectedSecret)) return null
+  if (!(await timingSafeHmacEqual(secretPart, expectedSecret))) return null
   if (!isValidUserId(userIdPart)) return null
+  // Prevent dev_token from impersonating real OAuth accounts (`usr_*`).
+  if (userIdPart.startsWith('usr_')) return null
   return userIdPart
 }
 
@@ -132,7 +175,7 @@ export async function verifyHs256Jwt(
   const valid = await crypto.subtle.verify('HMAC', key, signatureBytes, signingInput)
   if (!valid) return null
 
-  if (typeof payload.exp !== 'number') return null
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null
   const nowSec = Math.floor(Date.now() / 1000)
   if (payload.exp <= nowSec) return null
 
@@ -158,7 +201,12 @@ export function encodeBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+const STRICT_BASE64URL_RE = /^[A-Za-z0-9_-]+$/
+
 export function decodeBase64Url(input: string): Uint8Array {
+  if (!STRICT_BASE64URL_RE.test(input) || input.length % 4 === 1) {
+    throw new Error('invalid base64url encoding')
+  }
   const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4)
   const binary = atob(padded)
   const bytes = new Uint8Array(binary.length)
