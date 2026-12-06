@@ -127,6 +127,8 @@ jobs:
               "install.sh",
               "tools/*",
               "tools/**",
+              "src-tauri/Cargo.toml",
+              "src-tauri/Cargo.lock",
               "ios/Config/Version.xcconfig",
               "ios/project.yml",
               "ios/Rem.xcodeproj/**",

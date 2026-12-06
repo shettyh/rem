@@ -999,3 +999,117 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
         "in-flight refresh must not resurrect deleted credentials after sign-out"
     );
 }
+
+#[test]
+fn refresh_rejects_mismatched_account_id_without_overwriting_credentials() {
+    let (_dir, collection) = open_temp_collection();
+    let store = MemoryCredentialStore::default();
+    let server_url = "https://sync-mismatch-refresh.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_expected".into(),
+        email: Some("alice@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-initial".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-1".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+
+    let wrong_acct_auth = MockAuthClient::new("usr_different", "jwt-initial");
+    let err = fetch_account_with_client(&collection, &store, &wrong_acct_auth, 2_000).unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)));
+    assert_eq!(
+        store.load(server_url, "usr_expected").unwrap().as_ref(),
+        Some(&creds)
+    );
+}
+
+#[test]
+fn delete_cloud_account_retries_once_on_401_with_refreshed_token() {
+    let (_dir, collection) = open_temp_collection();
+    let store = MemoryCredentialStore::default();
+    let server_url = "https://sync-delete-retry.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_del".into(),
+        email: Some("alice@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-stale".into(),
+        access_expires_at: 9_999_999,
+        refresh_token: "rt-1".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 1_000, false).unwrap();
+
+    let auth = MockAuthClient::new("usr_del", "jwt-server-rotated");
+    delete_cloud_account_with_client(&collection, &store, &auth, 1_600).unwrap();
+
+    assert_eq!(*auth.refresh_count.lock().unwrap(), 1);
+    assert_eq!(
+        *auth.deleted_tokens.lock().unwrap(),
+        vec!["jwt-refreshed-1"]
+    );
+    assert!(store.load(server_url, "usr_del").unwrap().is_none());
+    assert!(collection.sync_state().unwrap().account_id.is_none());
+}
+
+#[test]
+fn refresh_propagates_permanent_credential_store_save_failure() {
+    struct PermanentFailSaveStore {
+        inner: MemoryCredentialStore,
+        fail_saves: Mutex<bool>,
+        save_attempts: Mutex<usize>,
+    }
+
+    impl CredentialStore for PermanentFailSaveStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            if *self.fail_saves.lock().unwrap() {
+                *self.save_attempts.lock().unwrap() += 1;
+                return Err(SyncError::CredentialStore("keychain read-only".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let (_dir, collection) = open_temp_collection();
+    let store = PermanentFailSaveStore {
+        inner: MemoryCredentialStore::default(),
+        fail_saves: Mutex::new(false),
+        save_attempts: Mutex::new(0),
+    };
+    let server_url = "https://sync-perm-save-fail.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_perm".into(),
+        email: Some("alice@example.com".into()),
+        provider: "apple".into(),
+        access_token: "jwt-old".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-1".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+
+    *store.fail_saves.lock().unwrap() = true;
+    let auth = MockAuthClient::new("usr_perm", "jwt-old");
+    let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
+    assert!(matches!(err, SyncError::CredentialStore(msg) if msg == "keychain read-only"));
+    assert_eq!(*store.save_attempts.lock().unwrap(), 3);
+    assert_eq!(
+        store.load(server_url, "usr_perm").unwrap().as_ref(),
+        Some(&creds)
+    );
+}

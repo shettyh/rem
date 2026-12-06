@@ -5045,19 +5045,29 @@ final class RemAppTests: XCTestCase {
                 @MainActor
                 func findToastFrame(
                     in inspector: ViewTreeInspector,
+                    image: UIImage,
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
-                    let msgBox = try XCTUnwrap(
-                        inspector.firstTextBox(in: textBoxes, containing: toastText),
-                        "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message"
+                    let msgFrame = try XCTUnwrap(
+                        inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
+                            ?? inspector.firstNode { node in
+                                node.identifier == "rem.toastMessage"
+                                    || node.label.localizedCaseInsensitiveContains(toastText)
+                            }?.frameInRoot
+                            ?? inspector.recognizedTextBoxes(
+                                in: image,
+                                usesLanguageCorrection: true,
+                                recognitionLevel: .accurate
+                            ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame,
+                        "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message (ocr: \(textBoxes.map(\.text)))"
                     )
                     return inspector.enclosingStyledLayerFrame(
-                        containing: msgBox.frame,
+                        containing: msgFrame,
                         minHeight: 28,
                         maxHeight: 84,
                         maxWidth: min(500, viewport.size.width)
-                    ) ?? msgBox.frame
+                    ) ?? msgFrame
                 }
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
@@ -5069,6 +5079,7 @@ final class RemAppTests: XCTestCase {
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
                 let toastBefore = try findToastFrame(
                     in: inspectorBefore,
+                    image: unrevealedImage,
                     textBoxes: textBoxesBefore,
                     phase: "unrevealed"
                 )
@@ -5156,6 +5167,7 @@ final class RemAppTests: XCTestCase {
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
                 let toastAfter = try findToastFrame(
                     in: inspectorAfter,
+                    image: revealedImage,
                     textBoxes: textBoxesAfter,
                     phase: "revealed"
                 )
