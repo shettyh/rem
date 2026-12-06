@@ -271,9 +271,11 @@ impl SnapshotReducer {
                 }
                 let normalized_name =
                     normalize_deck_name(name).unwrap_or_else(|_| name.trim().to_owned());
-                let next_icon = icon
-                    .as_ref()
-                    .map(|inner| inner.as_deref().and_then(|raw| validate_deck_icon(raw).ok()));
+                let next_icon = icon.as_ref().map(|inner| {
+                    inner
+                        .as_deref()
+                        .and_then(|raw| validate_deck_icon(raw).ok())
+                });
                 match self.decks.get_mut(id) {
                     None => {
                         let updated_at = (*created_at).max(wall_ms);
@@ -1023,10 +1025,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(
-            reducer.to_snapshot().decks[0].icon.as_deref(),
-            Some("👩🏽‍❤️‍💋‍👨🏾")
-        );
+        assert_eq!(reducer.to_snapshot().decks[0].icon.as_deref(), Some("👩🏽‍❤️‍💋‍👨🏾"));
     }
 
     #[test]

@@ -1974,6 +1974,57 @@ final class RemAppTests: XCTestCase {
             return results
         }
 
+        /// Crops `image` to `pointRect` (in UIKit top-left point coordinates) and runs Vision OCR
+        /// at native crop resolution, avoiding full-frame downscaling that can drop small 13pt
+        /// toast/pill labels on wide iPad canvases in software-rendered CI simulators.
+        func recognizedTextBoxes(
+            in image: UIImage,
+            croppedTo pointRect: CGRect,
+            usesLanguageCorrection: Bool = true,
+            recognitionLevel: VNRequestTextRecognitionLevel = .accurate
+        ) -> [(text: String, frame: CGRect)] {
+            guard let cgImage = image.cgImage, image.size.width > 0, image.size.height > 0 else {
+                return []
+            }
+            let scaleX = CGFloat(cgImage.width) / image.size.width
+            let scaleY = CGFloat(cgImage.height) / image.size.height
+            let imageBounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+            let pixelRect = CGRect(
+                x: pointRect.minX * scaleX,
+                y: pointRect.minY * scaleY,
+                width: pointRect.width * scaleX,
+                height: pointRect.height * scaleY
+            ).integral.intersection(imageBounds)
+            guard pixelRect.width >= 4, pixelRect.height >= 4,
+                  let cropped = cgImage.cropping(to: pixelRect) else {
+                return []
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = recognitionLevel
+            request.usesLanguageCorrection = usesLanguageCorrection
+            let handler = VNImageRequestHandler(cgImage: cropped, orientation: .up, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return []
+            }
+            let cropPointOrigin = CGPoint(x: pixelRect.minX / scaleX, y: pixelRect.minY / scaleY)
+            let cropPointSize = CGSize(width: pixelRect.width / scaleX, height: pixelRect.height / scaleY)
+            var results: [(String, CGRect)] = []
+            for obs in request.results ?? [] {
+                guard let candidate = obs.topCandidates(1).first else { continue }
+                let box = obs.boundingBox
+                let rect = CGRect(
+                    x: cropPointOrigin.x + box.minX * cropPointSize.width,
+                    y: cropPointOrigin.y + (1.0 - box.maxY) * cropPointSize.height,
+                    width: box.width * cropPointSize.width,
+                    height: box.height * cropPointSize.height
+                )
+                results.append((candidate.string, rect))
+            }
+            return results
+        }
+
         func allLayers() -> [CALayer] {
             var result: [CALayer] = []
             var queue: [CALayer] = [root.layer]
@@ -5054,25 +5105,97 @@ final class RemAppTests: XCTestCase {
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
-                    let msgFrame = try XCTUnwrap(
+                    let maxToastWidth = min(500, viewport.size.width)
+                    let directMsgFrame: CGRect? =
                         inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
-                            ?? inspector.firstNode { node in
-                                node.identifier == "rem.toastMessage"
-                                    || node.label.localizedCaseInsensitiveContains(toastText)
-                            }?.frameInRoot
-                            ?? inspector.recognizedTextBoxes(
-                                in: image,
-                                usesLanguageCorrection: true,
-                                recognitionLevel: .accurate
-                            ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame,
+                        ?? inspector.firstNode { node in
+                            node.identifier == "rem.toastMessage"
+                                || node.label.localizedCaseInsensitiveContains(toastText)
+                        }?.frameInRoot
+                        ?? inspector.recognizedTextBoxes(
+                            in: image,
+                            usesLanguageCorrection: true,
+                            recognitionLevel: .accurate
+                        ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
+
+                    if let msgFrame = directMsgFrame {
+                        return inspector.enclosingStyledLayerFrame(
+                            containing: msgFrame,
+                            minHeight: 28,
+                            maxHeight: 84,
+                            maxWidth: maxToastWidth
+                        ) ?? msgFrame
+                    }
+
+                    // Vision full-frame OCR on wide 2388px iPad canvases can drop small 13pt
+                    // light-on-dark footnote text inside the toast pill while still detecting "OK"
+                    // or the styled toast CALayer. Probe candidate toast regions at native crop
+                    // resolution before falling back to the styled pill enclosing "OK".
+                    let viewportBounds = CGRect(origin: .zero, size: viewport.size)
+                    var candidateRegions: [CGRect] = []
+                    let okBox = inspector.firstTextBox(in: textBoxes, matching: {
+                        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .caseInsensitiveCompare("OK") == .orderedSame
+                    })
+                    let okPill: CGRect? = okBox.flatMap { box in
+                        inspector.enclosingStyledLayerFrame(
+                            containing: box.frame,
+                            minHeight: 28,
+                            maxHeight: 84,
+                            maxWidth: maxToastWidth
+                        )
+                    }
+                    if let okPill {
+                        candidateRegions.append(okPill)
+                    }
+                    if let okBox {
+                        let band = CGRect(
+                            x: 0,
+                            y: okBox.frame.minY - 24,
+                            width: viewport.size.width,
+                            height: okBox.frame.height + 48
+                        ).intersection(viewportBounds)
+                        if !band.isEmpty {
+                            candidateRegions.append(band)
+                        }
+                    }
+                    for layer in inspector.allLayers() {
+                        let f = inspector.frameInRoot(of: layer)
+                        guard f.height >= 28, f.height <= 84,
+                              f.width >= 160, f.width <= maxToastWidth,
+                              layer.cornerRadius >= 4 || layer.backgroundColor != nil else {
+                            continue
+                        }
+                        if !candidateRegions.contains(where: { $0.equalTo(f) }) {
+                            candidateRegions.append(f)
+                        }
+                    }
+
+                    for candidate in candidateRegions {
+                        let cropBoxes = inspector.recognizedTextBoxes(
+                            in: image,
+                            croppedTo: candidate.insetBy(dx: -8, dy: -8),
+                            usesLanguageCorrection: true,
+                            recognitionLevel: .accurate
+                        )
+                        if let matched = inspector.firstTextBox(in: cropBoxes, containing: toastText) {
+                            return inspector.enclosingStyledLayerFrame(
+                                containing: matched.frame,
+                                minHeight: 28,
+                                maxHeight: 84,
+                                maxWidth: maxToastWidth
+                            ) ?? matched.frame
+                        }
+                    }
+
+                    if appState.toastMessage == toastText, let okPill, okPill.width >= 160 {
+                        return okPill
+                    }
+
+                    return try XCTUnwrap(
+                        nil as CGRect?,
                         "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message (ocr: \(textBoxes.map(\.text)))"
                     )
-                    return inspector.enclosingStyledLayerFrame(
-                        containing: msgFrame,
-                        minHeight: 28,
-                        maxHeight: 84,
-                        maxWidth: min(500, viewport.size.width)
-                    ) ?? msgFrame
                 }
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
