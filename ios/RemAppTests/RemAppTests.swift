@@ -476,8 +476,10 @@ final class RemAppTests: XCTestCase {
         let (_, store) = try makeTempStore()
 
         let appState = AppState(store: store)
-        let createdDeck = await appState.createDeck(name: "Systems", color: "#5a47e8")
+        let createdDeck = await appState.createDeck(name: "Systems", icon: "🦀")
         let created = try XCTUnwrap(createdDeck)
+        XCTAssertEqual(created.icon, "🦀")
+        XCTAssertFalse(created.color.isEmpty)
         XCTAssertEqual(created.settings.desiredRetention, 0.9, accuracy: 0.0001)
         XCTAssertEqual(created.settings.newPerDay, 20)
         XCTAssertEqual(created.settings.maxReviews, 9999)
@@ -503,11 +505,13 @@ final class RemAppTests: XCTestCase {
             id: created.id,
             name: "Distributed Systems",
             color: "#1e9b5e",
+            icon: .set(icon: "⚙️"),
             settings: patch
         )
         let updated = try XCTUnwrap(updatedDeck)
         XCTAssertEqual(updated.name, "Distributed Systems")
         XCTAssertEqual(updated.color, "#1e9b5e")
+        XCTAssertEqual(updated.icon, "⚙️")
         XCTAssertEqual(updated.desiredRetention, 0.93, accuracy: 0.0001)
         XCTAssertEqual(updated.newPerDay, 30)
         XCTAssertEqual(updated.maxReviews, 180)
@@ -705,9 +709,9 @@ final class RemAppTests: XCTestCase {
         XCTAssertFalse(DeckTreeBuilder.isDescendantOrSelf("CSS", of: "CS"))
 
         let summaries: [DeckSummaryDto] = [
-            DeckSummaryDto(id: "d1", name: "Languages::Spanish::Verbs", color: "#5a47e8", totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d2", name: "Languages::Spanish::Vocab", color: "#1e9b5e", totalCards: 5, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d3", name: "Languages", color: "#d97914", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d1", name: "Languages::Spanish::Verbs", color: "#5a47e8", icon: nil, totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d2", name: "Languages::Spanish::Vocab", color: "#1e9b5e", icon: nil, totalCards: 5, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d3", name: "Languages", color: "#d97914", icon: "🇪🇸", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
         ]
         let roots = DeckTreeBuilder.build(from: summaries)
         XCTAssertEqual(roots.count, 1)
@@ -967,11 +971,11 @@ final class RemAppTests: XCTestCase {
 
         // 2. Duplicate-named decks are preserved as siblings instead of overwriting
         let summaries: [DeckSummaryDto] = [
-            DeckSummaryDto(id: "d1", name: "Anatomy::Unit 01::Cells", color: "#5a47e8", totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d2", name: "Anatomy::Unit 02::Bones", color: "#1e9b5e", totalCards: 15, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d3", name: "CS", color: "#d97914", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d4", name: "CS::Rust", color: "#3ba0e8", totalCards: 6, dueCount: 2, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d5", name: "CS", color: "#e8638c", totalCards: 2, dueCount: 0, newDueCount: 0, masteredRatio: 1.0, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d1", name: "Anatomy::Unit 01::Cells", color: "#5a47e8", icon: nil, totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d2", name: "Anatomy::Unit 02::Bones", color: "#1e9b5e", icon: nil, totalCards: 15, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d3", name: "CS", color: "#d97914", icon: nil, totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d4", name: "CS::Rust", color: "#3ba0e8", icon: "🦀", totalCards: 6, dueCount: 2, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d5", name: "CS", color: "#e8638c", icon: nil, totalCards: 2, dueCount: 0, newDueCount: 0, masteredRatio: 1.0, desiredRetention: 0.9),
         ]
         let roots = DeckTreeBuilder.build(from: summaries)
         XCTAssertEqual(roots.count, 3)
@@ -1472,7 +1476,7 @@ final class RemAppTests: XCTestCase {
 
         // 2. AppState end-to-end flow: pre-existing deck triggers replacement detection
         let appState = AppState(store: store)
-        let existing = await appState.createDeck(name: "Languages::Spanish", color: "#5a47e8")
+        let existing = await appState.createDeck(name: "Languages::Spanish", icon: nil)
         XCTAssertNotNil(existing)
 
         let pending = await appState.prepareApkgImport(from: apkgURL)
@@ -2475,6 +2479,7 @@ final class RemAppTests: XCTestCase {
             id: "virtual-archive-notes",
             name: "Archive::Notes",
             color: "#3ba0e8",
+            icon: nil,
             totalCards: 4,
             dueCount: 2,
             newDueCount: 1,
@@ -2632,7 +2637,7 @@ final class RemAppTests: XCTestCase {
             nowMs: now + 10
         )
 
-        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color)
+        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let tagMeta = CardSearchResultMeta.build(hit: hit, query: "extra")
         XCTAssertEqual(tagMeta.displayDeckName, "Rust / Memory")
         XCTAssertEqual(tagMeta.backPreview, "Runs cleanup when a value leaves scope.")
@@ -2662,7 +2667,7 @@ final class RemAppTests: XCTestCase {
             siblingGroupId: nil,
             clozeIndex: 2
         )
-        let rationaleHit = CardSearchHitDto(card: cardWithRationale, deckName: deck.name, deckColor: deck.color)
+        let rationaleHit = CardSearchHitDto(card: cardWithRationale, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let rationaleMeta = CardSearchResultMeta.build(hit: rationaleHit, query: "allocator")
         XCTAssertEqual(rationaleMeta.clozeBadge, "c2")
         XCTAssertEqual(rationaleMeta.rationalePreview, "Hit an allocator destructor ordering bug during refactor.")
@@ -2804,7 +2809,7 @@ final class RemAppTests: XCTestCase {
         exportScreenshotIfConfigured(rootSearchDark, filename: "ios-root-search-tab-dark.png")
 
         // 3. Highlighted CardSearchResultRow renders cleanly in light & dark mode.
-        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color)
+        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let entry = CardSearchEntry(hit: hit, meta: CardSearchResultMeta.build(hit: hit, query: "raft"))
         let rowView = CardSearchResultRow(entry: entry) {}
             .padding(16)
@@ -2902,7 +2907,7 @@ final class RemAppTests: XCTestCase {
         appState.hasDismissedOnboarding = false
         XCTAssertFalse(appState.canTriggerGlobalShortcuts)
 
-        let deck = await appState.createDeck(name: "Systems", color: "#5a47e8")
+        let deck = await appState.createDeck(name: "Systems", icon: nil)
         XCTAssertNotNil(deck)
         XCTAssertTrue(appState.canTriggerGlobalShortcuts)
 
@@ -3167,7 +3172,7 @@ final class RemAppTests: XCTestCase {
             clozeIndex: 4
         )
         let searchMeta = CardSearchResultMeta.build(
-            hit: CardSearchHitDto(card: c4Card, deckName: "Lower Limb::Anatomy", deckColor: "#5a47e8"),
+            hit: CardSearchHitDto(card: c4Card, deckName: "Lower Limb::Anatomy", deckColor: "#5a47e8", deckIcon: nil),
             query: "artery"
         )
         XCTAssertEqual(searchMeta.clozeBadge, "c4")
@@ -3321,7 +3326,7 @@ final class RemAppTests: XCTestCase {
 
         // Search meta for untitled IO Enhanced card uses back fallback without duplicating backPreview.
         let ioSearchMeta = CardSearchResultMeta.build(
-            hit: CardSearchHitDto(card: ioEnhancedCard, deckName: "Anatomy::Lower Limb", deckColor: "#1e9b5e"),
+            hit: CardSearchHitDto(card: ioEnhancedCard, deckName: "Anatomy::Lower Limb", deckColor: "#1e9b5e", deckIcon: nil),
             query: "femoral"
         )
         XCTAssertEqual(ioSearchMeta.frontPreview, "Femoral triangle remarks")
@@ -3659,7 +3664,7 @@ final class RemAppTests: XCTestCase {
         )
 
         // End-to-end deck creation + card seed for remaining sheets
-        let createdDeck = await appState.createDeck(name: "Spanish::Verbs", color: RemColor.deckPalette[2])
+        let createdDeck = await appState.createDeck(name: "Spanish::Verbs", icon: "🇪🇸")
         let deck = try XCTUnwrap(createdDeck, "Creating deck end-to-end should succeed")
         XCTAssertTrue(appState.decks.contains { $0.id == deck.id && $0.name == "Spanish::Verbs" })
         appState.toastMessage = nil
@@ -6571,6 +6576,7 @@ final class RemAppTests: XCTestCase {
                 id: "d1",
                 name: "VirtualRoot::Branch::LeafA",
                 color: "#5a47e8",
+                icon: nil,
                 totalCards: 5,
                 dueCount: 2,
                 newDueCount: 1,
@@ -6581,6 +6587,7 @@ final class RemAppTests: XCTestCase {
                 id: "d2",
                 name: "VirtualRoot::Branch::LeafB",
                 color: "#5a47e8",
+                icon: nil,
                 totalCards: 7,
                 dueCount: 3,
                 newDueCount: 2,
@@ -6858,6 +6865,171 @@ final class RemAppTests: XCTestCase {
             searchBar.isFirstResponder || searchBar.searchTextField.isFirstResponder,
             "SearchView on regular width should auto-focus its UISearchBar after triggerKeyboardSearch()"
         )
+    }
+
+    // MARK: - Deck Emoji Icons
+
+    func testDeckIconInputSingleGraphemeValidationExtractionAndPatching() {
+        // Single-grapheme validation: basic emoji, ZWJ family, regional flag, skin tone, variation selector.
+        XCTAssertTrue(DeckIconInput.isValidIcon("🦀"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("  📚  "))
+        XCTAssertTrue(DeckIconInput.isValidIcon("👨‍👩‍👧‍👦"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("🇯🇵"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("👍🏽"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("❤️"))
+
+        // Rejected: empty/whitespace, multi-grapheme, control characters, > 32 UTF-8 bytes.
+        XCTAssertFalse(DeckIconInput.isValidIcon(""))
+        XCTAssertFalse(DeckIconInput.isValidIcon("   \n\t "))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀📚"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("ab"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0000}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{001B}"))
+        let oversizedGrapheme = "a" + String(repeating: "\u{0301}", count: 20)
+        XCTAssertEqual(oversizedGrapheme.count, 1)
+        XCTAssertGreaterThan(oversizedGrapheme.utf8.count, DeckIconInput.maxUtf8Bytes)
+        XCTAssertFalse(DeckIconInput.isValidIcon(oversizedGrapheme))
+
+        // Extraction picks the latest valid grapheme cluster and ignores whitespace/control/oversized entries.
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀"), "🦀")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "  🚀  "), "🚀")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🔥📚"), "📚")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀👨‍👩‍👧‍👦 "), "👨‍👩‍👧‍👦")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🇯🇵\(oversizedGrapheme)"), "🇯🇵")
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "   \n"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "\u{0007}"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: oversizedGrapheme))
+
+        // Patch calculation: unchanged -> nil, set/change -> .set, cleared -> .clear.
+        XCTAssertNil(DeckIconInput.iconPatch(initial: nil, current: nil))
+        XCTAssertNil(DeckIconInput.iconPatch(initial: nil, current: "   "))
+        XCTAssertNil(DeckIconInput.iconPatch(initial: "🦀", current: "🦀"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: nil, current: "🦀"), .set(icon: "🦀"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "📚"), .set(icon: "📚"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: nil), .clear)
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "  "), .clear)
+    }
+
+    @MainActor
+    func testDeckEmojiCreateEditClearAndPropagationAcrossDTOs() async throws {
+        let (_, store) = try makeTempStore()
+        let appState = AppState(store: store)
+        let now: Int64 = 1_765_000_000_000
+
+        // 1. Create deck with emoji (color auto-populated by core) and deck without emoji.
+        let createdEmojiDeck = await appState.createDeck(name: "Languages::Japanese", icon: "🇯🇵")
+        let emojiDeck = try XCTUnwrap(createdEmojiDeck)
+        XCTAssertEqual(emojiDeck.icon, "🇯🇵")
+        XCTAssertFalse(emojiDeck.color.isEmpty)
+
+        let createdPlainDeck = await appState.createDeck(name: "Systems::Rust", icon: nil)
+        let plainDeck = try XCTUnwrap(createdPlainDeck)
+        XCTAssertNil(plainDeck.icon)
+        XCTAssertFalse(plainDeck.color.isEmpty)
+
+        // 2. Verify icon propagates to TodaySummary, Search hits, and Stats byDeck.
+        _ = try await store.createCard(
+            deckId: emojiDeck.id,
+            front: "What is 食べる?",
+            back: "To eat",
+            tags: ["jlpt"],
+            nowMs: now
+        )
+        let session = try await store.startStudy(deckId: emojiDeck.id, nowMs: now + 10)
+        _ = try await store.studyReveal(session: session, nowMs: now + 15)
+        _ = try await store.studyGrade(session: session, grade: .easy, nowMs: now + 20)
+
+        await appState.refreshAll()
+        XCTAssertEqual(
+            appState.todaySummary?.decks.first(where: { $0.id == emojiDeck.id })?.icon,
+            "🇯🇵"
+        )
+        XCTAssertNil(
+            appState.todaySummary?.decks.first(where: { $0.id == plainDeck.id })?.icon
+        )
+
+        let hits = try await store.searchCards(query: "食べる")
+        XCTAssertEqual(hits.first?.deckIcon, "🇯🇵")
+
+        let stats = try await store.getStats(deckId: nil, days: 30, nowMs: now + 30)
+        XCTAssertEqual(stats.reviews, 1, "Expected 1 review in stats; byDeck=\(stats.byDeck)")
+        let deckStat = try XCTUnwrap(stats.byDeck.first(where: { $0.deckId == emojiDeck.id }), "Missing deck in byDeck=\(stats.byDeck)")
+        XCTAssertEqual(deckStat.deckIcon, "🇯🇵")
+
+        // 3. Edit deck: nil patch preserves existing icon, .set updates icon, .clear removes icon.
+        let preservedDeck = await appState.updateDeck(id: emojiDeck.id, name: "Languages::Japanese N5", icon: nil)
+        let preserved = try XCTUnwrap(preservedDeck)
+        XCTAssertEqual(preserved.icon, "🇯🇵")
+
+        let updatedDeck = await appState.updateDeck(id: emojiDeck.id, icon: .set(icon: "🎌"))
+        let updated = try XCTUnwrap(updatedDeck)
+        XCTAssertEqual(updated.icon, "🎌")
+        XCTAssertEqual(appState.decks.first(where: { $0.id == emojiDeck.id })?.icon, "🎌")
+
+        let clearedDeck = await appState.updateDeck(id: emojiDeck.id, icon: .clear)
+        let cleared = try XCTUnwrap(clearedDeck)
+        XCTAssertNil(cleared.icon)
+        XCTAssertNil(appState.decks.first(where: { $0.id == emojiDeck.id })?.icon)
+        XCTAssertNil(appState.todaySummary?.decks.first(where: { $0.id == emojiDeck.id })?.icon)
+
+        // 4. Rejecting invalid multi-grapheme icon surfaces toast error and preserves persisted state.
+        let rejected = await appState.updateDeck(id: plainDeck.id, icon: .set(icon: "🦀🔥"))
+        XCTAssertNil(rejected)
+        XCTAssertNotNil(appState.toastMessage)
+        let fetchedPlain = try await store.getDeck(id: plainDeck.id)
+        XCTAssertNil(fetchedPlain?.icon)
+    }
+
+    @MainActor
+    func testDeckEmojiViewsRenderCleanlyInLightAndDark() async throws {
+        let (_, store) = try makeTempStore()
+        let appState = AppState(store: store)
+        let d1 = await appState.createDeck(name: "Systems::Rust", icon: "🦀")
+        let d2 = await appState.createDeck(name: "Medicine::Cardiology", icon: nil)
+        let d3 = await appState.createDeck(name: "Languages::Japanese", icon: "🇯🇵")
+        _ = try XCTUnwrap(d1)
+        _ = try XCTUnwrap(d2)
+        _ = try XCTUnwrap(d3)
+        await appState.refreshAll()
+
+        let phoneSize = CGSize(width: 393, height: 852)
+
+        let decksLight = await renderWithHostingController(DecksView(appState: appState), size: phoneSize, interfaceStyle: .light)
+        let decksDark = await renderWithHostingController(DecksView(appState: appState), size: phoneSize, interfaceStyle: .dark)
+        let lightLum = try inspectRenderedImage(decksLight, expectedSize: phoneSize, label: "DecksView.emoji(light)")
+        let darkLum = try inspectRenderedImage(decksDark, expectedSize: phoneSize, label: "DecksView.emoji(dark)")
+        XCTAssertGreaterThan(lightLum, darkLum + 40)
+        exportScreenshotIfConfigured(decksLight, filename: "ios-decks-emoji-light.png")
+        exportScreenshotIfConfigured(decksDark, filename: "ios-decks-emoji-dark.png")
+
+        let newDeckLight = await renderWithHostingController(NewDeckSheet(appState: appState), size: phoneSize, interfaceStyle: .light)
+        let newDeckDark = await renderWithHostingController(NewDeckSheet(appState: appState), size: phoneSize, interfaceStyle: .dark)
+        _ = try inspectRenderedImage(newDeckLight, expectedSize: phoneSize, label: "NewDeckSheet.emoji(light)")
+        _ = try inspectRenderedImage(newDeckDark, expectedSize: phoneSize, label: "NewDeckSheet.emoji(dark)")
+        exportScreenshotIfConfigured(newDeckLight, filename: "ios-new-deck-emoji-light.png")
+        exportScreenshotIfConfigured(newDeckDark, filename: "ios-new-deck-emoji-dark.png")
+
+        if let rustDeck = d1 {
+            let optionsLight = await renderWithHostingController(
+                DeckOptionsSheet(appState: appState, deckId: rustDeck.id, onDeleted: nil),
+                size: phoneSize,
+                interfaceStyle: .light
+            )
+            _ = try inspectRenderedImage(optionsLight, expectedSize: phoneSize, label: "DeckOptionsSheet.emoji(light)")
+            exportScreenshotIfConfigured(optionsLight, filename: "ios-deck-options-emoji-light.png")
+        }
+
+        // Render DeckIconView for both emoji and neutral SF symbol variants.
+        let iconStrip = HStack(spacing: 16) {
+            DeckIconView(icon: "🦀", hasSubdecks: false, size: 16, slotWidth: 20)
+            DeckIconView(icon: nil, hasSubdecks: false, size: 16, slotWidth: 20)
+            DeckIconView(icon: nil, hasSubdecks: true, size: 16, slotWidth: 20)
+            DeckIconView(icon: "👨‍👩‍👧‍👦", hasSubdecks: true, size: 16, slotWidth: 20)
+        }
+        .padding(20)
+        .background(RemColor.surface)
+        let stripImage = renderWithImageRenderer(iconStrip, size: CGSize(width: 240, height: 64), colorScheme: .light)
+        _ = try inspectRenderedImage(stripImage, expectedSize: CGSize(width: 240, height: 64), label: "DeckIconView")
     }
 }
 

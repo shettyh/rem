@@ -455,6 +455,51 @@ final class RemAppUITests: XCTestCase {
         )
     }
 
+    func testNewDeckSheetEmojiInputAndClearFlow() {
+        let app = launchApp(arguments: ["--uitesting", "--empty-db"])
+
+        let createFirstDeck = app.buttons["today.createFirstDeckButton"]
+        let fallbackCreate = app.buttons["Create first deck"]
+        XCTAssertTrue(waitUntil(timeout: Self.uiTimeout) { createFirstDeck.exists || fallbackCreate.exists })
+        (createFirstDeck.exists ? createFirstDeck : fallbackCreate).tap()
+
+        // No Color section should exist in the redesigned NewDeckSheet.
+        XCTAssertFalse(app.staticTexts["Color"].exists, "Color section must be removed from NewDeckSheet")
+
+        let iconButton = app.buttons["newDeck.iconButton"]
+        XCTAssertTrue(waitUntilExists(iconButton, timeout: Self.uiTimeout), "Deck icon button should exist")
+        iconButton.tap()
+
+        let emojiInput = app.textFields["deckEmoji.inputField"]
+        XCTAssertTrue(waitUntilExists(emojiInput, timeout: Self.uiTimeout), "Emoji input field should activate when icon badge is tapped")
+        emojiInput.typeText("🧬")
+
+        let clearButton = app.buttons["newDeck.clearIconButton"]
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout), "Clear icon button should appear after selecting an emoji")
+
+        // Verify clearing works and setting another emoji replaces cleanly.
+        clearButton.tap()
+        XCTAssertTrue(waitUntilGone(clearButton, timeout: Self.uiTimeout), "Clear icon button should hide after clearing emoji")
+
+        iconButton.tap()
+        XCTAssertTrue(waitUntilExists(emojiInput, timeout: Self.uiTimeout))
+        emojiInput.typeText("🔬")
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout))
+
+        let nameField = app.textFields["newDeck.nameField"]
+        nameField.tap()
+        nameField.typeText("Molecular Bio")
+
+        let createButton = app.buttons["newDeck.createButton"]
+        XCTAssertTrue(createButton.isEnabled)
+        createButton.tap()
+
+        let createdLabel = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS 'Molecular Bio'")
+        ).firstMatch
+        XCTAssertTrue(waitUntilExists(createdLabel, timeout: Self.uiTimeout), "Created deck with emoji should appear")
+    }
+
     // MARK: - 2. Search 1-Tap Focus & Results
 
     func testSearchFocusAndResults() {

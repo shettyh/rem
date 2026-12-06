@@ -164,7 +164,7 @@ struct DecksView: View {
                                     dueOverride: node.dueCount,
                                     newDueOverride: node.newDueCount,
                                     totalOverride: node.totalCards,
-                                    iconSlotWidth: showTreeGutter ? 16 : nil,
+                                    iconSlotWidth: 20,
                                     compactSubtitle: true,
                                     isSelectedInSidebar: resolvedSelectedDeckId == deck.id
                                 )
@@ -352,7 +352,7 @@ struct DecksView: View {
                                                     dueOverride: node.dueCount,
                                                     newDueOverride: node.newDueCount,
                                                     totalOverride: node.totalCards,
-                                                    iconSlotWidth: showTreeGutter ? 16 : nil,
+                                                    iconSlotWidth: 20,
                                                     onStudy: node.dueCount > 0 ? {
                                                         appState.startStudy(deckId: deck.id)
                                                     } : nil

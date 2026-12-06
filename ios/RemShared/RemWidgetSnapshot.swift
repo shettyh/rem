@@ -5,6 +5,7 @@ public struct WidgetDeckSummary: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let color: String
+    public let icon: String?
     public let dueCount: Int
     public let newDueCount: Int
     public let totalCards: Int
@@ -13,6 +14,7 @@ public struct WidgetDeckSummary: Codable, Equatable, Identifiable, Sendable {
         id: String,
         name: String,
         color: String,
+        icon: String? = nil,
         dueCount: Int,
         newDueCount: Int,
         totalCards: Int
@@ -20,6 +22,7 @@ public struct WidgetDeckSummary: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.name = name
         self.color = color
+        self.icon = icon
         self.dueCount = dueCount
         self.newDueCount = newDueCount
         self.totalCards = totalCards
@@ -167,8 +170,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             currentStreakDays: 12,
             totalDecks: 3,
             topDecks: [
-                WidgetDeckSummary(id: "preview-1", name: "Systems", color: "#5a47e8", dueCount: 10, newDueCount: 4, totalCards: 84),
-                WidgetDeckSummary(id: "preview-2", name: "Japanese", color: "#1e9b5e", dueCount: 8, newDueCount: 2, totalCards: 120),
+                WidgetDeckSummary(id: "preview-1", name: "Systems", color: "#5a47e8", icon: "🦀", dueCount: 10, newDueCount: 4, totalCards: 84),
+                WidgetDeckSummary(id: "preview-2", name: "Japanese", color: "#1e9b5e", icon: "🇯🇵", dueCount: 8, newDueCount: 2, totalCards: 120),
             ]
         )
     }
@@ -210,11 +213,13 @@ public struct SharedDeckOption: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let color: String
+    public let icon: String?
 
-    public init(id: String, name: String, color: String) {
+    public init(id: String, name: String, color: String, icon: String? = nil) {
         self.id = id
         self.name = name
         self.color = color
+        self.icon = icon
     }
 }
 

@@ -32,8 +32,8 @@ struct DeckOptionsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String = ""
-    @State private var selectedColor: String = RemColor.deckPalette[0]
-    @State private var initialColor: String = RemColor.deckPalette[0]
+    @State private var icon: String? = nil
+    @State private var initialIcon: String? = nil
 
     @State private var desiredRetentionPercent: Int = 90
     @State private var newPerDay: Int = 20
@@ -83,15 +83,6 @@ struct DeckOptionsSheet: View {
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !isSaving
             && !isOptimizing
-    }
-
-    private var paletteOptions: [String] {
-        let normalizedInitial = initialColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let existsInPalette = RemColor.deckPalette.contains { $0.lowercased() == normalizedInitial }
-        if !normalizedInitial.isEmpty && !existsInPalette {
-            return [initialColor] + RemColor.deckPalette
-        }
-        return RemColor.deckPalette
     }
 
     var body: some View {
@@ -146,40 +137,16 @@ struct DeckOptionsSheet: View {
     // MARK: - Sections
 
     private var generalSection: some View {
-        Section("General") {
-            TextField("Deck name", text: $name)
-                .foregroundStyle(RemColor.text)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Color")
-                    .font(.subheadline)
-                    .foregroundStyle(RemColor.muted)
-
-                HStack(spacing: 8) {
-                    ForEach(paletteOptions, id: \.self) { hex in
-                        let isSelected = selectedColor.lowercased() == hex.lowercased()
-                        Button {
-                            selectedColor = hex
-                        } label: {
-                            Circle()
-                                .fill(Color(hexString: hex))
-                                .frame(width: 30, height: 30)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(RemColor.text, lineWidth: isSelected ? 2.5 : 0)
-                                        .padding(-4)
-                                )
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+        Section {
+            DeckNameIconRow(
+                name: $name,
+                icon: $icon,
+                placeholder: "Deck name",
+                hasSubdecks: hasSubdecks,
+                iconButtonIdentifier: "deckOptions.iconButton",
+                nameFieldIdentifier: "deckOptions.nameField",
+                clearButtonIdentifier: "deckOptions.clearIconButton"
+            )
 
             Stepper(value: $desiredRetentionPercent, in: 70...99, step: 1) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -198,6 +165,10 @@ struct DeckOptionsSheet: View {
             }
 
             personalizedSchedulingRow
+        } header: {
+            Text("General")
+        } footer: {
+            Text("Tap the icon to add or change an optional emoji.")
         }
     }
 
@@ -443,8 +414,8 @@ struct DeckOptionsSheet: View {
 
     private func seed(from deck: DeckDto) {
         name = deck.name
-        selectedColor = deck.color
-        initialColor = deck.color
+        icon = deck.icon
+        initialIcon = deck.icon
         desiredRetentionPercent = max(70, min(99, Int((deck.settings.desiredRetention * 100.0).rounded())))
         newPerDay = Int(deck.settings.newPerDay)
         maxReviews = Int(deck.settings.maxReviews)
@@ -495,10 +466,12 @@ struct DeckOptionsSheet: View {
             desiredRetention: Double(desiredRetentionPercent) / 100.0,
             maximumInterval: max(1, maximumInterval)
         )
+        let iconPatch = DeckIconInput.iconPatch(initial: initialIcon, current: icon)
         let updated = await appState.updateDeck(
             id: deckId,
             name: trimmedName,
-            color: selectedColor,
+            color: nil,
+            icon: iconPatch,
             settings: patch
         )
         isSaving = false

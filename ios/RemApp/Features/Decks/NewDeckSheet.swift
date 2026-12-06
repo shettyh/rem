@@ -5,7 +5,7 @@ struct NewDeckSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String = ""
-    @State private var selectedColor: String = RemColor.deckPalette[0]
+    @State private var icon: String? = nil
     @State private var isSaving: Bool = false
 
     private var canSave: Bool {
@@ -16,46 +16,23 @@ struct NewDeckSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("e.g. Spanish::Verbs, Rust…", text: $name)
-                        .foregroundStyle(RemColor.text)
-                        .submitLabel(.done)
-                        .accessibilityIdentifier("newDeck.nameField")
-                        .onSubmit {
+                    DeckNameIconRow(
+                        name: $name,
+                        icon: $icon,
+                        placeholder: "e.g. Spanish::Verbs, Rust…",
+                        iconButtonIdentifier: "newDeck.iconButton",
+                        nameFieldIdentifier: "newDeck.nameField",
+                        clearButtonIdentifier: "newDeck.clearIconButton",
+                        onSubmitName: {
                             if canSave {
                                 createDeck()
                             }
                         }
+                    )
                 } header: {
-                    Text("Deck Name")
+                    Text("Deck")
                 } footer: {
-                    Text("Use :: to create nested subdecks (e.g. Medicine::Cardiology).")
-                }
-
-                Section("Color") {
-                    HStack(spacing: 8) {
-                        ForEach(RemColor.deckPalette, id: \.self) { hex in
-                            let isSelected = selectedColor == hex
-                            Button {
-                                selectedColor = hex
-                            } label: {
-                                Circle()
-                                    .fill(Color(hexString: hex))
-                                    .frame(width: 30, height: 30)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(RemColor.text, lineWidth: isSelected ? 2.5 : 0)
-                                            .padding(-4)
-                                    )
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                            .accessibilityLabel(RemColor.deckColorAccessibilityName(for: hex))
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    Text("Tap the icon to add an optional emoji. Use :: for nested subdecks.")
                 }
 
                 Section {
@@ -123,10 +100,11 @@ struct NewDeckSheet: View {
         guard canSave else { return }
         isSaving = true
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedIcon = DeckIconInput.normalized(icon)
         Task {
             let created = await appState.createDeck(
                 name: trimmed,
-                color: selectedColor
+                icon: normalizedIcon
             )
             isSaving = false
             if created != nil {

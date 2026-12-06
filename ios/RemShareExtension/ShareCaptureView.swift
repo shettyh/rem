@@ -154,19 +154,27 @@ struct ShareCaptureView: View {
                     Button {
                         model.selectedDeckId = deck.id
                     } label: {
-                        let label = RemAppGroup.formatDeckDisplayPath(deck.name)
+                        let path = RemAppGroup.formatDeckDisplayPath(deck.name)
+                        let trimmedIcon = deck.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hasIcon = trimmedIcon?.isEmpty == false
+                        let label = hasIcon ? "\(trimmedIcon!) \(path)" : path
                         if deck.id == model.selectedDeckId {
                             Label(label, systemImage: "checkmark")
-                        } else {
+                        } else if hasIcon {
                             Text(label)
+                        } else {
+                            Label(path, systemImage: "rectangle.stack")
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(RemSharedColor.fromHex(model.selectedDeck?.color ?? RemSharedColor.deckPalette[0]))
-                        .frame(width: 7, height: 7)
+                    DeckIconView(
+                        icon: model.selectedDeck?.icon,
+                        size: 13,
+                        slotWidth: nil,
+                        fallbackColor: RemSharedColor.muted
+                    )
                     Text(model.selectedDeck.map { RemAppGroup.formatDeckDisplayPath($0.name) } ?? "Select deck")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemSharedColor.text)

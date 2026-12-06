@@ -296,12 +296,11 @@ struct SearchResultsContent: View {
                 List {
                     if query.isEmpty {
                         let suggested = Array(sortedItems.prefix(Self.emptyDeckLimit))
-                        let suggestedHasSubdecks = suggested.contains { $0.hasSubdecks }
                         Section {
                             ForEach(suggested) { item in
                                 deckResultRow(
                                     item: item,
-                                    iconSlotWidth: suggestedHasSubdecks ? 16 : nil,
+                                    iconSlotWidth: 20,
                                     highlightTerms: []
                                 )
                             }
@@ -312,12 +311,11 @@ struct SearchResultsContent: View {
                         }
                     } else {
                         if !filteredItems.isEmpty {
-                            let searchHasSubdecks = filteredItems.contains { $0.hasSubdecks }
                             Section {
                                 ForEach(filteredItems) { item in
                                     deckResultRow(
                                         item: item,
-                                        iconSlotWidth: searchHasSubdecks ? 16 : nil,
+                                        iconSlotWidth: 20,
                                         highlightTerms: highlightTerms
                                     )
                                 }

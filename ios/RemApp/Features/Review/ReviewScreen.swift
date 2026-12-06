@@ -62,11 +62,11 @@ struct ReviewScreen: View {
         return (currentIndex, total, fraction)
     }
 
-    private var currentDeckColor: Color? {
+    private var currentDeckIcon: String? {
         guard let card = viewState?.current,
-              let hex = appState.decks.first(where: { $0.id == card.deckId })?.color
+              let icon = appState.decks.first(where: { $0.id == card.deckId })?.icon
         else { return nil }
-        return Color(hexString: hex)
+        return DeckIconInput.normalized(icon)
     }
 
     var body: some View {
@@ -132,10 +132,10 @@ struct ReviewScreen: View {
                     let info = sessionProgress
                     VStack(spacing: 1) {
                         HStack(spacing: 6) {
-                            if let dotColor = currentDeckColor, viewState?.current != nil {
-                                Circle()
-                                    .fill(dotColor)
-                                    .frame(width: 7, height: 7)
+                            if let icon = currentDeckIcon, viewState?.current != nil {
+                                Text(icon)
+                                    .font(.subheadline)
+                                    .accessibilityHidden(true)
                             }
                             Text(principalTitle)
                                 .font(.subheadline.weight(.semibold))

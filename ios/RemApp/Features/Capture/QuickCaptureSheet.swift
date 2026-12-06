@@ -443,9 +443,12 @@ struct QuickCaptureSheet: View {
     private var deckPickerPill: some View {
         if viewModel.isEditing, let deck = selectedDeck {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(Color(hexString: deck.color))
-                    .frame(width: 7, height: 7)
+                DeckIconView(
+                    icon: deck.icon,
+                    size: 13,
+                    slotWidth: nil,
+                    fallbackColor: RemColor.muted
+                )
                 Text(DeckTreeBuilder.displayPath(deck.name))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(RemColor.text)
@@ -460,18 +463,26 @@ struct QuickCaptureSheet: View {
                     Button {
                         viewModel.selectedDeckId = deck.id
                     } label: {
+                        let path = DeckTreeBuilder.displayPath(deck.name)
+                        let normalizedIcon = DeckIconInput.normalized(deck.icon)
+                        let label = normalizedIcon.map { "\($0) \(path)" } ?? path
                         if deck.id == viewModel.selectedDeckId {
-                            Label(DeckTreeBuilder.displayPath(deck.name), systemImage: "checkmark")
+                            Label(label, systemImage: "checkmark")
+                        } else if normalizedIcon != nil {
+                            Text(label)
                         } else {
-                            Text(DeckTreeBuilder.displayPath(deck.name))
+                            Label(path, systemImage: "rectangle.stack")
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color(hexString: selectedDeck?.color ?? RemColor.deckPalette[0]))
-                        .frame(width: 7, height: 7)
+                    DeckIconView(
+                        icon: selectedDeck?.icon,
+                        size: 13,
+                        slotWidth: nil,
+                        fallbackColor: RemColor.muted
+                    )
                     Text(selectedDeck.map { DeckTreeBuilder.displayPath($0.name) } ?? "Select deck")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.text)
