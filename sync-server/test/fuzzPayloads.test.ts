@@ -1,17 +1,35 @@
 import { env } from 'cloudflare:test'
 import { beforeAll, describe, expect, it } from 'vitest'
-import migrationSql from '../migrations/0001_auth.sql?raw'
-import entitlementsMigrationSql from '../migrations/0002_entitlements.sql?raw'
-import earlyAccessMigrationSql from '../migrations/0003_early_access.sql?raw'
-import trialInvitesBillingMigrationSql from '../migrations/0004_trial_invites_billing.sql?raw'
 import { verifyAppleJws } from '../src/appleBilling'
 import { encodeBase64Url } from '../src/auth'
 import worker from '../src/index'
 import type { Env } from '../src/types'
+import { applyAllMigrations } from './migrationsHelper'
 
 const TEST_ENV = env as unknown as Env
 const TEXT_ENCODER = new TextEncoder()
 const DEV_SECRET = 'test-dev-secret'
+const JWT_SECRET = 'test-jwt-secret-key'
+
+async function mintAccessJwt(userId: string): Promise<string> {
+  const headerB64 = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
+  const payloadB64 = encodeBase64Url(
+    TEXT_ENCODER.encode(
+      JSON.stringify({ sub: userId, typ: 'access', exp: Math.floor(Date.now() / 1000) + 300 }),
+    ),
+  )
+  const key = await crypto.subtle.importKey(
+    'raw',
+    TEXT_ENCODER.encode(JWT_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const sig = new Uint8Array(
+    await crypto.subtle.sign('HMAC', key, TEXT_ENCODER.encode(`${headerB64}.${payloadB64}`)),
+  )
+  return `${headerB64}.${payloadB64}.${encodeBase64Url(sig)}`
+}
 
 // Deterministic xorshift32 PRNG for reproducible fuzzing.
 function makeRng(seed: number): () => number {
@@ -48,20 +66,7 @@ function makeFakeJws(header: unknown, payload: unknown, sigBytes = new Uint8Arra
 }
 
 async function applyMigrations() {
-  for (const raw of [
-    migrationSql,
-    entitlementsMigrationSql,
-    earlyAccessMigrationSql,
-    trialInvitesBillingMigrationSql,
-  ]) {
-    const statements = raw
-      .split(';')
-      .map((s: string) => s.trim())
-      .filter((s: string) => s.length > 0)
-    for (const sql of statements) {
-      await TEST_ENV.DB!.prepare(sql).run()
-    }
-  }
+  await applyAllMigrations(TEST_ENV.DB!)
 }
 
 describe('Seeded malformed-payload & ASN.1 DER fuzz tests', () => {
@@ -291,8 +296,24 @@ describe('Seeded malformed-payload & ASN.1 DER fuzz tests', () => {
         deviceId: 'dev1',
         sinceSeq: 0,
         ops: [
-          { opId: 'op-good-first', payload: { type: 'deckUpsert', id: 'd1', hlc: validHlc } },
-          { opId: 'op-bad-second', payload: { type: 'deckUpsert', id: 'd2', hlc: 'not-an-hlc' } },
+          { opId: 'op-good-first', payload: { type: 'cardDelete', id: 'c1', hlc: validHlc } },
+          { opId: 'op-bad-second', payload: { type: 'cardDelete', id: 'c2', hlc: 'not-an-hlc' } },
+        ],
+      }),
+      // Unknown SyncOp variant, missing required fields, and far-future HLC
+      JSON.stringify({
+        deviceId: 'dev1',
+        sinceSeq: 0,
+        ops: [{ opId: 'op-unknown-type', payload: { type: 'evilFutureOp', id: 'x', hlc: validHlc } }],
+      }),
+      JSON.stringify({
+        deviceId: 'dev1',
+        sinceSeq: 0,
+        ops: [
+          {
+            opId: 'op-future-hlc',
+            payload: { type: 'cardDelete', id: 'c1', hlc: '9999999999999-0000-aaaaaaaa' },
+          },
         ],
       }),
     ]
@@ -519,11 +540,17 @@ describe('Seeded malformed-payload & ASN.1 DER fuzz tests', () => {
     expect(r2DeleteCalled).toBe(false)
 
     // DELETE /v1/account when DO deleteAllData throws -> 503 JSON and R2 objects are NOT deleted first
+    await TEST_ENV.DB!.prepare(
+      'INSERT OR REPLACE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, 1, ?3)',
+    )
+      .bind('quota-err-user', 'quota-err@example.com', Date.now())
+      .run()
+    const quotaErrJwt = await mintAccessJwt('quota-err-user')
     const deleteAccountFailResp = await callWorker(
       'https://sync.example.com/v1/account',
       {
         method: 'DELETE',
-        headers: authHeader('quota-err-user'),
+        headers: { Authorization: `Bearer ${quotaErrJwt}` },
       },
       recordFailEnv,
     )

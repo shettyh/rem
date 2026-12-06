@@ -16,6 +16,15 @@ use crate::{
     Tombstone, TombstoneKind, COMPACTED_SNAPSHOT_SCHEMA_VERSION,
 };
 
+const MAX_REMOTE_HLC_DRIFT_MS: u64 = 86_400_000;
+
+fn current_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 impl Collection {
     pub fn sync_state(&self) -> Result<SyncState, CollectionError> {
         let connection = self
@@ -161,6 +170,7 @@ impl Collection {
         let transaction = write_transaction(&mut connection)?;
 
         let local_device_id = get_or_init_device_id(&transaction)?;
+        let max_allowed_wall_ms = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
         let mut max_hlc = get_sync_meta(&transaction, "last_hlc")?.unwrap_or_default();
         let current_last_seq: u64 = get_sync_meta(&transaction, "last_seq")?
             .and_then(|value| value.parse().ok())
@@ -173,7 +183,7 @@ impl Collection {
         for remote in remote_ops {
             let parsed_hlc = Hlc::parse(remote.payload.hlc())?;
             let op_hlc = parsed_hlc.to_string();
-            if op_hlc > max_hlc {
+            if parsed_hlc.wall_ms <= max_allowed_wall_ms && op_hlc > max_hlc {
                 max_hlc = op_hlc;
             }
             if remote.device_id == local_device_id {
@@ -240,9 +250,13 @@ impl Collection {
         let current_last_seq: u64 = get_sync_meta(&transaction, "last_seq")?
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        let max_allowed_wall_ms = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
         let mut max_hlc = get_sync_meta(&transaction, "last_hlc")?.unwrap_or_default();
-        if snapshot.max_hlc > max_hlc {
-            max_hlc = snapshot.max_hlc.clone();
+        if !snapshot.max_hlc.is_empty() {
+            let parsed_snapshot_hlc = Hlc::parse(&snapshot.max_hlc)?;
+            if parsed_snapshot_hlc.wall_ms <= max_allowed_wall_ms && snapshot.max_hlc > max_hlc {
+                max_hlc = snapshot.max_hlc.clone();
+            }
         }
 
         let mut mutated = false;
@@ -1905,4 +1919,81 @@ fn reconcile_pending_asset_downloads(
 /// Extract all `asset:<sha256>` hashes referenced in a markdown string.
 pub fn extract_asset_refs(markdown: &str) -> HashSet<String> {
     asset_refs(markdown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::DeckSettings;
+    use tempfile::tempdir;
+
+    #[test]
+    fn remote_extreme_future_hlc_does_not_poison_last_hlc_or_brick_tick() {
+        let temp = tempdir().unwrap();
+        let collection = Collection::open(temp.path().join("collection.sqlite3")).unwrap();
+        let now = current_wall_ms() as i64;
+        collection
+            .enable_cloud_sync("https://sync.example.com", "acct-1", now)
+            .unwrap();
+
+        // A normal remote HLC within drift window advances `last_hlc`.
+        let normal_hlc = Hlc::new(now as u64 + 1_000, 0, "bbbbbbbb")
+            .unwrap()
+            .to_string();
+        let normal_op = RemoteSyncOp {
+            seq: 1,
+            op_id: "op-normal".into(),
+            device_id: "bbbbbbbb".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d-normal".into(),
+                name: "Normal".into(),
+                color: "#4f46e5".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                hlc: normal_hlc.clone(),
+            },
+        };
+        collection.apply_remote_ops(&[normal_op], &[], 1).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, normal_hlc);
+
+        // An extreme future HLC (max possible HLC) must NOT advance `last_hlc`.
+        let extreme_hlc = "9999999999999-9999-bbbbbbbb".to_string();
+        let poisoned_op = RemoteSyncOp {
+            seq: 2,
+            op_id: "op-extreme".into(),
+            device_id: "bbbbbbbb".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d-future".into(),
+                name: "Future".into(),
+                color: "#4f46e5".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                hlc: extreme_hlc.clone(),
+            },
+        };
+        collection.apply_remote_ops(&[poisoned_op], &[], 2).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, normal_hlc);
+
+        // Local mutations must still succeed cleanly without Hlc::tick failing.
+        let local_deck = collection
+            .create_deck("Local After Future Op", now + 2_000)
+            .unwrap();
+        assert_eq!(local_deck.name, "Local After Future Op");
+
+        // Extreme future max_hlc in a bootstrap snapshot also must NOT poison `last_hlc`.
+        let prev_hlc = collection.sync_state().unwrap().last_hlc;
+        let poisoned_snap = CompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: 3,
+            max_hlc: extreme_hlc,
+            ..CompactedSnapshot::default()
+        };
+        collection.apply_bootstrap_snapshot(&poisoned_snap).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, prev_hlc);
+
+        let local_deck_2 = collection
+            .create_deck("Local After Future Snapshot", now + 3_000)
+            .unwrap();
+        assert_eq!(local_deck_2.name, "Local After Future Snapshot");
+    }
 }

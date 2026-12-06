@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
-import { createSnapshotReducer, extractAssetRefsFromText } from './reducer'
+import { BodyTooLargeError, readReaderWithCap } from './http'
+import { createSnapshotReducer, extractAssetRefsFromText, validateOpsChunkJson } from './reducer'
 import type {
   BootstrapInfo,
   Env,
@@ -16,6 +17,16 @@ const DEFAULT_SYNC_LIMIT = 500
 const MAX_PUSH_BATCH = 500
 const MAX_OP_PAYLOAD_BYTES = 256 * 1024
 const MAX_BATCH_PAYLOAD_BYTES = 2 * 1024 * 1024
+const MAX_PULL_RESPONSE_BYTES = 2 * 1024 * 1024
+const MAX_COMPACTION_CHUNK_BYTES = 2 * 1024 * 1024
+const MAX_SNAPSHOT_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+const DEFAULT_MAX_DO_STORAGE_BYTES = 24 * 1024 * 1024
+const DEFAULT_MAX_CLOCK_DRIFT_MS = 86_400_000
+const DEFAULT_MAX_WS_CONNECTIONS = 32
+const MAX_WS_PER_DEVICE = 4
+const FORGET_ASSET_GRACE_MS = 60_000
+const MAX_R2_RECONCILE_PAGES = 5
+const R2_RECONCILE_PAGE_LIMIT = 500
 const MAX_DEVICE_ID_LENGTH = 64
 const DEFAULT_COMPACT_AFTER_OPS = 5000
 const DEFAULT_RETAIN_TAIL_OPS = 2000
@@ -28,10 +39,14 @@ const HLC_RE = /^\d{13}-\d{4}-[a-z0-9]{8}$/
 const TEXT_ENCODER = new TextEncoder()
 const TEXT_DECODER = new TextDecoder()
 
+export const WS_CLOSE_CONNECTION_LIMIT = 4000
 export const WS_CLOSE_ACCOUNT_DELETED = 4001
+export const WS_CLOSE_SESSION_REVOKED = 4002
 
 interface WsAttachment {
   deviceId: string
+  connectedAt?: number
+  connSeq?: number
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -82,11 +97,54 @@ async function gzipString(text: string): Promise<Uint8Array> {
   return readAllBytes(compressed)
 }
 
-async function gunzipBytesToString(bytes: Uint8Array): Promise<string> {
+export async function gunzipBytesToString(
+  bytes: Uint8Array,
+  maxBytes = MAX_SNAPSHOT_DECOMPRESSED_BYTES,
+): Promise<string> {
   if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    const decompressed = new Response(bytes).body!.pipeThrough(new DecompressionStream('gzip'))
-    const plain = await readAllBytes(decompressed)
-    return TEXT_DECODER.decode(plain)
+    const ds = new DecompressionStream('gzip')
+    const writer = ds.writable.getWriter()
+    writer.closed.catch(() => {})
+    writer.ready.catch(() => {})
+    let stopWriting = false
+    const writePromise = (async (): Promise<unknown> => {
+      try {
+        await writer.write(bytes)
+        if (!stopWriting) {
+          await writer.close()
+        }
+        return null
+      } catch (err) {
+        return err
+      } finally {
+        try {
+          writer.releaseLock()
+        } catch {
+          // ignore
+        }
+        writer.closed.catch(() => {})
+      }
+    })()
+
+    try {
+      const plain = await readReaderWithCap(ds.readable.getReader(), maxBytes)
+      const writeErr = await writePromise
+      if (writeErr !== null) {
+        throw writeErr instanceof Error ? writeErr : new Error(String(writeErr))
+      }
+      return TEXT_DECODER.decode(plain)
+    } catch (err) {
+      stopWriting = true
+      await writer.abort().catch(() => {})
+      await writePromise
+      if (err instanceof BodyTooLargeError) {
+        throw new Error(`snapshot exceeds maximum decompressed size of ${maxBytes} bytes`)
+      }
+      throw err
+    }
+  }
+  if (bytes.byteLength > maxBytes) {
+    throw new Error(`snapshot exceeds maximum decompressed size of ${maxBytes} bytes`)
   }
   return TEXT_DECODER.decode(bytes)
 }
@@ -107,6 +165,27 @@ export class UserSyncDO extends DurableObject<Env> {
   private schemaReady = false
   private cachedUserId: string | null = null
   private generation = 0
+  private compactionInFlight: Promise<void> | null = null
+  private nextWsSeq = 0
+  private closingSockets = new WeakSet<WebSocket>()
+  private maxSnapshotDecompressedBytes = MAX_SNAPSHOT_DECOMPRESSED_BYTES
+
+  private isSocketOpen(ws: WebSocket): boolean {
+    if (this.closingSockets.has(ws)) return false
+    // Cloudflare Workers WebSocket: 1 === READY_STATE_OPEN (2 === CLOSING, 3 === CLOSED).
+    return ws.readyState === undefined || ws.readyState === 1
+  }
+
+  private closeSocketSafely(ws: WebSocket, code: number, reason: string): boolean {
+    if (!this.isSocketOpen(ws)) return false
+    this.closingSockets.add(ws)
+    try {
+      ws.close(code, reason)
+      return true
+    } catch {
+      return false
+    }
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -192,6 +271,23 @@ export class UserSyncDO extends DurableObject<Env> {
     return row.latest_seq
   }
 
+  private readOpStorageBytes(): number {
+    const metaRaw = this.getMeta('op_storage_bytes')
+    if (metaRaw !== null) {
+      const parsed = Number.parseInt(metaRaw, 10)
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        return parsed
+      }
+    }
+    const row = this.ctx.storage.sql
+      .exec<{ total: number }>(
+        'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS total FROM ops',
+      )
+      .one()
+    this.setMeta('op_storage_bytes', String(row.total))
+    return row.total
+  }
+
   private readTotalAssetBytes(): number {
     const usageRow = this.ctx.storage.sql
       .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
@@ -210,34 +306,59 @@ export class UserSyncDO extends DurableObject<Env> {
     return sumRow.total
   }
 
+  private readWsInfo(ws: WebSocket): {
+    ws: WebSocket
+    deviceId: string | undefined
+    connectedAt: number
+    connSeq: number
+  } {
+    let attachment: WsAttachment | null = null
+    try {
+      attachment = ws.deserializeAttachment() as WsAttachment | null
+    } catch {
+      attachment = null
+    }
+    let deviceId = attachment?.deviceId
+    if (!deviceId) {
+      const tags = this.ctx.getTags(ws)
+      deviceId = tags[0]
+    }
+    return {
+      ws,
+      deviceId,
+      connectedAt: typeof attachment?.connectedAt === 'number' ? attachment.connectedAt : 0,
+      connSeq: typeof attachment?.connSeq === 'number' ? attachment.connSeq : 0,
+    }
+  }
+
   private broadcastPoke(senderDeviceId: string, latestSeq: number): void {
     const sockets = this.ctx.getWebSockets()
     if (sockets.length === 0) return
     const message: PokeMessage = { type: 'poke', latestSeq }
     const payload = JSON.stringify(message)
     for (const ws of sockets) {
-      let targetDeviceId: string | undefined
-      try {
-        const attachment = ws.deserializeAttachment() as WsAttachment | null
-        targetDeviceId = attachment?.deviceId
-      } catch {
-        targetDeviceId = undefined
-      }
-      if (!targetDeviceId) {
-        const tags = this.ctx.getTags(ws)
-        targetDeviceId = tags[0]
-      }
+      if (!this.isSocketOpen(ws)) continue
+      const targetDeviceId = this.readWsInfo(ws).deviceId
       if (targetDeviceId === senderDeviceId) continue
       try {
         ws.send(payload)
       } catch {
-        try {
-          ws.close(1011, 'poke send failed')
-        } catch {
-          // Socket already closed.
-        }
+        this.closeSocketSafely(ws, 1011, 'poke send failed')
       }
     }
+  }
+
+  async closeWebSockets(reason = 'session_revoked'): Promise<number> {
+    const closeCode =
+      reason === 'account_deleted' ? WS_CLOSE_ACCOUNT_DELETED : WS_CLOSE_SESSION_REVOKED
+    const sockets = this.ctx.getWebSockets()
+    let closed = 0
+    for (const ws of sockets) {
+      if (this.closeSocketSafely(ws, closeCode, reason)) {
+        closed += 1
+      }
+    }
+    return closed
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -260,10 +381,39 @@ export class UserSyncDO extends DurableObject<Env> {
       this.persistUserId(userId)
     }
 
+    const maxWsConnections = parsePositiveInt(
+      this.env.MAX_WS_CONNECTIONS,
+      DEFAULT_MAX_WS_CONNECTIONS,
+    )
+    const perDeviceCap = Math.min(MAX_WS_PER_DEVICE, maxWsConnections)
+    const existing = this.ctx
+      .getWebSockets()
+      .filter((ws) => this.isSocketOpen(ws))
+      .map((ws) => this.readWsInfo(ws))
+      .sort((a, b) => a.connectedAt - b.connectedAt || a.connSeq - b.connSeq)
+
+    const evicted = new Set<WebSocket>()
+    const sameDevice = existing.filter((entry) => entry.deviceId === deviceId)
+    while (sameDevice.length >= perDeviceCap) {
+      const oldest = sameDevice.shift()!
+      evicted.add(oldest.ws)
+      this.closeSocketSafely(oldest.ws, WS_CLOSE_CONNECTION_LIMIT, 'connection_limit')
+    }
+
+    const remaining = existing.filter((entry) => !evicted.has(entry.ws))
+    while (remaining.length >= maxWsConnections) {
+      const oldest = remaining.shift()!
+      this.closeSocketSafely(oldest.ws, WS_CLOSE_CONNECTION_LIMIT, 'connection_limit')
+    }
+
     const pair = new WebSocketPair()
     const [client, server] = Object.values(pair)
     this.ctx.acceptWebSocket(server, [deviceId])
-    server.serializeAttachment({ deviceId } satisfies WsAttachment)
+    server.serializeAttachment({
+      deviceId,
+      connectedAt: Date.now(),
+      connSeq: ++this.nextWsSeq,
+    } satisfies WsAttachment)
 
     return new Response(null, {
       status: 101,
@@ -298,6 +448,29 @@ export class UserSyncDO extends DurableObject<Env> {
     }
   }
 
+  private async withCompactionLock<T>(fn: () => Promise<T>): Promise<T> {
+    while (this.compactionInFlight) {
+      try {
+        await this.compactionInFlight
+      } catch {
+        // Prior compaction threw; proceed to acquire lock.
+      }
+    }
+    let release!: () => void
+    const lock = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.compactionInFlight = lock
+    try {
+      return await fn()
+    } finally {
+      if (this.compactionInFlight === lock) {
+        this.compactionInFlight = null
+      }
+      release()
+    }
+  }
+
   async getBootstrapInfo(): Promise<BootstrapInfo | null> {
     this.ensureSchema()
     const snapshotR2Key = this.getMeta('snapshot_r2_key')
@@ -310,25 +483,59 @@ export class UserSyncDO extends DurableObject<Env> {
 
   /**
    * Self-heal a missing R2 snapshot object when full op history is still present in DO SQLite
-   * (`min_retained_seq === 0`). Returns refreshed bootstrap metadata if rebuilt, else `null`.
+   * (`min_retained_seq === 0`). Accepts either `(expectedSnapshotR2Key?)` or
+   * `(userId?, expectedSnapshotR2Key?)`. When `expectedSnapshotR2Key` is supplied and the current
+   * `snapshot_r2_key` has already advanced, skips clobbering and returns the current metadata.
    */
-  async rebuildMissingSnapshot(userId?: string): Promise<BootstrapInfo | null> {
-    this.ensureSchema()
-    this.persistUserId(userId)
-    const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
-    if (minRetainedSeq > 0) {
-      return null
+  async rebuildMissingSnapshot(
+    expectedSnapshotR2KeyOrUserId?: string,
+    expectedSnapshotR2Key?: string,
+  ): Promise<BootstrapInfo | null> {
+    let userId: string | undefined
+    let expectedKey: string | undefined
+    if (expectedSnapshotR2Key !== undefined) {
+      userId = expectedSnapshotR2KeyOrUserId
+      expectedKey = expectedSnapshotR2Key
+    } else if (
+      expectedSnapshotR2KeyOrUserId &&
+      expectedSnapshotR2KeyOrUserId.includes('/snapshots/')
+    ) {
+      expectedKey = expectedSnapshotR2KeyOrUserId
+      const match = /^users\/([^/]+)\/snapshots\//.exec(expectedSnapshotR2KeyOrUserId)
+      if (match) {
+        userId = match[1]
+      }
+    } else {
+      userId = expectedSnapshotR2KeyOrUserId
     }
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM sync_meta WHERE key IN ('snapshot_seq', 'snapshot_r2_key')",
-      )
+
+    return this.withCompactionLock(async () => {
+      this.ensureSchema()
+      this.persistUserId(userId)
+
+      const currentKey = this.getMeta('snapshot_r2_key')
+      const currentSeq = this.getMetaInt('snapshot_seq', 0)
+      if (expectedKey && currentKey !== expectedKey) {
+        return currentKey && currentSeq > 0
+          ? { snapshotSeq: currentSeq, snapshotR2Key: currentKey }
+          : null
+      }
+
+      const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+      if (minRetainedSeq > 0) {
+        return null
+      }
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM sync_meta WHERE key IN ('snapshot_seq', 'snapshot_r2_key', 'snapshot_bytes')",
+        )
+      })
+      const result = await this.runCompactionLocked(Date.now())
+      if (!result.compacted || result.snapshotSeq <= 0) {
+        return null
+      }
+      return this.getBootstrapInfo()
     })
-    const result = await this.runCompaction(Date.now())
-    if (!result.compacted || result.snapshotSeq <= 0) {
-      return null
-    }
-    return this.getBootstrapInfo()
   }
 
   async sync(req: SyncRequest, userId?: string): Promise<SyncRpcResult> {
@@ -354,7 +561,13 @@ export class UserSyncDO extends DurableObject<Env> {
     }
     const limit = Math.min(rawLimit, MAX_SYNC_LIMIT)
 
-    const preparedOps: Array<{ opId: string; payloadJson: string }> = []
+    const now = Date.now()
+    const maxClockDriftMs = parseNonNegativeInt(
+      this.env.MAX_CLOCK_DRIFT_MS,
+      DEFAULT_MAX_CLOCK_DRIFT_MS,
+    )
+
+    const preparedOps: Array<{ opId: string; payloadJson: string; byteLength: number }> = []
     let totalBatchBytes = 0
 
     for (const op of req.ops) {
@@ -377,6 +590,12 @@ export class UserSyncDO extends DurableObject<Env> {
       if (typeof op.payload.hlc !== 'string' || !HLC_RE.test(op.payload.hlc)) {
         return validationFailure('op payload must include canonical hlc')
       }
+      const wallMs = Number.parseInt(op.payload.hlc.slice(0, 13), 10)
+      if (!Number.isSafeInteger(wallMs) || wallMs > now + maxClockDriftMs) {
+        return validationFailure(
+          `hlc_clock_drift: op hlc wall_ms ${wallMs} exceeds allowed future drift`,
+        )
+      }
       let payloadJson: string
       try {
         payloadJson = JSON.stringify(op.payload)
@@ -393,49 +612,88 @@ export class UserSyncDO extends DurableObject<Env> {
           `ops batch exceeds maximum serialized size of ${MAX_BATCH_PAYLOAD_BYTES} bytes`,
         )
       }
-      preparedOps.push({ opId: op.opId, payloadJson })
+      preparedOps.push({ opId: op.opId, payloadJson, byteLength: opBytes })
+    }
+
+    // Validate every incoming op against the Rust SyncOp schema and bounds before touching SQLite
+    // so malformed ops or out-of-bounds DeckSettings/FsrsState can never poison compaction.
+    if (preparedOps.length > 0) {
+      const opsArrayJson = '[' + preparedOps.map((op) => op.payloadJson).join(',') + ']'
+      try {
+        validateOpsChunkJson(opsArrayJson)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        return validationFailure(`invalid_op_payload: ${detail}`)
+      }
     }
 
     this.ensureSchema()
-    const now = Date.now()
     const compactAfterOps = parsePositiveInt(this.env.COMPACT_AFTER_OPS, DEFAULT_COMPACT_AFTER_OPS)
-    const txResult = this.ctx.storage.transactionSync((): {
-      response: SyncResponse
-      insertedCount: number
-      shouldScheduleCompaction: boolean
-    } => {
+    const maxDoStorageBytes = parsePositiveInt(
+      this.env.MAX_DO_STORAGE_BYTES,
+      DEFAULT_MAX_DO_STORAGE_BYTES,
+    )
+
+    const txResult = this.ctx.storage.transactionSync(():
+      | { quotaExceeded: true }
+      | {
+          quotaExceeded: false
+          response: SyncResponse
+          insertedCount: number
+          shouldScheduleCompaction: boolean
+        } => {
       this.persistUserId(userId)
 
-      let latestSeq = this.readLatestSeq()
-      const ackedOpIds: string[] = []
-      let insertedCount = 0
+      const seenInBatch = new Set<string>()
+      const newOps: Array<{ opId: string; payloadJson: string; byteLength: number }> = []
+      let incomingNewBytes = 0
 
       for (const op of preparedOps) {
+        if (seenInBatch.has(op.opId)) continue
+        seenInBatch.add(op.opId)
         // Check existence before INSERT so retried opIds never burn AUTOINCREMENT seq values.
         const existing = this.ctx.storage.sql
           .exec<{ op_id: string }>('SELECT op_id FROM ops WHERE op_id = ?', op.opId)
           .toArray()
         if (existing.length === 0) {
-          this.ctx.storage.sql.exec(
-            'INSERT INTO ops(op_id, device_id, payload, created_at) VALUES (?, ?, ?, ?)',
-            op.opId,
-            req.deviceId,
-            op.payloadJson,
-            now,
-          )
-          const inserted = this.ctx.storage.sql
-            .exec<{ seq: number }>('SELECT last_insert_rowid() AS seq')
-            .one()
-          if (inserted.seq > latestSeq) {
-            latestSeq = inserted.seq
-          }
-          insertedCount += 1
+          newOps.push(op)
+          incomingNewBytes += op.byteLength
         }
-        ackedOpIds.push(op.opId)
+      }
+
+      const currentOpBytes = this.readOpStorageBytes()
+      const currentSnapshotBytes = this.getMetaInt('snapshot_bytes', 0)
+      if (
+        incomingNewBytes > 0 &&
+        currentOpBytes + currentSnapshotBytes + incomingNewBytes > maxDoStorageBytes
+      ) {
+        return { quotaExceeded: true }
+      }
+
+      let latestSeq = this.readLatestSeq()
+      const ackedOpIds = preparedOps.map((op) => op.opId)
+      let insertedCount = 0
+
+      for (const op of newOps) {
+        this.ctx.storage.sql.exec(
+          'INSERT INTO ops(op_id, device_id, payload, created_at) VALUES (?, ?, ?, ?)',
+          op.opId,
+          req.deviceId,
+          op.payloadJson,
+          now,
+        )
+        const inserted = this.ctx.storage.sql
+          .exec<{ seq: number }>('SELECT last_insert_rowid() AS seq')
+          .one()
+        if (inserted.seq > latestSeq) {
+          latestSeq = inserted.seq
+        }
+        insertedCount += 1
       }
 
       if (insertedCount > 0) {
         this.setMeta('latest_seq', String(latestSeq))
+        this.setMeta('op_storage_bytes', String(currentOpBytes + incomingNewBytes))
       }
 
       const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
@@ -457,6 +715,7 @@ export class UserSyncDO extends DurableObject<Env> {
 
       if (snapshotR2Key && snapshotSeq > 0 && req.sinceSeq < effectiveMinSeq) {
         return {
+          quotaExceeded: false,
           insertedCount,
           shouldScheduleCompaction,
           response: {
@@ -470,25 +729,48 @@ export class UserSyncDO extends DurableObject<Env> {
         }
       }
 
-      const rows = this.ctx.storage.sql
-        .exec<{ seq: number; op_id: string; device_id: string; payload: string }>(
-          'SELECT seq, op_id, device_id, payload FROM ops WHERE seq > ? AND device_id != ? ORDER BY seq ASC LIMIT ?',
-          req.sinceSeq,
-          req.deviceId,
-          limit + 1,
-        )
-        .toArray()
+      // Iterate the SQLite cursor lazily and enforce MAX_PULL_RESPONSE_BYTES so pulling large ops
+      // can never OOM the DO or Worker isolate (always returning >= 1 op if rows exist).
+      const cursor = this.ctx.storage.sql.exec<{
+        seq: number
+        op_id: string
+        device_id: string
+        payload: string
+      }>(
+        'SELECT seq, op_id, device_id, payload FROM ops WHERE seq > ? AND device_id != ? ORDER BY seq ASC LIMIT ?',
+        req.sinceSeq,
+        req.deviceId,
+        limit + 1,
+      )
 
-      const hasMore = rows.length > limit
-      const pageRows = hasMore ? rows.slice(0, limit) : rows
-      const ops: RemoteSyncOp[] = pageRows.map((row) => ({
-        seq: row.seq,
-        opId: row.op_id,
-        deviceId: row.device_id,
-        payload: JSON.parse(row.payload) as Record<string, unknown>,
-      }))
+      const ops: RemoteSyncOp[] = []
+      let pullBytes = 0
+      let hasMore = false
+      for (const row of cursor) {
+        if (ops.length >= limit) {
+          hasMore = true
+          break
+        }
+        const rowBytes =
+          TEXT_ENCODER.encode(row.payload).byteLength +
+          row.op_id.length +
+          row.device_id.length +
+          64
+        if (ops.length > 0 && pullBytes + rowBytes > MAX_PULL_RESPONSE_BYTES) {
+          hasMore = true
+          break
+        }
+        ops.push({
+          seq: row.seq,
+          opId: row.op_id,
+          deviceId: row.device_id,
+          payload: JSON.parse(row.payload) as Record<string, unknown>,
+        })
+        pullBytes += rowBytes
+      }
 
       return {
+        quotaExceeded: false,
         insertedCount,
         shouldScheduleCompaction,
         response: {
@@ -499,6 +781,10 @@ export class UserSyncDO extends DurableObject<Env> {
         },
       }
     })
+
+    if (txResult.quotaExceeded) {
+      return validationFailure('storage_quota_exceeded')
+    }
 
     const gen = this.generation
     if (txResult.insertedCount > 0) {
@@ -524,6 +810,36 @@ export class UserSyncDO extends DurableObject<Env> {
   }
 
   async runCompaction(nowMs = Date.now()): Promise<{
+    compacted: boolean
+    snapshotSeq: number
+    prunedUpToSeq: number
+    deletedAssets: string[]
+  }> {
+    return this.withCompactionLock(() => this.runCompactionLocked(nowMs))
+  }
+
+  private scanTailOpAssetRefs(tailCursor: number, referencedAssets: Set<string>): number {
+    let cursor = tailCursor
+    while (true) {
+      const sqlCursor = this.ctx.storage.sql.exec<{ seq: number; payload: string }>(
+        'SELECT seq, payload FROM ops WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+        cursor,
+        COMPACTION_CHUNK_SIZE,
+      )
+      let rowCount = 0
+      for (const row of sqlCursor) {
+        rowCount += 1
+        for (const hash of extractAssetRefsFromText(row.payload)) {
+          referencedAssets.add(hash)
+        }
+        cursor = row.seq
+      }
+      if (rowCount === 0) break
+    }
+    return cursor
+  }
+
+  private async runCompactionLocked(nowMs = Date.now()): Promise<{
     compacted: boolean
     snapshotSeq: number
     prunedUpToSeq: number
@@ -565,7 +881,7 @@ export class UserSyncDO extends DurableObject<Env> {
         if (prevObj) {
           const prevBytes = new Uint8Array(await prevObj.arrayBuffer())
           if (isStale()) return abortedResult
-          prevSnapshotJson = await gunzipBytesToString(prevBytes)
+          prevSnapshotJson = await gunzipBytesToString(prevBytes, this.maxSnapshotDecompressedBytes)
           if (isStale()) return abortedResult
         } else if (prevMinRetainedSeq === 0) {
           // Safe fallback: full op history is still in SQLite, so rebuild from scratch.
@@ -582,25 +898,42 @@ export class UserSyncDO extends DurableObject<Env> {
       try {
         let cursorSeq = startSeq
         while (cursorSeq < targetSeq) {
-          const rows = this.ctx.storage.sql
-            .exec<{ seq: number; payload: string }>(
-              'SELECT seq, payload FROM ops WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?',
-              cursorSeq,
-              targetSeq,
-              COMPACTION_CHUNK_SIZE,
-            )
-            .toArray()
-          if (rows.length === 0) break
-          const chunkJson =
-            '[' + rows.map((row) => `{"seq":${row.seq},"payload":${row.payload}}`).join(',') + ']'
+          const sqlCursor = this.ctx.storage.sql.exec<{ seq: number; payload: string }>(
+            'SELECT seq, payload FROM ops WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?',
+            cursorSeq,
+            targetSeq,
+            COMPACTION_CHUNK_SIZE,
+          )
+          const chunkParts: string[] = []
+          let chunkBytes = 2 // '[]'
+          let lastSeqInChunk = cursorSeq
+          for (const row of sqlCursor) {
+            const entry = `{"seq":${row.seq},"payload":${row.payload}}`
+            const entryBytes = TEXT_ENCODER.encode(entry).byteLength + 1
+            if (chunkParts.length > 0 && chunkBytes + entryBytes > MAX_COMPACTION_CHUNK_BYTES) {
+              break
+            }
+            chunkParts.push(entry)
+            chunkBytes += entryBytes
+            lastSeqInChunk = row.seq
+          }
+          if (chunkParts.length === 0) break
+          const chunkJson = '[' + chunkParts.join(',') + ']'
           reducer.push_ops_chunk_json(chunkJson)
-          cursorSeq = rows[rows.length - 1].seq
+          cursorSeq = lastSeqInChunk
         }
         snapshotJson = reducer.finish_json()
         const refs = JSON.parse(reducer.referenced_assets_json()) as string[]
         referencedAssets = new Set(refs)
       } finally {
         reducer.free()
+      }
+
+      const snapshotUncompressedBytes = TEXT_ENCODER.encode(snapshotJson).byteLength
+      if (snapshotUncompressedBytes > this.maxSnapshotDecompressedBytes) {
+        throw new Error(
+          `compacted snapshot exceeds maximum uncompressed size of ${this.maxSnapshotDecompressedBytes} bytes`,
+        )
       }
 
       const newSnapshotKey = snapshotR2Key(userId, targetSeq)
@@ -632,13 +965,26 @@ export class UserSyncDO extends DurableObject<Env> {
       )
 
       const metaUpdate = this.ctx.storage.transactionSync((): {
+        superseded: boolean
+        snapshotSeq: number
         prunedUpToSeq: number
         needsReschedule: boolean
       } => {
+        const currentSnapshotSeq = this.getMetaInt('snapshot_seq', 0)
+        if (targetSeq <= currentSnapshotSeq) {
+          return {
+            superseded: true,
+            snapshotSeq: currentSnapshotSeq,
+            prunedUpToSeq: this.getMetaInt('min_retained_seq', 0),
+            needsReschedule: false,
+          }
+        }
+
         const currentLatestSeq = Math.max(this.readLatestSeq(), targetSeq)
         this.setMeta('latest_seq', String(currentLatestSeq))
         this.setMeta('snapshot_seq', String(targetSeq))
         this.setMeta('snapshot_r2_key', newSnapshotKey)
+        this.setMeta('snapshot_bytes', String(snapshotUncompressedBytes))
 
         let nextMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
 
@@ -659,7 +1005,15 @@ export class UserSyncDO extends DurableObject<Env> {
           }
           const pruneSeq = Math.min(maxPruneByCount, maxPruneByAge)
           if (pruneSeq > 0) {
+            const currentOpBytes = this.readOpStorageBytes()
+            const freedRow = this.ctx.storage.sql
+              .exec<{ freed: number }>(
+                'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS freed FROM ops WHERE seq <= ?',
+                pruneSeq,
+              )
+              .one()
             this.ctx.storage.sql.exec('DELETE FROM ops WHERE seq <= ?', pruneSeq)
+            this.setMeta('op_storage_bytes', String(Math.max(0, currentOpBytes - freedRow.freed)))
             nextMinRetainedSeq = Math.max(nextMinRetainedSeq, pruneSeq)
             this.setMeta('min_retained_seq', String(nextMinRetainedSeq))
           }
@@ -667,8 +1021,26 @@ export class UserSyncDO extends DurableObject<Env> {
 
         const needsReschedule = currentLatestSeq - targetSeq >= compactAfterOps
         this.setMeta('compaction_scheduled', needsReschedule ? '1' : '0')
-        return { prunedUpToSeq: nextMinRetainedSeq, needsReschedule }
+        return {
+          superseded: false,
+          snapshotSeq: targetSeq,
+          prunedUpToSeq: nextMinRetainedSeq,
+          needsReschedule,
+        }
       })
+
+      if (metaUpdate.superseded) {
+        const activeKey = this.getMeta('snapshot_r2_key')
+        if (activeKey !== newSnapshotKey) {
+          await this.env.ASSETS.delete(newSnapshotKey).catch(() => {})
+        }
+        return {
+          compacted: false,
+          snapshotSeq: metaUpdate.snapshotSeq,
+          prunedUpToSeq: metaUpdate.prunedUpToSeq,
+          deletedAssets: [],
+        }
+      }
 
       if (metaUpdate.needsReschedule) {
         try {
@@ -693,82 +1065,142 @@ export class UserSyncDO extends DurableObject<Env> {
       }
 
       // Slice 5: Grace-period orphan asset GC.
-      // Scan any uncompacted tail ops (seq > targetSeq) so assets referenced by recent ops are protected.
-      let tailCursor = targetSeq
-      while (true) {
-        const tailRows = this.ctx.storage.sql
-          .exec<{ seq: number; payload: string }>(
-            'SELECT seq, payload FROM ops WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-            tailCursor,
-            COMPACTION_CHUNK_SIZE,
-          )
-          .toArray()
-        if (tailRows.length === 0) break
-        for (const row of tailRows) {
-          for (const hash of extractAssetRefsFromText(row.payload)) {
-            referencedAssets.add(hash)
-          }
-        }
-        tailCursor = tailRows[tailRows.length - 1].seq
-      }
-
+      // Atomically scan tail ops, remove orphan `assets` rows, decrement `asset_usage.total_bytes`,
+      // and advance `min_asset_safe_seq` in SQLite *before* awaiting R2 deletes so concurrent
+      // `missingAssets()` / `sync()` cannot race against an in-flight R2 deletion.
       const graceDays = parseNonNegativeInt(
         this.env.ASSET_GC_GRACE_DAYS,
         DEFAULT_ASSET_GC_GRACE_DAYS,
       )
       const gcCutoffMs = nowMs - graceDays * MS_PER_DAY
-      const candidateAssets = this.ctx.storage.sql
-        .exec<{ hash: string; size_bytes: number }>(
-          'SELECT hash, size_bytes FROM assets WHERE uploaded_at < ?',
-          gcCutoffMs,
-        )
-        .toArray()
+      let tailCursor = targetSeq
 
-      const orphanAssets = candidateAssets.filter((asset) => !referencedAssets.has(asset.hash))
+      const committedOrphans = this.ctx.storage.transactionSync((): string[] => {
+        tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
+
+        const candidateAssets = this.ctx.storage.sql
+          .exec<{ hash: string; size_bytes: number }>(
+            'SELECT hash, size_bytes FROM assets WHERE uploaded_at < ?',
+            gcCutoffMs,
+          )
+          .toArray()
+
+        const orphanAssets = candidateAssets.filter((asset) => !referencedAssets.has(asset.hash))
+        if (orphanAssets.length === 0) {
+          return []
+        }
+
+        let freedBytes = 0
+        const removedHashes: string[] = []
+        for (const asset of orphanAssets) {
+          this.ctx.storage.sql.exec('DELETE FROM assets WHERE hash = ?', asset.hash)
+          freedBytes += asset.size_bytes
+          removedHashes.push(asset.hash)
+        }
+        if (freedBytes > 0) {
+          const currentTotal = this.readTotalAssetBytes()
+          const nextTotal = Math.max(0, currentTotal - freedBytes)
+          this.ctx.storage.sql.exec(
+            'UPDATE asset_usage SET total_bytes = ? WHERE id = 1',
+            nextTotal,
+          )
+        }
+
+        // Historical ops at seq <= targetSeq may still reference the GC'd orphan assets.
+        // Advance min_asset_safe_seq so any client catching up from before targetSeq receives
+        // bootstrapRequired: true and loads the clean snapshot instead of hitting 404 on R2.
+        const prevSafe = this.getMetaInt('min_asset_safe_seq', 0)
+        if (targetSeq > prevSafe) {
+          this.setMeta('min_asset_safe_seq', String(targetSeq))
+        }
+        return removedHashes
+      })
+
       const deletedAssets: string[] = []
-
-      if (orphanAssets.length > 0) {
+      if (committedOrphans.length > 0) {
         const R2_DELETE_BATCH = 1000
-        for (let i = 0; i < orphanAssets.length; i += R2_DELETE_BATCH) {
+        for (let i = 0; i < committedOrphans.length; i += R2_DELETE_BATCH) {
           if (isStale()) return abortedResult
-          const batch = orphanAssets.slice(i, i + R2_DELETE_BATCH)
-          const r2Keys = batch.map((asset) => assetR2Key(userId, asset.hash))
-          await this.env.ASSETS.delete(r2Keys)
-          if (isStale()) return abortedResult
-
-          this.ctx.storage.transactionSync(() => {
-            let freedBytes = 0
-            for (const asset of batch) {
-              const existing = this.ctx.storage.sql
-                .exec<{ size_bytes: number }>(
-                  'SELECT size_bytes FROM assets WHERE hash = ?',
-                  asset.hash,
-                )
+          let batch = committedOrphans.slice(i, i + R2_DELETE_BATCH)
+          if (i > 0) {
+            // Re-check before subsequent batches in case a concurrent PUT re-uploaded a hash.
+            tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
+            batch = batch.filter((hash) => {
+              if (referencedAssets.has(hash)) return false
+              const reuploaded = this.ctx.storage.sql
+                .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
                 .toArray()
-              if (existing.length > 0) {
-                this.ctx.storage.sql.exec('DELETE FROM assets WHERE hash = ?', asset.hash)
-                freedBytes += existing[0].size_bytes
-                deletedAssets.push(asset.hash)
+              return reuploaded.length === 0
+            })
+            if (batch.length === 0) continue
+          }
+          const r2Keys = batch.map((hash) => assetR2Key(userId, hash))
+          await this.env.ASSETS.delete(r2Keys)
+          deletedAssets.push(...batch)
+          if (isStale()) return abortedResult
+        }
+      }
+
+      // Bounded R2-prefix reconciliation: delete any untracked R2 objects under `users/${userId}/assets/`
+      // that are absent from DO `assets`, unreferenced by snapshot/tail ops, and older than the GC grace window.
+      // Persists `r2_reconcile_cursor` in `sync_meta` across compactions so large accounts reconcile all keys.
+      if (!isStale() && typeof this.env.ASSETS.list === 'function') {
+        try {
+          const assetPrefix = `users/${userId}/assets/`
+          let r2Cursor = this.getMeta('r2_reconcile_cursor') ?? undefined
+          let completedFullSweep = false
+          for (let page = 0; page < MAX_R2_RECONCILE_PAGES; page++) {
+            if (isStale()) return abortedResult
+            const listed = await this.env.ASSETS.list({
+              prefix: assetPrefix,
+              limit: R2_RECONCILE_PAGE_LIMIT,
+              ...(r2Cursor ? { cursor: r2Cursor } : {}),
+            })
+            if (isStale()) return abortedResult
+
+            if (listed.objects.length > 0) {
+              tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
+              const untrackedKeys: string[] = []
+              for (const obj of listed.objects) {
+                if (!obj.key.startsWith(assetPrefix)) continue
+                const hash = obj.key.slice(assetPrefix.length)
+                if (hash.length === 0 || hash.includes('/')) continue
+                const uploadedMs =
+                  obj.uploaded instanceof Date ? obj.uploaded.getTime() : Number(obj.uploaded)
+                if (!Number.isFinite(uploadedMs) || uploadedMs >= gcCutoffMs) continue
+                if (referencedAssets.has(hash)) continue
+                const tracked = this.ctx.storage.sql
+                  .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
+                  .toArray()
+                if (tracked.length > 0) continue
+                untrackedKeys.push(obj.key)
+              }
+              if (untrackedKeys.length > 0) {
+                await this.env.ASSETS.delete(untrackedKeys)
+                if (isStale()) return abortedResult
               }
             }
-            if (freedBytes > 0) {
-              const currentTotal = this.readTotalAssetBytes()
-              const nextTotal = Math.max(0, currentTotal - freedBytes)
-              this.ctx.storage.sql.exec(
-                'UPDATE asset_usage SET total_bytes = ? WHERE id = 1',
-                nextTotal,
-              )
+
+            if (!listed.truncated || !listed.cursor) {
+              r2Cursor = undefined
+              completedFullSweep = true
+              break
             }
-          })
-        }
-        if (deletedAssets.length > 0 && !isStale()) {
-          // Historical ops at seq <= targetSeq may still reference the GC'd orphan assets.
-          // Advance min_asset_safe_seq so any client catching up from before targetSeq receives
-          // bootstrapRequired: true and loads the clean snapshot instead of hitting 404 on R2.
-          const prevSafe = this.getMetaInt('min_asset_safe_seq', 0)
-          if (targetSeq > prevSafe) {
-            this.setMeta('min_asset_safe_seq', String(targetSeq))
+            r2Cursor = listed.cursor
           }
+
+          if (!isStale()) {
+            if (completedFullSweep || !r2Cursor) {
+              this.ctx.storage.sql.exec("DELETE FROM sync_meta WHERE key = 'r2_reconcile_cursor'")
+            } else {
+              this.setMeta('r2_reconcile_cursor', r2Cursor)
+            }
+          }
+        } catch (err) {
+          if (!isStale()) {
+            this.ctx.storage.sql.exec("DELETE FROM sync_meta WHERE key = 'r2_reconcile_cursor'")
+          }
+          console.error('[sync-server] bounded R2 orphan reconciliation failed:', err)
         }
       }
 
@@ -787,19 +1219,24 @@ export class UserSyncDO extends DurableObject<Env> {
 
   async missingAssets(hashes: string[]): Promise<string[]> {
     this.ensureSchema()
-    const missing: string[] = []
-    const seen = new Set<string>()
-    for (const hash of hashes) {
-      if (seen.has(hash)) continue
-      seen.add(hash)
-      const row = this.ctx.storage.sql
-        .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
-        .toArray()
-      if (row.length === 0) {
-        missing.push(hash)
+    const now = Date.now()
+    return this.ctx.storage.transactionSync(() => {
+      const missing: string[] = []
+      const seen = new Set<string>()
+      for (const hash of hashes) {
+        if (seen.has(hash)) continue
+        seen.add(hash)
+        const row = this.ctx.storage.sql
+          .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
+          .toArray()
+        if (row.length === 0) {
+          missing.push(hash)
+        } else {
+          this.ctx.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', now, hash)
+        }
       }
-    }
-    return missing
+      return missing
+    })
   }
 
   async checkAssetQuota(
@@ -816,11 +1253,13 @@ export class UserSyncDO extends DurableObject<Env> {
       throw new Error('invalid asset quota parameters')
     }
     this.ensureSchema()
+    const now = Date.now()
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
         .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
         .toArray()
       if (existing.length > 0) {
+        this.ctx.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', now, hash)
         return { status: 'already_present' }
       }
       const totalBytes = this.readTotalAssetBytes()
@@ -852,6 +1291,7 @@ export class UserSyncDO extends DurableObject<Env> {
         .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
         .toArray()
       if (existing.length > 0) {
+        this.ctx.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', now, hash)
         return { status: 'already_present' }
       }
       const totalBytes = this.readTotalAssetBytes()
@@ -874,39 +1314,64 @@ export class UserSyncDO extends DurableObject<Env> {
   }
 
   /**
-   * Remove a stale asset row from DO SQLite when its corresponding R2 object is missing so
-   * devices that still hold the asset will re-upload it on their next sync.
+   * Remove a stale asset row from DO SQLite only after confirming:
+   *  1. The row was uploaded before `(notFoundBeforeMs ?? Date.now()) - 60_000` (so concurrent
+   *     GET/PUT races can never wipe a freshly uploaded asset's quota accounting), AND
+   *  2. `R2.head(r2Key) === null`, AND
+   *  3. `uploaded_at` is still older than the cutoff after awaiting `R2.head`.
    */
-  async forgetAsset(hash: string): Promise<boolean> {
+  async forgetAsset(userId: string, hash: string, notFoundBeforeMs?: number): Promise<void> {
+    if (!userId || !hash) return
     this.ensureSchema()
-    return this.ctx.storage.transactionSync(() => {
+    const gen = this.generation
+    const referenceMs =
+      typeof notFoundBeforeMs === 'number' && Number.isFinite(notFoundBeforeMs)
+        ? notFoundBeforeMs
+        : Date.now()
+    const staleCutoffMs = referenceMs - FORGET_ASSET_GRACE_MS
+
+    const preRow = this.ctx.storage.sql
+      .exec<{ size_bytes: number; uploaded_at: number }>(
+        'SELECT size_bytes, uploaded_at FROM assets WHERE hash = ?',
+        hash,
+      )
+      .toArray()
+    if (preRow.length === 0 || preRow[0].uploaded_at >= staleCutoffMs) {
+      return
+    }
+
+    if (typeof this.env.ASSETS.head !== 'function') {
+      return
+    }
+    const headObj = await this.env.ASSETS.head(assetR2Key(userId, hash))
+    if (headObj !== null) {
+      return
+    }
+    if (this.generation !== gen || !this.schemaReady) {
+      return
+    }
+
+    this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
-        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .exec<{ size_bytes: number; uploaded_at: number }>(
+          'SELECT size_bytes, uploaded_at FROM assets WHERE hash = ?',
+          hash,
+        )
         .toArray()
-      if (existing.length === 0) {
-        return false
+      if (existing.length === 0 || existing[0].uploaded_at >= staleCutoffMs) {
+        return
       }
       this.ctx.storage.sql.exec('DELETE FROM assets WHERE hash = ?', hash)
       const currentTotal = this.readTotalAssetBytes()
       const nextTotal = Math.max(0, currentTotal - existing[0].size_bytes)
-      this.ctx.storage.sql.exec(
-        'UPDATE asset_usage SET total_bytes = ? WHERE id = 1',
-        nextTotal,
-      )
-      return true
+      this.ctx.storage.sql.exec('UPDATE asset_usage SET total_bytes = ? WHERE id = 1', nextTotal)
     })
   }
 
   async deleteAllData(): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
       this.generation += 1
-      for (const ws of this.ctx.getWebSockets()) {
-        try {
-          ws.close(WS_CLOSE_ACCOUNT_DELETED, 'account_deleted')
-        } catch {
-          // Socket already closed.
-        }
-      }
+      await this.closeWebSockets('account_deleted')
       try {
         await this.ctx.storage.deleteAlarm()
         await this.ctx.storage.deleteAll()

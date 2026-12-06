@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { Env } from '../src/types'
+import { gunzipBytesToString } from '../src/userSyncDo'
 
 const TEST_ENV = env as unknown as Env
 const DEV_SECRET = 'test-dev-secret'
@@ -628,5 +629,474 @@ describe('Slice 5: Grace-period R2 orphan asset GC', () => {
 
     // Zero zombie snapshot left behind in R2 after concurrent deleteAllData().
     expect(await TEST_ENV.ASSETS.get(`users/${user}/snapshots/1.json.gz`)).toBeNull()
+  })
+
+  it('chunks compaction by byte budget, caps snapshot decompression size, and reconciles untracked R2 orphans', async () => {
+    const user = 'compact-chunk-and-reconcile-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const t0 = Date.now() - 40 * MS_PER_DAY
+    const bigFront = 'Y'.repeat(220 * 1024)
+
+    // 1. Push deck + 12 large (~220 KiB) card ops (>2.6 MiB total, well below 500-op chunk limit).
+    const firstBatch = [
+      makeDeckUpsertOp('d-big', 'Big Deck', t0),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeCardCreateOp(`c-big-${i}`, 'd-big', bigFront, 'back', t0 + 1 + i),
+      ),
+    ]
+    const secondBatch = Array.from({ length: 6 }, (_, i) =>
+      makeCardCreateOp(`c-big-${i + 6}`, 'd-big', bigFront, 'back', t0 + 7 + i),
+    )
+    for (const ops of [firstBatch, secondBatch]) {
+      const resp = await SELF.fetch('https://sync.example.com/v1/sync', {
+        method: 'POST',
+        headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops }),
+      })
+      expect(resp.status).toBe(200)
+    }
+
+    // Plant two untracked R2 objects (absent from DO `assets`): one old (>30d) and one fresh (<30d).
+    const oldOrphanHash = 'a'.repeat(64)
+    const freshUntrackedHash = 'b'.repeat(64)
+    const oldOrphanKey = `users/${user}/assets/${oldOrphanHash}`
+    const freshUntrackedKey = `users/${user}/assets/${freshUntrackedHash}`
+    await TEST_ENV.ASSETS.put(oldOrphanKey, new Uint8Array([1, 2, 3]))
+    await TEST_ENV.ASSETS.put(freshUntrackedKey, new Uint8Array([4, 5, 6]))
+
+    const nowMs = Date.now()
+    await runInDurableObject(stub, async (instance, state) => {
+      const mutable = instance as unknown as { env: Env }
+      const origList = mutable.env.ASSETS.list.bind(mutable.env.ASSETS)
+      const origExec = state.storage.sql.exec.bind(state.storage.sql)
+      let opsSelectCalls = 0
+      state.storage.sql.exec = ((query: string, ...bindings: unknown[]) => {
+        if (query.includes('SELECT seq, payload FROM ops WHERE seq > ? AND seq <= ?')) {
+          opsSelectCalls += 1
+        }
+        return origExec(query, ...bindings)
+      }) as typeof state.storage.sql.exec
+
+      mutable.env = {
+        ...mutable.env,
+        ASSET_GC_GRACE_DAYS: '30',
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          get: mutable.env.ASSETS.get.bind(mutable.env.ASSETS),
+          put: mutable.env.ASSETS.put.bind(mutable.env.ASSETS),
+          delete: mutable.env.ASSETS.delete.bind(mutable.env.ASSETS),
+          head: mutable.env.ASSETS.head.bind(mutable.env.ASSETS),
+          list: async (opts?: R2ListOptions) => {
+            const listed = await origList(opts)
+            // Adjust uploaded timestamps deterministically: oldOrphan is 45d old, freshUntracked is 5d old.
+            return {
+              ...listed,
+              objects: listed.objects.map((obj) => ({
+                ...obj,
+                uploaded:
+                  obj.key === oldOrphanKey
+                    ? new Date(nowMs - 45 * MS_PER_DAY)
+                    : new Date(nowMs - 5 * MS_PER_DAY),
+              })),
+            }
+          },
+        } as unknown as R2Bucket,
+      }
+
+      try {
+        const res = await instance.runCompaction(nowMs)
+        expect(res.compacted).toBe(true)
+        expect(res.snapshotSeq).toBe(13)
+        // Byte-budget chunking (2 MiB) MUST have split the 13 ops across >=2 chunks even though 13 << 500!
+        expect(opsSelectCalls).toBeGreaterThanOrEqual(2)
+      } finally {
+        state.storage.sql.exec = origExec
+      }
+    })
+
+    // Verify compacted snapshot has all 12 large cards intact.
+    const r2Snap = await TEST_ENV.ASSETS.get(`users/${user}/snapshots/13.json.gz`)
+    expect(r2Snap).not.toBeNull()
+    const snap = await gunzipJson<CompactedSnapshot>(new Uint8Array(await r2Snap!.arrayBuffer()))
+    expect(snap.cards).toHaveLength(12)
+
+    // Verify bounded R2-prefix reconciliation deleted ONLY the old untracked R2 orphan.
+    expect(await TEST_ENV.ASSETS.get(oldOrphanKey)).toBeNull()
+    expect(await TEST_ENV.ASSETS.get(freshUntrackedKey)).not.toBeNull()
+
+    // Verify gunzipBytesToString aborts cleanly when decompressed size exceeds cap.
+    const rawBomb = new Uint8Array(256 * 1024).fill(0x41)
+    const compressedBomb = new Uint8Array(
+      await new Response(
+        new Response(rawBomb).body!.pipeThrough(new CompressionStream('gzip')),
+      ).arrayBuffer(),
+    )
+    await expect(gunzipBytesToString(compressedBomb, 64 * 1024)).rejects.toThrow(
+      /exceeds maximum decompressed size/,
+    )
+  })
+
+  it('refreshes uploaded_at on checkAssetQuota/missingAssets and commits orphan removals in SQLite before R2.delete', async () => {
+    const user = 'gc-toctou-refresh-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+
+    const uploadAsset = async (tag: number) => {
+      const bytes = new Uint8Array(200).fill(tag)
+      const hash = await sha256Hex(bytes)
+      const resp = await SELF.fetch(`https://sync.example.com/v1/assets/${hash}`, {
+        method: 'PUT',
+        headers: { ...authHeader(user), 'Content-Type': 'image/png' },
+        body: bytes,
+      })
+      expect(resp.status).toBe(200)
+      return hash
+    }
+
+    const quotaRefreshedHash = await uploadAsset(11)
+    const missingRefreshedHash = await uploadAsset(12)
+    const trueOrphanHash = await uploadAsset(13)
+
+    const nowMs = Date.now()
+    const t0 = nowMs - 40 * MS_PER_DAY
+    const pushResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [makeDeckUpsertOp('d1', 'GC Refresh Deck', t0)],
+      }),
+    })
+    expect(pushResp.status).toBe(200)
+
+    // Backdate all 3 assets to 40 days ago (past 30-day grace).
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE assets SET uploaded_at = ?', nowMs - 40 * MS_PER_DAY)
+    })
+
+    // Refresh #1 via checkAssetQuota (already_present) and #2 via missingAssets.
+    expect(await stub.checkAssetQuota(quotaRefreshedHash, 200, 10_000)).toEqual({
+      status: 'already_present',
+    })
+    expect(await stub.missingAssets([missingRefreshedHash])).toEqual([])
+
+    // Hook ASSETS.delete to verify SQLite rows & asset_usage are ALREADY committed BEFORE R2 delete resolves!
+    let sawSqliteDeletedBeforeR2Delete = false
+    let sawMissingBeforeR2Delete = false
+    await runInDurableObject(stub, async (instance, state) => {
+      const mutable = instance as unknown as { env: Env }
+      const origDelete = mutable.env.ASSETS.delete.bind(mutable.env.ASSETS)
+      mutable.env = {
+        ...mutable.env,
+        ASSET_GC_GRACE_DAYS: '30',
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          get: mutable.env.ASSETS.get.bind(mutable.env.ASSETS),
+          put: mutable.env.ASSETS.put.bind(mutable.env.ASSETS),
+          list: mutable.env.ASSETS.list.bind(mutable.env.ASSETS),
+          head: mutable.env.ASSETS.head.bind(mutable.env.ASSETS),
+          delete: async (keys: string | string[]) => {
+            const keyList = Array.isArray(keys) ? keys : [keys]
+            if (keyList.some((k) => k.endsWith(trueOrphanHash))) {
+              const row = state.storage.sql
+                .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', trueOrphanHash)
+                .toArray()
+              const usage = state.storage.sql
+                .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
+                .one()
+              sawSqliteDeletedBeforeR2Delete = row.length === 0 && usage.total_bytes === 400
+              const missing = await instance.missingAssets([trueOrphanHash])
+              sawMissingBeforeR2Delete = missing.length === 1 && missing[0] === trueOrphanHash
+            }
+            return origDelete(keys)
+          },
+        } as unknown as R2Bucket,
+      }
+
+      const result = await instance.runCompaction(nowMs)
+      expect(result.compacted).toBe(true)
+      expect(result.deletedAssets).toEqual([trueOrphanHash])
+    })
+
+    expect(sawSqliteDeletedBeforeR2Delete).toBe(true)
+    expect(sawMissingBeforeR2Delete).toBe(true)
+    // Both refreshed assets MUST survive GC; trueOrphanHash MUST be deleted.
+    expect(await TEST_ENV.ASSETS.get(`users/${user}/assets/${quotaRefreshedHash}`)).not.toBeNull()
+    expect(await TEST_ENV.ASSETS.get(`users/${user}/assets/${missingRefreshedHash}`)).not.toBeNull()
+    expect(await TEST_ENV.ASSETS.get(`users/${user}/assets/${trueOrphanHash}`)).toBeNull()
+  })
+
+  it('serializes concurrent compactions and skips clobbering on stale rebuildMissingSnapshot expectedSnapshotR2Key', async () => {
+    const user = 'rebuild-stale-key-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const t0 = Date.now() - 10_000
+
+    // Push 2 ops and compact -> snapshot seq 2.
+    const push1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [
+          makeDeckUpsertOp('d1', 'Deck', t0),
+          makeCardCreateOp('c1', 'd1', 'Q1', 'A1', t0 + 1),
+        ],
+      }),
+    })
+    expect(push1.status).toBe(200)
+    const compact1 = await stub.runCompaction(Date.now())
+    expect(compact1.compacted).toBe(true)
+    expect(compact1.snapshotSeq).toBe(2)
+
+    // Push 1 more op -> test concurrent runCompaction() calls serialize via compactionInFlight mutex.
+    const push2 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 2,
+        ops: [makeCardCreateOp('c2', 'd1', 'Q2', 'A2', t0 + 2)],
+      }),
+    })
+    expect(push2.status).toBe(200)
+
+    const [cA, cB] = await Promise.all([
+      stub.runCompaction(Date.now()),
+      stub.runCompaction(Date.now()),
+    ])
+    // Exactly one compacted seq 3; the second waited for lock and saw targetSeq <= prevSnapshotSeq.
+    expect([cA.compacted, cB.compacted].sort()).toEqual([false, true])
+    expect(cA.snapshotSeq).toBe(3)
+    expect(cB.snapshotSeq).toBe(3)
+
+    // Calling rebuildMissingSnapshot with a STALE expectedSnapshotR2Key (seq 2) MUST NOT clobber seq 3!
+    const staleKey = `users/${user}/snapshots/2.json.gz`
+    const currentKey = `users/${user}/snapshots/3.json.gz`
+    const info = await stub.rebuildMissingSnapshot(staleKey)
+    expect(info).toEqual({ snapshotSeq: 3, snapshotR2Key: currentKey })
+    expect(await stub.getBootstrapInfo()).toEqual({ snapshotSeq: 3, snapshotR2Key: currentKey })
+    expect(await TEST_ENV.ASSETS.get(currentKey)).not.toBeNull()
+  })
+
+  it('stores uncompressed snapshot_bytes, rejects oversized snapshots before R2 put, and avoids legacy DO op_storage_bytes double-subtraction', async () => {
+    const user = 'snapshot-bytes-and-legacy-prune-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const nowMs = Date.now()
+    const t0 = nowMs - 40 * MS_PER_DAY
+    // Highly compressible 16 KiB card content (gzips to <200 bytes, uncompressed >16 KiB).
+    const compressibleFront = 'A'.repeat(16 * 1024)
+
+    const ops = [
+      makeDeckUpsertOp('d1', 'Compressible Deck', t0),
+      makeCardCreateOp('c1', 'd1', compressibleFront, 'B1', t0 + 1),
+      makeCardCreateOp('c2', 'd1', 'Short front 2', 'B2', t0 + 2),
+      makeCardCreateOp('c3', 'd1', 'Short front 3', 'B3', t0 + 3),
+    ]
+    const pushResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops }),
+    })
+    expect(pushResp.status).toBe(200)
+
+    // 1. Simulate a legacy DO (delete op_storage_bytes from sync_meta) and prune ops 1..2 while keeping 3..4.
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec("DELETE FROM sync_meta WHERE key = 'op_storage_bytes'")
+      state.storage.sql.exec('UPDATE ops SET created_at = ? WHERE seq <= 2', nowMs - 45 * MS_PER_DAY)
+      state.storage.sql.exec('UPDATE ops SET created_at = ? WHERE seq >= 3', nowMs - 2 * MS_PER_DAY)
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = {
+        ...mutable.env,
+        ENABLE_OP_PRUNING: 'true',
+        RETAIN_TAIL_OPS: '2',
+        RETAIN_TAIL_DAYS: '30',
+      }
+      const res = await instance.runCompaction(nowMs)
+      expect(res.compacted).toBe(true)
+      expect(res.snapshotSeq).toBe(4)
+      expect(res.prunedUpToSeq).toBe(2)
+
+      // Verify op_storage_bytes matches the EXACT remaining ops byte sum (no double-subtraction!).
+      const recordedOpBytes = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'op_storage_bytes'")
+          .one().value,
+        10,
+      )
+      const actualRemainingBytes = state.storage.sql
+        .exec<{ total: number }>(
+          'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS total FROM ops',
+        )
+        .one().total
+      expect(actualRemainingBytes).toBeGreaterThan(0)
+      expect(recordedOpBytes).toBe(actualRemainingBytes)
+
+      // Verify snapshot_bytes recorded UNCOMPRESSED byte length (> 16 KiB, far larger than gzipped size).
+      const recordedSnapshotBytes = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'snapshot_bytes'")
+          .one().value,
+        10,
+      )
+      const r2Obj = await TEST_ENV.ASSETS.get(`users/${user}/snapshots/4.json.gz`)
+      expect(r2Obj).not.toBeNull()
+      expect(r2Obj!.size).toBeLessThan(2048)
+      expect(recordedSnapshotBytes).toBeGreaterThan(16 * 1024)
+    })
+
+    // 2. Subsequent push sees uncompressed snapshot_bytes against MAX_DO_STORAGE_BYTES (17 KiB) -> 413!
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, MAX_DO_STORAGE_BYTES: String(17 * 1024) }
+    })
+    const overQuotaPush = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 4,
+        ops: [makeCardCreateOp('c-over', 'd1', 'Z'.repeat(2048), 'B', nowMs + 1)],
+      }),
+    })
+    expect(overQuotaPush.status).toBe(413)
+    expect(await overQuotaPush.json()).toMatchObject({ error: 'storage_quota_exceeded' })
+
+    // 3. Oversized compacted snapshot (> maxSnapshotDecompressedBytes) fails cleanly BEFORE ASSETS.put!
+    const capUser = 'snapshot-size-cap-user'
+    const capStub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(capUser))
+    const capPush = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(capUser), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [
+          makeDeckUpsertOp('d-cap', 'Cap Deck', nowMs - 2000),
+          makeCardCreateOp('c-cap', 'd-cap', 'Q'.repeat(4096), 'A', nowMs - 1000),
+        ],
+      }),
+    })
+    expect(capPush.status).toBe(200)
+
+    let putCalled = false
+    await runInDurableObject(capStub, async (instance) => {
+      const mutable = instance as unknown as { env: Env; maxSnapshotDecompressedBytes: number }
+      mutable.maxSnapshotDecompressedBytes = 1024
+      mutable.env = {
+        ...mutable.env,
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          get: mutable.env.ASSETS.get.bind(mutable.env.ASSETS),
+          delete: mutable.env.ASSETS.delete.bind(mutable.env.ASSETS),
+          list: mutable.env.ASSETS.list.bind(mutable.env.ASSETS),
+          head: mutable.env.ASSETS.head.bind(mutable.env.ASSETS),
+          put: async (...args: Parameters<R2Bucket['put']>) => {
+            putCalled = true
+            return TEST_ENV.ASSETS.put(...args)
+          },
+        } as unknown as R2Bucket,
+      }
+      await expect(instance.runCompaction(nowMs)).rejects.toThrow(
+        /compacted snapshot exceeds maximum uncompressed size/,
+      )
+    })
+    expect(putCalled).toBe(false)
+    expect(await TEST_ENV.ASSETS.get(`users/${capUser}/snapshots/2.json.gz`)).toBeNull()
+  })
+
+  it('persists r2_reconcile_cursor across compactions so accounts with >5 R2 list pages reconcile all orphans', async () => {
+    const user = 'r2-reconcile-cursor-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const nowMs = Date.now()
+    const t0 = nowMs - 40 * MS_PER_DAY
+    const page6OrphanHash = 'f'.repeat(64)
+    const page6OrphanKey = `users/${user}/assets/${page6OrphanHash}`
+    await TEST_ENV.ASSETS.put(page6OrphanKey, new Uint8Array([9, 8, 7]))
+
+    const push1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [makeDeckUpsertOp('d1', 'Cursor Deck', t0)],
+      }),
+    })
+    expect(push1.status).toBe(200)
+
+    const seenCursors: Array<string | undefined> = []
+    const makePagedList = (): R2Bucket['list'] =>
+      (async (opts?: R2ListOptions) => {
+        seenCursors.push(opts?.cursor)
+        const pageIdx = opts?.cursor ? Number.parseInt(opts.cursor.replace('page-', ''), 10) : 0
+        if (pageIdx < 5) {
+          return {
+            objects: [],
+            truncated: true,
+            cursor: `page-${pageIdx + 1}`,
+            delimitedPrefixes: [],
+          }
+        }
+        return {
+          objects: [
+            {
+              key: page6OrphanKey,
+              uploaded: new Date(nowMs - 45 * MS_PER_DAY),
+            } as R2Object,
+          ],
+          truncated: false,
+          delimitedPrefixes: [],
+        }
+      }) as R2Bucket['list']
+
+    // Compaction 1 scans pages 0..4 (5 pages) and persists `r2_reconcile_cursor = 'page-5'`.
+    await runInDurableObject(stub, async (instance, state) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = {
+        ...mutable.env,
+        ASSET_GC_GRACE_DAYS: '30',
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          get: mutable.env.ASSETS.get.bind(mutable.env.ASSETS),
+          put: mutable.env.ASSETS.put.bind(mutable.env.ASSETS),
+          delete: mutable.env.ASSETS.delete.bind(mutable.env.ASSETS),
+          head: mutable.env.ASSETS.head.bind(mutable.env.ASSETS),
+          list: makePagedList(),
+        } as unknown as R2Bucket,
+      }
+      const res1 = await instance.runCompaction(nowMs)
+      expect(res1.compacted).toBe(true)
+      const savedCursor = state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'r2_reconcile_cursor'")
+        .toArray()
+      expect(savedCursor).toEqual([{ value: 'page-5' }])
+    })
+    // Page-6 orphan not reached yet on first compaction.
+    expect(await TEST_ENV.ASSETS.get(page6OrphanKey)).not.toBeNull()
+
+    // Push 1 more op and run Compaction 2: resumes from 'page-5', deletes page-6 orphan, and clears cursor!
+    const push2 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 1,
+        ops: [makeCardCreateOp('c1', 'd1', 'Q', 'A', t0 + 1)],
+      }),
+    })
+    expect(push2.status).toBe(200)
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const res2 = await instance.runCompaction(nowMs)
+      expect(res2.compacted).toBe(true)
+      const savedCursor = state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'r2_reconcile_cursor'")
+        .toArray()
+      expect(savedCursor).toEqual([])
+    })
+
+    expect(seenCursors).toEqual([undefined, 'page-1', 'page-2', 'page-3', 'page-4', 'page-5'])
+    expect(await TEST_ENV.ASSETS.get(page6OrphanKey)).toBeNull()
   })
 })

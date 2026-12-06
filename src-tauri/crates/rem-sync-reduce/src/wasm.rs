@@ -1,6 +1,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::assets::asset_refs;
+use crate::models::SyncOp;
 use crate::snapshot::SnapshotReducer;
 
 /// Streaming WASM wrapper around `SnapshotReducer` for Cloudflare Workers compaction alarms.
@@ -37,11 +38,12 @@ impl ReducerHandle {
         self.inner.snapshot_seq()
     }
 
-    /// Serialize the current `CompactedSnapshot` v1 state as JSON.
+    /// Serialize the current `CompactedSnapshot` v1 state as JSON without cloning internal maps.
     #[wasm_bindgen]
     pub fn finish_json(&self) -> Result<String, JsValue> {
-        let snapshot = self.inner.to_snapshot();
-        serde_json::to_string(&snapshot).map_err(|err| JsValue::from_str(&err.to_string()))
+        self.inner
+            .to_snapshot_json()
+            .map_err(|err| JsValue::from_str(&err.to_string()))
     }
 
     /// Serialize the sorted unique set of `asset:<sha256>` hashes referenced by live cards as a JSON array.
@@ -58,4 +60,17 @@ pub fn extract_asset_refs_json(text: &str) -> Result<String, JsValue> {
     let mut refs: Vec<String> = asset_refs(text).into_iter().collect();
     refs.sort();
     serde_json::to_string(&refs).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Deserialize a JSON array of `SyncOp` payloads and validate each op's HLC,
+/// `DeckSettings` bounds, and `FsrsState` invariants.
+#[wasm_bindgen]
+pub fn validate_ops_chunk_json(ops_json: &str) -> Result<(), JsValue> {
+    let ops: Vec<SyncOp> =
+        serde_json::from_str(ops_json).map_err(|err| JsValue::from_str(&err.to_string()))?;
+    for op in &ops {
+        op.validate()
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    }
+    Ok(())
 }

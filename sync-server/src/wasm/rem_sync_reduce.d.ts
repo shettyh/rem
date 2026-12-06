@@ -9,7 +9,7 @@ export class ReducerHandle {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * Serialize the current `CompactedSnapshot` v1 state as JSON.
+     * Serialize the current `CompactedSnapshot` v1 state as JSON without cloning internal maps.
      */
     finish_json(): string;
     /**
@@ -37,6 +37,12 @@ export class ReducerHandle {
  */
 export function extract_asset_refs_json(text: string): string;
 
+/**
+ * Deserialize a JSON array of `SyncOp` payloads and validate each op's HLC,
+ * `DeckSettings` bounds, and `FsrsState` invariants.
+ */
+export function validate_ops_chunk_json(ops_json: string): void;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -48,6 +54,7 @@ export interface InitOutput {
     readonly reducerhandle_push_ops_chunk_json: (a: number, b: number, c: number) => [number, number, number];
     readonly reducerhandle_referenced_assets_json: (a: number) => [number, number, number, number];
     readonly reducerhandle_snapshot_seq: (a: number) => bigint;
+    readonly validate_ops_chunk_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

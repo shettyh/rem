@@ -21,7 +21,7 @@ export class ReducerHandle {
         wasm.__wbg_reducerhandle_free(ptr, 0);
     }
     /**
-     * Serialize the current `CompactedSnapshot` v1 state as JSON.
+     * Serialize the current `CompactedSnapshot` v1 state as JSON without cloning internal maps.
      * @returns {string}
      */
     finish_json() {
@@ -128,6 +128,20 @@ export function extract_asset_refs_json(text) {
         return getStringFromWasm0(ptr2, len2);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Deserialize a JSON array of `SyncOp` payloads and validate each op's HLC,
+ * `DeckSettings` bounds, and `FsrsState` invariants.
+ * @param {string} ops_json
+ */
+export function validate_ops_chunk_json(ops_json) {
+    const ptr0 = passStringToWasm0(ops_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.validate_ops_chunk_json(ptr0, len0);
+    if (ret[1]) {
+        throw takeFromExternrefTable0(ret[0]);
     }
 }
 function __wbg_get_imports() {

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::assets::asset_refs;
+use crate::hlc::Hlc;
 use crate::ReduceError;
 
 /// Maximum absolute timestamp (ms since Unix epoch) supported across JS `Date`, SQLite, and backups.
@@ -405,6 +406,23 @@ impl SyncOp {
             _ => {}
         }
         refs
+    }
+
+    /// Validate op HLC, `DeckSettings` bounds, and `FsrsState` invariants.
+    pub fn validate(&self) -> Result<(), ReduceError> {
+        Hlc::parse(self.hlc())?;
+        match self {
+            Self::DeckUpsert { settings, .. } => settings.validate_bounds()?,
+            Self::CardCreate { initial_due, .. } => FsrsState::initial(*initial_due).validate()?,
+            Self::CardReview { scheduling, .. } | Self::CardReviewUndo { scheduling, .. } => {
+                scheduling.validate()?
+            }
+            Self::DeckDelete { .. }
+            | Self::CardContentPatch { .. }
+            | Self::CardSuspendPatch { .. }
+            | Self::CardDelete { .. } => {}
+        }
+        Ok(())
     }
 }
 

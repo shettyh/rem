@@ -3,6 +3,7 @@ import {
   extract_asset_refs_json,
   initSync,
   ReducerHandle,
+  validate_ops_chunk_json,
 } from './wasm/rem_sync_reduce.js'
 
 let wasmInitialized = false
@@ -21,6 +22,11 @@ export function createSnapshotReducer(prevSnapshotJson: string | null): ReducerH
 export function extractAssetRefsFromText(text: string): string[] {
   ensureWasmInitialized()
   return JSON.parse(extract_asset_refs_json(text)) as string[]
+}
+
+export function validateOpsChunkJson(opsJson: string): void {
+  ensureWasmInitialized()
+  validate_ops_chunk_json(opsJson)
 }
 
 export type { ReducerHandle }
