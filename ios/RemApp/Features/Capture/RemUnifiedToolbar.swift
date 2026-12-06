@@ -194,12 +194,16 @@ struct RemUnifiedCapsuleToolbar<Leading: View, Center: View, Trailing: View>: Vi
         reduceTransparency || colorSchemeContrast == .increased
     }
 
+    private var isTightCompactWidth: Bool {
+        metrics.isNarrowSlideOver || (!metrics.isRegularWidth && metrics.width < 385)
+    }
+
     private var horizontalItemSpacing: CGFloat {
-        metrics.isNarrowSlideOver ? 2 : 4
+        isTightCompactWidth ? 2 : 4
     }
 
     private var innerHorizontalPadding: CGFloat {
-        metrics.isNarrowSlideOver ? 6 : 8
+        isTightCompactWidth ? 6 : 8
     }
 
     var body: some View {
@@ -246,7 +250,7 @@ struct RemUnifiedCapsuleToolbar<Leading: View, Center: View, Trailing: View>: Vi
         HStack(spacing: 0) {
             Spacer(minLength: 0)
             Group {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     HStack(spacing: 4) {
                         leading()
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -284,7 +288,7 @@ struct RemUnifiedCapsuleToolbar<Leading: View, Center: View, Trailing: View>: Vi
     private var compactFloatingCapsule: some View {
         let useCompactScroll = centerScrollsOnCompact
             || metrics.isNarrowSlideOver
-            || dynamicTypeSize.isAccessibilitySize
+            || dynamicTypeSize >= .xLarge
         return HStack(spacing: horizontalItemSpacing) {
             leading()
             if useCompactScroll {
@@ -559,7 +563,7 @@ struct RemToolbarPillButton: View {
 
     private var showTitle: Bool {
         guard let title, !title.isEmpty else { return false }
-        if dynamicTypeSize.isAccessibilitySize && systemImage != nil {
+        if (dynamicTypeSize.isAccessibilitySize || dynamicTypeSize >= .xxLarge) && systemImage != nil {
             return false
         }
         return true
