@@ -28,6 +28,30 @@ async function sha256Base64(text: string): Promise<string> {
   return btoa(binary)
 }
 
+function extractSingleScriptBlock(html: string): {
+  scriptBody: string
+  htmlWithoutScript: string
+} {
+  const openTag = '<script>'
+  const closeTag = '</script>'
+  const lowerHtml = html.toLowerCase()
+  const openIdx = html.indexOf(openTag)
+  expect(openIdx).toBeGreaterThan(-1)
+  expect(lowerHtml.indexOf('<script')).toBe(openIdx)
+  const contentStart = openIdx + openTag.length
+  expect(lowerHtml.indexOf('<script', contentStart)).toBe(-1)
+
+  const closeIdx = html.indexOf(closeTag, contentStart)
+  expect(closeIdx).toBeGreaterThan(-1)
+  expect(lowerHtml.indexOf('</script', contentStart)).toBe(closeIdx)
+  expect(lowerHtml.indexOf('</script', closeIdx + closeTag.length)).toBe(-1)
+
+  return {
+    scriptBody: html.slice(contentStart, closeIdx),
+    htmlWithoutScript: html.slice(0, openIdx) + html.slice(closeIdx + closeTag.length),
+  }
+}
+
 function makeChunkedStream(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   let idx = 0
   return new ReadableStream<Uint8Array>({
@@ -144,12 +168,9 @@ describe('Edge, web portal, and router security hardening', () => {
       const html = await resp.text()
 
       // Zero inline event handlers in HTML outside <script>
-      const htmlWithoutScript = html.replace(/<script>[\s\S]*?<\/script>/g, '')
+      const { scriptBody, htmlWithoutScript } = extractSingleScriptBlock(html)
       expect(htmlWithoutScript).not.toMatch(/\son[a-z]+\s*=/i)
 
-      const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-      expect(scriptMatches).toHaveLength(1)
-      const scriptBody = scriptMatches[0][1]
       const expectedHash = await sha256Base64(scriptBody)
 
       expect(resp.headers.get('Content-Security-Policy')).toBe(
@@ -200,9 +221,7 @@ describe('Edge, web portal, and router security hardening', () => {
     expect(resp.status).toBe(200)
     const html = await resp.text()
 
-    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-    expect(scriptMatches).toHaveLength(1)
-    const scriptBody = scriptMatches[0][1]
+    const { scriptBody } = extractSingleScriptBlock(html)
 
     // Exact CSP hash still matches for customized price display
     const expectedHash = await sha256Base64(scriptBody)
