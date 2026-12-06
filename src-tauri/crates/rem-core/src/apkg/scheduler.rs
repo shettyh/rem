@@ -153,3 +153,113 @@ fn parse_anki_fsrs_data(data: &str) -> Option<(f32, f32)> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card_row(card_type: i64, queue: i64, due: i64, ivl: i64) -> AnkiCardRow {
+        AnkiCardRow {
+            id: 1,
+            nid: 1,
+            did: 1,
+            ord: 0,
+            card_type,
+            queue,
+            due,
+            ivl,
+            factor: 2500,
+            reps: 3,
+            lapses: 1,
+            odue: 0,
+            odid: 0,
+            data: String::new(),
+        }
+    }
+
+    #[test]
+    fn parse_anki_fsrs_data_accepts_valid_and_rejects_out_of_bounds() {
+        assert_eq!(parse_anki_fsrs_data(""), None);
+        assert_eq!(parse_anki_fsrs_data("{}"), None);
+        assert_eq!(parse_anki_fsrs_data("not json"), None);
+        assert_eq!(parse_anki_fsrs_data(r#"{"s": 0.0, "d": 5.0}"#), None);
+        assert_eq!(parse_anki_fsrs_data(r#"{"s": 4.5, "d": 11.0}"#), None);
+        assert_eq!(parse_anki_fsrs_data(r#"{"s": 4.5, "d": 0.5}"#), None);
+        assert_eq!(
+            parse_anki_fsrs_data(r#"{"s": 12.5, "d": 6.2}"#),
+            Some((12.5, 6.2))
+        );
+    }
+
+    #[test]
+    fn compute_anki_due_ms_covers_filtered_decks_epoch_secs_and_day_learning() {
+        let crt = 1_700_000_000i64;
+        let now = crt * 1000 + 10 * MS_PER_DAY;
+
+        // Filtered deck (`odid != 0`) uses `odue` instead of queue position `due`
+        let mut filtered = card_row(2, 2, 1, 5);
+        filtered.odid = 99;
+        filtered.odue = 12;
+        assert_eq!(
+            compute_anki_due_ms(&filtered, crt, now),
+            crt * 1000 + 12 * MS_PER_DAY
+        );
+
+        // Review card with epoch seconds (> 1e9)
+        let review_epoch = card_row(2, 2, 1_701_000_000, 10);
+        assert_eq!(
+            compute_anki_due_ms(&review_epoch, crt, now),
+            1_701_000_000_000
+        );
+
+        // Day-learning card (type=1, queue=3, day-relative due)
+        let day_learn = card_row(1, 3, 11, 1);
+        assert_eq!(
+            compute_anki_due_ms(&day_learn, crt, now),
+            crt * 1000 + 11 * MS_PER_DAY
+        );
+
+        // Intraday learning with ms timestamp (> 1e12), seconds timestamp (> 1e9), and small fallback
+        let learn_ms = card_row(1, 1, now + 60_000, 0);
+        assert_eq!(compute_anki_due_ms(&learn_ms, crt, now), now + 60_000);
+
+        let learn_secs = card_row(3, 1, crt + 300, 0);
+        assert_eq!(
+            compute_anki_due_ms(&learn_secs, crt, now),
+            (crt + 300) * 1000
+        );
+
+        let learn_small = card_row(1, 1, 42, 0);
+        assert_eq!(compute_anki_due_ms(&learn_small, crt, now), now);
+
+        // Unknown card type falls back to now_ms
+        let unknown = card_row(99, 0, 5, 0);
+        assert_eq!(compute_anki_due_ms(&unknown, crt, now), now);
+    }
+
+    #[test]
+    fn reconstruct_fsrs_state_honors_forget_reset_and_native_fsrs_json() {
+        let fsrs = fsrs::FSRS::default();
+        let crt = 1_700_000_000i64;
+        let now = crt * 1000 + 20 * MS_PER_DAY;
+
+        // Forgotten card (type=0, reps=0) stays New even if revlogs exist
+        let mut forgotten = card_row(0, 0, 0, 0);
+        forgotten.reps = 0;
+        let reviews = vec![ReviewBackup {
+            reviewed_at: now - 5 * MS_PER_DAY,
+            grade: Grade::Good,
+        }];
+        let reset = reconstruct_fsrs_state(&fsrs, &forgotten, &reviews, crt, now);
+        assert_eq!(reset, FsrsState::initial(now));
+
+        // Native FSRS data in `cards.data` preserves stability/difficulty
+        let mut native = card_row(2, 2, 25, 14);
+        native.data = r#"{"s": 18.5, "d": 5.2}"#.into();
+        let migrated = reconstruct_fsrs_state(&fsrs, &native, &[], crt, now);
+        assert_eq!(migrated.state, FsrsState::STATE_REVIEW);
+        assert!((migrated.stability - 18.5).abs() < 1e-3);
+        assert!((migrated.difficulty - 5.2).abs() < 1e-3);
+        assert!(migrated.last_review.is_some());
+    }
+}

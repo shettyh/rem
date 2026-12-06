@@ -4512,6 +4512,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "keyring",
+ "proptest",
  "rem-core",
  "reqwest",
  "rustls",

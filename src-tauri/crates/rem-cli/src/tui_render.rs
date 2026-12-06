@@ -429,3 +429,112 @@ fn image_placeholder(destination: &str) -> String {
         None => format!("[image/GIF: {destination}]"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rem_core::DraftSource;
+
+    fn lines_text(lines: &[Line<'_>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn renders_rich_markdown_blocks_tables_lists_ruby_and_links() {
+        let md = "\
+# Heading
+
+*Italic* **Bold** ~~Strike~~ `code` {漢字|かんじ} {unclosed {bad|a|b}
+
+- [x] Done task
+- [ ] Open task
+
+1. First
+2. Second
+
+> Quoted line
+
+---
+
+| Col A | Col B |
+| ----- | ----- |
+| Val 1 | Val 2 |
+
+```rust
+fn main() {
+    println!(\"hi\");
+}
+```
+
+See [docs](https://rem.app) and [clip](asset:abc123) and ![pic](asset:deadbeef) ![ext](https://x/y.png)";
+
+        let lines = markdown_lines(md);
+        let text = lines_text(&lines);
+        let joined = text.join("\n");
+
+        assert!(joined.contains("Heading"));
+        assert!(joined.contains("Italic"));
+        assert!(joined.contains("Bold"));
+        assert!(joined.contains("Strike"));
+        assert!(joined.contains("code"));
+        assert!(joined.contains("漢字(かんじ)"));
+        assert!(joined.contains("{unclosed {bad|a|b}"));
+        assert!(joined.contains("• [x] Done task"));
+        assert!(joined.contains("• [ ] Open task"));
+        assert!(joined.contains("1. First"));
+        assert!(joined.contains("2. Second"));
+        assert!(joined.contains("│ Quoted line"));
+        assert!(joined.contains("────────────────────"));
+        assert!(joined.contains("Col A │ Col B"));
+        assert!(joined.contains("Val 1 │ Val 2"));
+        assert!(joined.contains("  fn main() {"));
+        assert!(joined.contains("docs (https://rem.app)"));
+        assert!(joined.contains("[clip]"));
+        assert!(joined.contains("[image/GIF: asset:deadbeef]"));
+        assert!(joined.contains("[image/GIF: https://x/y.png]"));
+    }
+
+    #[test]
+    fn wrapped_line_count_handles_empty_long_words_whitespace_and_cjk() {
+        assert_eq!(wrapped_line_count(&[Line::default()], 10), 1);
+        assert_eq!(wrapped_line_count(&[Line::from("short")], 10), 1);
+        // Long ASCII word wraps across multiple rows
+        assert_eq!(wrapped_line_count(&[Line::from("abcdefghij12345")], 10), 2);
+        // Multiple words wrap cleanly on word boundary
+        assert_eq!(wrapped_line_count(&[Line::from("hello world test")], 10), 2);
+        // CJK chars counted conservatively at 2 cols each (6 chars = 12 cols > 10)
+        assert_eq!(wrapped_line_count(&[Line::from("日本語テスト")], 10), 2);
+        // Long run of whitespace wraps without panicking even at width 0 (clamped to 1)
+        assert!(wrapped_line_count(&[Line::from("a     b")], 4) >= 2);
+        assert_eq!(wrapped_line_count(&[Line::from("abc")], 0), 3);
+    }
+
+    #[test]
+    fn provenance_lines_formats_empty_and_populated_metadata() {
+        assert!(provenance_lines(&CardProvenance::default()).is_empty());
+
+        let prov = CardProvenance {
+            rationale: Some("Key invariant".into()),
+            sources: vec![
+                DraftSource {
+                    locator: "src/lib.rs:10".into(),
+                    label: Some("Core".into()),
+                },
+                DraftSource {
+                    locator: "docs/spec.md".into(),
+                    label: None,
+                },
+            ],
+            proposed_by: Some("claude".into()),
+        };
+        let joined = lines_text(&provenance_lines(&prov)).join("\n");
+        assert!(joined.contains("PROVENANCE"));
+        assert!(joined.contains("Why: Key invariant"));
+        assert!(joined.contains("Source: Core (src/lib.rs:10)"));
+        assert!(joined.contains("Source: docs/spec.md"));
+        assert!(joined.contains("Proposed by: claude"));
+    }
+}

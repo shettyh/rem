@@ -287,3 +287,72 @@ pub fn sync_logout(collection: &Collection, output: OutputFormat) -> Result<(), 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ent(state: EntitlementState, expires_at: Option<i64>) -> EntitlementInfo {
+        EntitlementInfo {
+            state,
+            sync_enabled: matches!(
+                state,
+                EntitlementState::SelfHosted
+                    | EntitlementState::Trialing
+                    | EntitlementState::Active
+            ),
+            provider: None,
+            plan: None,
+            expires_at,
+            cancel_at_period_end: false,
+            can_start_trial: false,
+            trial_days: 30,
+            price_display: "$5/year".into(),
+            can_subscribe_polar: false,
+            can_manage_billing: false,
+        }
+    }
+
+    #[test]
+    fn format_entitlement_summary_covers_all_states_and_day_rounding() {
+        let now = 1_700_000_000_000i64;
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::SelfHosted, None), now),
+            "Self-hosted"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::Trialing, None), now),
+            "Trial"
+        );
+        assert_eq!(
+            format_entitlement_summary(
+                &ent(
+                    EntitlementState::Trialing,
+                    Some(now + 2 * 86_400_000 + 1_000)
+                ),
+                now
+            ),
+            "Trial (3d left)"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::Trialing, Some(now - 5_000)), now),
+            "Trial (1d left)"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::Active, None), now),
+            "Premium"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::PastDue, None), now),
+            "Paused (payment issue)"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::Expired, None), now),
+            "Paused (expired)"
+        );
+        assert_eq!(
+            format_entitlement_summary(&ent(EntitlementState::None, None), now),
+            "Paused (no active plan)"
+        );
+    }
+}

@@ -138,5 +138,143 @@ describe('Image Occlusion viewer & editor', () => {
     expect(
       screen.getByRole('button', { name: 'Hide one, guess one' }).element().getAttribute('aria-pressed'),
     ).toBe('true')
+
+    // Re-select grouped mask and Ungroup it back into 2 cards
+    mask0.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 20, clientY: 20 }))
+    svg.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }))
+    await expect.poll(() => mask0.classList.contains('is-selected')).toBe(true)
+    await screen.getByRole('button', { name: 'Ungroup', exact: true }).click()
+    expect(screen.container.textContent).toContain('2 masks · 2 cards')
+
+    // Delete selected mask via Delete button
+    mask0.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 20, clientY: 20 }))
+    svg.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }))
+    await expect.poll(() => mask0.classList.contains('is-selected')).toBe(true)
+    await screen.getByRole('button', { name: 'Delete' }).click()
+    expect(screen.container.textContent).toContain('1 mask · 1 card')
+
+    const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+
+    // Draw a new rectangle mask via pointer drag on the SVG canvas
+    await screen.getByRole('button', { name: 'Rect' }).click()
+    const rect = svg.getBoundingClientRect()
+    svg.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + rect.width * 0.15,
+        clientY: rect.top + rect.height * 0.15,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + rect.width * 0.45,
+        clientY: rect.top + rect.height * 0.4,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        clientX: rect.left + rect.width * 0.45,
+        clientY: rect.top + rect.height * 0.4,
+      }),
+    )
+    await expect.poll(() => screen.container.textContent).toContain('2 masks · 2 cards')
+
+    // Draw an ellipse mask too
+    await screen.getByRole('button', { name: 'Ellipse' }).click()
+    svg.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + rect.width * 0.55,
+        clientY: rect.top + rect.height * 0.15,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + rect.width * 0.85,
+        clientY: rect.top + rect.height * 0.45,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 2,
+        clientX: rect.left + rect.width * 0.85,
+        clientY: rect.top + rect.height * 0.45,
+      }),
+    )
+    await expect.poll(() => screen.container.textContent).toContain('3 masks · 3 cards')
+
+    // Move a mask via drag in Select mode
+    await screen.getByRole('button', { name: 'Select' }).click()
+    const drawnMask = screen.container.querySelector('[data-editor-mask-index="1"]') as Element
+    drawnMask.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 3,
+        clientX: rect.left + rect.width * 0.3,
+        clientY: rect.top + rect.height * 0.25,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        button: 0,
+        pointerId: 3,
+        clientX: rect.left + rect.width * 0.38,
+        clientY: rect.top + rect.height * 0.33,
+      }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 3,
+        clientX: rect.left + rect.width * 0.38,
+        clientY: rect.top + rect.height * 0.33,
+      }),
+    )
+    await expect.poll(() => drawnMask.classList.contains('is-selected')).toBe(true)
+
+    // Zoom in / zoom out / reset controls
+    await screen.getByRole('button', { name: 'Zoom in' }).click()
+    await screen.getByRole('button', { name: '125%' }).click()
+    await screen.getByRole('button', { name: 'Zoom out' }).click()
+    await screen.getByRole('button', { name: '75%' }).click()
+
+    // Pan tool drag updates pan state without mutating masks
+    await screen.getByRole('button', { name: 'Pan' }).click()
+    svg.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 4, clientX: 50, clientY: 50 }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointermove', { bubbles: true, button: 0, pointerId: 4, clientX: 80, clientY: 70 }),
+    )
+    await nextFrame()
+    svg.dispatchEvent(
+      new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 4, clientX: 80, clientY: 70 }),
+    )
+    expect(screen.container.textContent).toContain('3 masks · 3 cards')
   })
 })

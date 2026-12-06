@@ -999,3 +999,86 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
         "in-flight refresh must not resurrect deleted credentials after sign-out"
     );
 }
+
+#[test]
+fn refresh_rejects_account_mismatch_retries_transient_store_save_and_supports_force_poke_refresh() {
+    use rem_sync::prepare_poke_auth_with_client;
+
+    struct FlakySaveStore {
+        inner: MemoryCredentialStore,
+        fail_saves_remaining: Mutex<usize>,
+    }
+    impl CredentialStore for FlakySaveStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            let mut rem = self.fail_saves_remaining.lock().unwrap();
+            if *rem > 0 {
+                *rem -= 1;
+                return Err(SyncError::CredentialStore(
+                    "keychain temporarily busy".into(),
+                ));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let (_dir, collection) = open_temp_collection();
+    let store = FlakySaveStore {
+        inner: MemoryCredentialStore::default(),
+        fail_saves_remaining: Mutex::new(0),
+    };
+    let server_url = "https://sync-poke-guard.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_poke".into(),
+        email: Some("alice@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-initial".into(),
+        access_expires_at: 9_999_999,
+        refresh_token: "rt-1".into(),
+    };
+    connect_collection(&collection, &store, server_url, &creds, 1_000, false).unwrap();
+
+    // 1. Account mismatch in refresh response is rejected without overwriting stored credentials
+    let wrong_acct_auth = MockAuthClient::new("usr_different", "jwt-initial");
+    let mismatch_err =
+        prepare_poke_auth_with_client(&collection, &store, &wrong_acct_auth, 1_500, true)
+            .unwrap_err();
+    assert!(matches!(mismatch_err, SyncError::InvalidResponse(_)));
+    assert_eq!(
+        store
+            .load(server_url, "usr_poke")
+            .unwrap()
+            .unwrap()
+            .bearer_token(),
+        "jwt-initial"
+    );
+
+    // 2. Transient CredentialStore::save failure (1 failure) recovers via retry on force_refresh
+    *store.fail_saves_remaining.lock().unwrap() = 1;
+    let good_auth = MockAuthClient::new("usr_poke", "jwt-initial");
+    let poke = prepare_poke_auth_with_client(&collection, &store, &good_auth, 1_500, true).unwrap();
+    assert_eq!(poke.access_token, "jwt-refreshed-1");
+
+    // 3. delete_cloud_account_with_client retries once on 401 with refreshed token
+    *good_auth.valid_token.lock().unwrap() = "jwt-server-rotated".into();
+    delete_cloud_account_with_client(&collection, &store, &good_auth, 1_600).unwrap();
+    assert_eq!(
+        *good_auth.deleted_tokens.lock().unwrap(),
+        vec!["jwt-refreshed-2"]
+    );
+    assert!(store.load(server_url, "usr_poke").unwrap().is_none());
+}

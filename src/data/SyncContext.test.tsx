@@ -8,6 +8,8 @@ import {
   PERIODIC_SYNC_POKE_CONNECTED_MS,
   SyncProvider,
   periodicSyncIntervalMs,
+  useSync,
+  type SyncContextValue,
 } from './SyncContext'
 
 function makeFakeSyncClient(initial: Partial<SyncStatus> = {}) {
@@ -33,12 +35,19 @@ function makeFakeSyncClient(initial: Partial<SyncStatus> = {}) {
   }
 
   const statusListeners = new Set<(status: SyncStatus) => void>()
+  const remoteListeners = new Set<(appliedOps: number) => void>()
   const syncNowSpy = vi.fn(async () => ({ ...current }))
 
   const emitStatus = (patch: Partial<SyncStatus>) => {
     current = { ...current, ...patch }
     for (const listener of statusListeners) {
       listener(current)
+    }
+  }
+
+  const emitRemoteApplied = (appliedOps: number) => {
+    for (const listener of remoteListeners) {
+      listener(appliedOps)
     }
   }
 
@@ -101,10 +110,15 @@ function makeFakeSyncClient(initial: Partial<SyncStatus> = {}) {
         statusListeners.delete(listener)
       }
     },
-    subscribeRemoteApplied: () => () => {},
+    subscribeRemoteApplied: (listener) => {
+      remoteListeners.add(listener)
+      return () => {
+        remoteListeners.delete(listener)
+      }
+    },
   }
 
-  return { client, syncNowSpy, emitStatus }
+  return { client, syncNowSpy, emitStatus, emitRemoteApplied }
 }
 
 describe('SyncContext periodic polling backoff', () => {
@@ -249,5 +263,138 @@ describe('SyncContext periodic polling backoff', () => {
 
     expect(client.refreshAccount).toHaveBeenCalledTimes(1)
     expect(syncNowSpy).toHaveBeenCalledTimes(0)
+  })
+
+  it('debounces local writes, ignores remote-applied echo, and wakes on online/billing return', async () => {
+    const storage = freshStorage()
+    const { client, syncNowSpy, emitRemoteApplied } = makeFakeSyncClient({ pokeConnected: true })
+    let ctx!: SyncContextValue
+
+    function Capture() {
+      ctx = useSync()
+      return null
+    }
+
+    render(
+      <StorageProvider storage={storage}>
+        <SyncProvider client={client}>
+          <Capture />
+        </SyncProvider>
+      </StorageProvider>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    // Remote-applied storage notification must NOT trigger a bounce-back local sync
+    await act(async () => {
+      emitRemoteApplied(3)
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    // Two rapid local mutations coalesce into one debounced sync after 3s
+    await act(async () => {
+      await storage.createDeck('A')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await storage.createDeck('B')
+      await vi.advanceTimersByTimeAsync(2_999)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(2)
+
+    // Online event settles for 1.5s; throttled within 30s of last sync, runs once past 30s
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000)
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(1_600)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(3)
+
+    // Returning from Polar checkout bypasses focus throttle and refreshes account
+    const refreshSpy = vi.spyOn(client, 'refreshAccount')
+    await act(async () => {
+      await ctx.openPolarCheckout()
+      window.dispatchEvent(new Event('focus'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(refreshSpy).toHaveBeenCalledTimes(2) // startup + billing return
+  })
+
+  it('handles explicit actions, syncNow error propagation, and useSync provider guard', async () => {
+    const storage = freshStorage()
+    const { client, syncNowSpy } = makeFakeSyncClient({
+      mode: 'local',
+      signedIn: false,
+      entitlement: {
+        state: 'none',
+        syncEnabled: false,
+        provider: null,
+        plan: null,
+        expiresAt: null,
+        cancelAtPeriodEnd: false,
+        canStartTrial: true,
+        trialDays: 30,
+        priceDisplay: '$5/year',
+        canSubscribePolar: true,
+        canManageBilling: false,
+      },
+    })
+    let ctx!: SyncContextValue
+
+    function Capture() {
+      ctx = useSync()
+      return null
+    }
+
+    render(
+      <StorageProvider storage={storage}>
+        <SyncProvider client={client} autoSync={false}>
+          <Capture />
+        </SyncProvider>
+      </StorageProvider>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      await ctx.fetchProviders('https://sync.example.com')
+      await ctx.signInOAuth('https://sync.example.com', 'google')
+      await ctx.signInToken('https://sync.example.com', 'tok')
+      await ctx.confirmAccountSwitch()
+      await ctx.cancelAccountSwitch()
+      await ctx.startTrial()
+      await ctx.openPolarPortal()
+      await ctx.openExternalUrl('https://rem.app')
+      await ctx.signOut()
+      await ctx.deleteAccount()
+    })
+    expect(ctx.status?.mode).toBe('local')
+
+    // Explicit syncNow rethrows error after refreshing status
+    syncNowSpy.mockRejectedValueOnce(new Error('network down'))
+    await expect(
+      act(async () => {
+        await ctx.syncNow()
+      }),
+    ).rejects.toThrow('network down')
+
+    // Calling useSync outside SyncProvider throws
+    function BadConsumer() {
+      useSync()
+      return null
+    }
+    expect(() => render(<BadConsumer />)).toThrow('useSync must be used within a SyncProvider')
   })
 })

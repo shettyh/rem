@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { forAll, pick, randBool, randInt, randString } from '../../test/prop'
 import {
   composeOcclusionDocument,
   extractOcclusionDocument,
@@ -159,5 +160,54 @@ describe('image occlusion markdown helpers', () => {
     const parsedEdge = parseOcclusionJson(edgeJson)
     expect(parsedEdge).not.toBeNull()
     expect(parsedEdge!.masks[0].x + parsedEdge!.masks[0].w).toBeLessThanOrEqual(1)
+  })
+
+  it('property: composed occlusion blocks always round-trip cleanly and fuzzed inputs never throw', () => {
+    const alphabet = 'abc123\n\r`~{}[]":, \t#*'
+    forAll(150, 0x51a7c0de, (rng) => {
+      const maskCount = randInt(rng, 1, 6)
+      const masks = Array.from({ length: maskCount }, (_, idx) => {
+        const x = Math.round(rng() * 8000) / 10000
+        const y = Math.round(rng() * 8000) / 10000
+        const w = Math.max(0.02, Math.round(rng() * (1 - x) * 10000) / 10000)
+        const h = Math.max(0.02, Math.round(rng() * (1 - y) * 10000) / 10000)
+        return {
+          id: randInt(rng, 1, idx + 1),
+          type: pick(rng, ['rect', 'ellipse'] as const),
+          x,
+          y,
+          w,
+          h,
+        }
+      })
+      const block: OcclusionBlock = {
+        v: 1,
+        image: `asset:${HASH}`,
+        mode: pick(rng, ['hide-all', 'hide-one'] as const),
+        alt: randBool(rng) ? 'Diagram' : undefined,
+        masks,
+      }
+      const header = randBool(rng) ? randString(rng, alphabet, 0, 24) : ''
+      const footer = randBool(rng) ? randString(rng, alphabet, 0, 24) : ''
+      const doc = composeOcclusionDocument(header, block, footer)
+
+      expect(hasImageOcclusion(doc)).toBe(true)
+      const parsed = parseOcclusionBlocks(doc)
+      expect(parsed).toHaveLength(1)
+      expect(parsed[0].block.mode).toBe(block.mode)
+      expect(parsed[0].block.masks).toHaveLength(masks.length)
+      for (const m of parsed[0].block.masks) {
+        expect(m.x).toBeGreaterThanOrEqual(0)
+        expect(m.y).toBeGreaterThanOrEqual(0)
+        expect(m.x + m.w).toBeLessThanOrEqual(1)
+        expect(m.y + m.h).toBeLessThanOrEqual(1)
+      }
+
+      // Arbitrary fuzzed strings must never throw
+      const noise = randString(rng, alphabet, 0, 64)
+      expect(() => parseOcclusionJson(noise)).not.toThrow()
+      expect(() => parseOcclusionBlocks(noise)).not.toThrow()
+      expect(() => stripOcclusionMarkup(noise)).not.toThrow()
+    })
   })
 })

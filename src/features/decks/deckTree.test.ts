@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DECK_SETTINGS, type Deck } from '../../domain/models'
+import { forAll, pick, randInt } from '../../test/prop'
 import {
   buildDeckTree,
   deckAncestorPaths,
@@ -138,5 +139,41 @@ describe('deckTree', () => {
       ['Anatomy'],
     )
     expect([...pruned]).toEqual(['Anatomy2', 'CS'])
+  })
+
+  it('property: buildDeckTree conserves all decks and rolled-up counts regardless of input order', () => {
+    const segments = ['CS', 'Math', 'Bio', 'Rust', 'Linear', 'Cells', 'Async']
+    forAll(100, 0xdec07eee, (rng) => {
+      const count = randInt(rng, 1, 12)
+      const items = Array.from({ length: count }, (_, i) => {
+        const depth = randInt(rng, 1, 3)
+        const name = Array.from({ length: depth }, () => pick(rng, segments)).join('::')
+        const total = randInt(rng, 0, 20)
+        const studied = randInt(rng, 0, total)
+        const due = randInt(rng, 0, total)
+        const newCount = randInt(rng, 0, total - studied)
+        return { deck: makeDeck(`d${i}`, name), due, newCount, total, studied }
+      })
+
+      const tree = buildDeckTree(items)
+      const visible = flattenVisibleDeckTree(tree, new Set())
+      const realNodes = visible.filter((n) => n.item !== null)
+      expect(realNodes).toHaveLength(items.length)
+
+      // Sum of top-level root totals must equal total across all input decks
+      const rootTotal = tree.reduce((sum, node) => sum + node.total, 0)
+      const rootDue = tree.reduce((sum, node) => sum + node.due, 0)
+      const expectedTotal = items.reduce((sum, it) => sum + it.total, 0)
+      const expectedDue = items.reduce((sum, it) => sum + it.due, 0)
+      expect(rootTotal).toBe(expectedTotal)
+      expect(rootDue).toBe(expectedDue)
+
+      // Every node's deckIds in summarizeDeckSubtree are unique and subset of inputs
+      for (const root of tree) {
+        const summary = summarizeDeckSubtree(root)
+        expect(summary.deckCount).toBe(summary.deckIds.length)
+        expect(summary.cardCount).toBe(root.total)
+      }
+    })
   })
 })
