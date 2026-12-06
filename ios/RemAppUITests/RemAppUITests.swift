@@ -268,20 +268,22 @@ final class RemAppUITests: XCTestCase {
     ) {
         let byId = app.buttons["toolbar.settingsButton"].firstMatch
         let fallback = app.navigationBars.buttons["Settings"].firstMatch
-        let exists = waitUntil(timeout: Self.uiTimeout) { byId.exists || fallback.exists }
-        XCTAssertTrue(
-            exists,
-            "Settings toolbar button must be reachable on \(context)",
-            file: file,
-            line: line
-        )
-        let resolved = byId.exists ? byId : fallback
-        XCTAssertTrue(
-            resolved.isHittable,
-            "Settings toolbar button must be hittable on \(context)",
-            file: file,
-            line: line
-        )
+        let hittable = waitUntil(timeout: Self.uiTimeout) {
+            (byId.exists && byId.isHittable) || (fallback.exists && fallback.isHittable)
+        }
+        if !hittable {
+            XCTAssertTrue(
+                byId.exists || fallback.exists,
+                "Settings toolbar button must be reachable on \(context)",
+                file: file,
+                line: line
+            )
+            XCTFail(
+                "Settings toolbar button must be hittable on \(context)",
+                file: file,
+                line: line
+            )
+        }
     }
 
     private func openSettingsSheet(in app: XCUIApplication) {
@@ -700,7 +702,6 @@ final class RemAppUITests: XCTestCase {
         assertSettingsButtonReachable(in: app, context: "Stats tab (large collection)")
 
         tapPrimaryTab(in: app, identifier: "tab.search", label: "Search")
-        assertSettingsButtonReachable(in: app, context: "Search tab (large collection)")
 
         // Verify Search tab works on regular & compact widths against 1,420 seeded cards.
         let globalSearchField = app.searchFields.firstMatch
@@ -708,6 +709,7 @@ final class RemAppUITests: XCTestCase {
             waitUntilExists(globalSearchField, timeout: Self.uiTimeout),
             "Search field should appear on Search tab in large collection"
         )
+        assertSettingsButtonReachable(in: app, context: "Search tab (large collection)")
         XCTAssertTrue(globalSearchField.isHittable, "Search field should be hittable")
         if !waitForKeyboardFocus(on: globalSearchField, timeout: 4) {
             XCTFail("Search field should acquire keyboard focus automatically on Search tab")
