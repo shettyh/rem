@@ -400,6 +400,75 @@ final class UXSweepUITests: XCTestCase {
         assertNoErrorToast(in: app)
     }
 
+    func testCardEditorPreviewSaveAndAddAnotherAndDiscardGuard() {
+        let app = launchApp()
+
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
+
+        let newCardButton = app.buttons["deckDetail.newCardButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(newCardButton, timeout: Self.uiTimeout))
+        newCardButton.tap()
+
+        let frontEditor = app.textViews.element(boundBy: 0)
+        XCTAssertTrue(waitUntilExists(frontEditor, timeout: Self.uiTimeout))
+        frontEditor.tap()
+        frontEditor.typeText("What is RAII?")
+
+        let backEditor = app.textViews.element(boundBy: 1)
+        if waitUntilExists(backEditor, timeout: 4) && backEditor.isHittable {
+            backEditor.tap()
+            backEditor.typeText("Resource Acquisition Is Initialization.")
+        }
+
+        // Toggle interactive preview (or split live preview on iPad) and reveal answer.
+        let previewToggle = app.buttons["capture.previewToggleButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(previewToggle, timeout: Self.uiTimeout), "Preview toggle should appear")
+        previewToggle.tap()
+
+        let revealPreview = app.buttons["capture.previewRevealButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(revealPreview, timeout: Self.uiTimeout), "Interactive preview Show Answer button should appear")
+        revealPreview.tap()
+
+        // Exit preview back to write mode on compact layouts (or close split on iPad).
+        previewToggle.tap()
+
+        // Scroll to Save & Add Another and tap it — sheet stays open and resets fields.
+        let saveAnother = app.buttons["capture.saveAndAddAnotherButton"].firstMatch
+        if !saveAnother.isHittable, app.scrollViews.firstMatch.exists {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(waitUntilExists(saveAnother, timeout: Self.uiTimeout), "Save & Add Another button should exist")
+        saveAnother.tap()
+
+        let nextFront = app.textViews.element(boundBy: 0)
+        XCTAssertTrue(waitUntilExists(nextFront, timeout: Self.uiTimeout), "Editor should stay open after Save & Add Another")
+        dismissToastIfPresent(in: app)
+
+        // Type unsaved text and tap Cancel -> verify Discard unsaved changes confirmation appears.
+        nextFront.tap()
+        nextFront.typeText("Unsaved draft question")
+
+        let cancelButton = app.navigationBars.buttons["Cancel"].firstMatch
+        let fallbackCancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(waitUntil(timeout: Self.uiTimeout) { cancelButton.exists || fallbackCancel.exists })
+        (cancelButton.exists ? cancelButton : fallbackCancel).tap()
+
+        let discardButton = app.buttons["Discard Changes"].firstMatch
+        XCTAssertTrue(
+            waitUntilExists(discardButton, timeout: Self.uiTimeout),
+            "Cancelling with unsaved edits should present Discard Changes confirmation"
+        )
+        discardButton.tap()
+
+        // Verify the first saved card persisted in DeckDetailView.
+        let savedRow = app.buttons.matching(
+            NSPredicate(format: "identifier == 'deckDetail.cardRow' AND label CONTAINS[cd] 'RAII'")
+        ).firstMatch
+        XCTAssertTrue(waitUntilExists(savedRow, timeout: Self.uiTimeout), "Card saved via Save & Add Another should appear in deck")
+        assertNoErrorToast(in: app)
+    }
+
     // MARK: - 2. Deck Options, Custom Study & Populated Stats E2E
 
     func testDeckOptionsCustomStudyAndPopulatedStats() {
