@@ -57,6 +57,52 @@ fn looks_like_bmp(bytes: &[u8]) -> bool {
         && matches!(dib_header_size, 12 | 40 | 52 | 56 | 108 | 124)
 }
 
+fn detect_iso_bmff_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if box_size != 0 && box_size < 12 {
+        return None;
+    }
+    let major = &bytes[8..12];
+    match major {
+        b"avif" | b"avis" => Some("image/avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" => Some("image/heic"),
+        b"heif" | b"mif1" | b"msf1" => {
+            let scan_end = if box_size == 0 {
+                bytes.len().min(64)
+            } else {
+                box_size.min(bytes.len()).min(64)
+            };
+            let mut offset = 16;
+            while offset + 4 <= scan_end {
+                match &bytes[offset..offset + 4] {
+                    b"avif" | b"avis" => return Some("image/avif"),
+                    b"heic" | b"heix" | b"hevc" | b"hevx" => return Some("image/heic"),
+                    _ => offset += 4,
+                }
+            }
+            Some("image/heif")
+        }
+        b"M4A " | b"M4B " | b"M4P " => Some("audio/mp4"),
+        _ => None,
+    }
+}
+
+/// Resolve the MIME type to store for a downloaded remote asset. When the server coerces
+/// non-allowlisted types (e.g. `image/svg+xml`) to `application/octet-stream` or omits
+/// `Content-Type`, fall back to local magic-byte sniffing so rendered blobs keep their type.
+pub(crate) fn resolve_remote_asset_mime(mime: &str, bytes: &[u8]) -> String {
+    let trimmed = mime.trim();
+    let media_type = trimmed.split(';').next().unwrap_or("").trim();
+    if media_type.is_empty() || media_type.eq_ignore_ascii_case("application/octet-stream") {
+        detect_media_mime("", bytes)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Detect a media asset's MIME type from file magic bytes, falling back to the filename extension.
 pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -71,6 +117,16 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return "image/webp".into();
     }
+    if bytes.starts_with(&[b'I', b'I', 0x2A, 0x00])
+        || bytes.starts_with(&[b'I', b'I', 0x2B, 0x00])
+        || bytes.starts_with(&[b'M', b'M', 0x00, 0x2A])
+        || bytes.starts_with(&[b'M', b'M', 0x00, 0x2B])
+    {
+        return "image/tiff".into();
+    }
+    if let Some(bmff_mime) = detect_iso_bmff_mime(bytes) {
+        return bmff_mime.into();
+    }
     if looks_like_bmp(bytes) {
         return "image/bmp".into();
     }
@@ -79,6 +135,12 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
         return "audio/wav".into();
+    }
+    if bytes.len() >= 12
+        && &bytes[0..4] == b"FORM"
+        && (&bytes[8..12] == b"AIFF" || &bytes[8..12] == b"AIFC")
+    {
+        return "audio/aiff".into();
     }
     // Check ID3 tag or valid MPEG frame header (rejecting UTF-16LE BOM 0xFF 0xFE and reserved bits).
     let looks_like_mpeg_frame = bytes.len() >= 4
@@ -111,11 +173,16 @@ pub fn detect_media_mime(filename: &str, bytes: &[u8]) -> String {
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
         "aac" => "audio/aac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
+        "aif" | "aiff" => "audio/aiff",
         "flac" => "audio/flac",
         "webm" => "audio/webm",
         _ => "application/octet-stream",
@@ -493,3 +560,60 @@ pub(crate) fn asset_from_row(row: &Row<'_>) -> rusqlite::Result<Asset> {
 }
 
 pub(crate) use rem_sync_reduce::asset_refs;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_media_mime_sniffs_tiff_iso_bmff_and_aiff() {
+        assert_eq!(
+            detect_media_mime("", &[b'I', b'I', 0x2A, 0x00, 0x08, 0x00]),
+            "image/tiff"
+        );
+        assert_eq!(
+            detect_media_mime("", &[b'M', b'M', 0x00, 0x2A, 0x00, 0x08]),
+            "image/tiff"
+        );
+        // ISO BMFF ftyp boxes
+        let heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
+        assert_eq!(detect_media_mime("", heic), "image/heic");
+        let avif_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif";
+        assert_eq!(detect_media_mime("", avif_mif1), "image/avif");
+        let heif = b"\x00\x00\x00\x14ftypmif1\x00\x00\x00\x00mif1";
+        assert_eq!(detect_media_mime("", heif), "image/heif");
+        let m4a = b"\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A ";
+        assert_eq!(detect_media_mime("", m4a), "audio/mp4");
+        // Ogg Opus container starts with OggS
+        assert_eq!(detect_media_mime("", b"OggS\x00\x02OpusHead"), "audio/ogg");
+        // AIFF
+        assert_eq!(
+            detect_media_mime("", b"FORM\x00\x00\x00\x10AIFF"),
+            "audio/aiff"
+        );
+        // Invalid box size (< 12) does not false-positive
+        assert_eq!(
+            detect_media_mime("", b"\x00\x00\x00\x04ftypheic"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn resolve_remote_asset_mime_infers_on_octet_stream_or_blank() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>";
+        assert_eq!(
+            resolve_remote_asset_mime("application/octet-stream", svg),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            resolve_remote_asset_mime("Application/Octet-Stream; charset=binary", svg),
+            "image/svg+xml"
+        );
+        assert_eq!(resolve_remote_asset_mime("   ", svg), "image/svg+xml");
+        assert_eq!(resolve_remote_asset_mime("image/png", svg), "image/png");
+        assert_eq!(
+            resolve_remote_asset_mime("application/octet-stream", b"\x01\x02\x03\x04"),
+            "application/octet-stream"
+        );
+    }
+}

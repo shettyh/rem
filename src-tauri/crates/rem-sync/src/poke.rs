@@ -17,7 +17,9 @@ use crate::credentials::normalize_server_url;
 use crate::error::SyncError;
 use crate::session::PokeAuth;
 
+pub const POKE_CLOSE_CONNECTION_LIMIT: u16 = 4000;
 pub const POKE_CLOSE_ACCOUNT_DELETED: u16 = 4001;
+const CONNECTION_LIMIT_MIN_COOLDOWN: Duration = Duration::from_secs(30);
 const SOCKET_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +172,7 @@ fn run_poke_loop<AuthFn, EventFn>(
 {
     let mut backoff = config.initial_backoff.max(Duration::from_millis(50));
     let max_backoff = config.max_backoff.max(backoff);
+    let mut consecutive_limit_closes: u32 = 0;
     let mut force_refresh = false;
     let mut refreshed_after_401 = false;
 
@@ -269,8 +272,10 @@ fn run_poke_loop<AuthFn, EventFn>(
         refreshed_after_401 = false;
         on_event(PokeEvent::Connected);
 
-        let mut last_ping = Instant::now();
+        let connected_at = Instant::now();
+        let mut last_ping = connected_at;
         let mut permanent_stop = false;
+        let mut close_code: Option<u16> = None;
 
         while !shutdown.load(Ordering::Acquire) {
             if last_ping.elapsed() >= config.ping_interval {
@@ -303,10 +308,11 @@ fn run_poke_loop<AuthFn, EventFn>(
                 }
                 Ok(Message::Pong(_)) | Ok(Message::Binary(_)) | Ok(Message::Frame(_)) => {}
                 Ok(Message::Close(frame)) => {
-                    let is_account_deleted = frame.as_ref().is_some_and(|f| {
-                        matches!(f.code, CloseCode::Library(POKE_CLOSE_ACCOUNT_DELETED))
+                    close_code = frame.as_ref().and_then(|f| match f.code {
+                        CloseCode::Library(code) => Some(code),
+                        _ => None,
                     });
-                    if is_account_deleted {
+                    if close_code == Some(POKE_CLOSE_ACCOUNT_DELETED) {
                         permanent_stop = true;
                         on_event(PokeEvent::AccountDeleted);
                     }
@@ -328,9 +334,33 @@ fn run_poke_loop<AuthFn, EventFn>(
         if permanent_stop || shutdown.load(Ordering::Acquire) {
             break;
         }
-        sleep_interruptible(backoff, &shutdown);
-        backoff = (backoff * 2).min(max_backoff);
+        let delay = if close_code == Some(POKE_CLOSE_CONNECTION_LIMIT) {
+            let cooldown_floor = CONNECTION_LIMIT_MIN_COOLDOWN.min(max_backoff);
+            if connected_at.elapsed() >= cooldown_floor {
+                consecutive_limit_closes = 0;
+            }
+            let delay = connection_limit_backoff(max_backoff, consecutive_limit_closes);
+            consecutive_limit_closes = consecutive_limit_closes.saturating_add(1);
+            backoff = (delay * 2).min(max_backoff);
+            delay
+        } else {
+            // Includes close code 4002 (session_revoked / entitlement_revoked), which stays
+            // reconnectable so the next upgrade handshake cleanly hits HTTP 401/402.
+            consecutive_limit_closes = 0;
+            let delay = backoff;
+            backoff = (backoff * 2).min(max_backoff);
+            delay
+        };
+        sleep_interruptible(delay, &shutdown);
     }
+}
+
+/// Compute a longer cooldown after server close code `4000` (`connection_limit`) so competing
+/// instances sharing a `deviceId` do not evict each other round-robin at 1s intervals.
+fn connection_limit_backoff(max_backoff: Duration, consecutive_limit_closes: u32) -> Duration {
+    let base = CONNECTION_LIMIT_MIN_COOLDOWN.min(max_backoff);
+    let factor = 1u32 << consecutive_limit_closes.min(3);
+    base.saturating_mul(factor).min(max_backoff)
 }
 
 fn set_socket_read_timeout(
@@ -381,5 +411,99 @@ mod tests {
         ensure_rustls_crypto_provider();
         ensure_rustls_crypto_provider();
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+
+    #[test]
+    fn connection_limit_close_applies_long_cooldown_capped_at_max_backoff() {
+        let default_cfg = PokeListenerConfig::default();
+        assert_eq!(
+            connection_limit_backoff(default_cfg.max_backoff, 0),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            connection_limit_backoff(default_cfg.max_backoff, 1),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            connection_limit_backoff(default_cfg.max_backoff, 5),
+            Duration::from_secs(60)
+        );
+        // Respects smaller explicit max_backoff bounds (e.g. in tests).
+        assert_eq!(
+            connection_limit_backoff(Duration::from_millis(300), 0),
+            Duration::from_millis(300)
+        );
+    }
+
+    #[test]
+    fn close_4000_waits_cooldown_while_4002_reconnects_and_4001_stops() {
+        use std::net::TcpListener;
+        use std::sync::Mutex;
+        use tungstenite::accept;
+        use tungstenite::protocol::CloseFrame;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_url = format!("http://{addr}");
+
+        let accept_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let accept_times_srv = Arc::clone(&accept_times);
+        let server = thread::spawn(move || {
+            let codes = [
+                (POKE_CLOSE_CONNECTION_LIMIT, "connection_limit"),
+                (4002, "session_revoked"),
+                (POKE_CLOSE_ACCOUNT_DELETED, "account_deleted"),
+            ];
+            for (code, reason) in codes {
+                let (stream, _) = listener.accept().unwrap();
+                accept_times_srv.lock().unwrap().push(Instant::now());
+                let mut ws = accept(stream).unwrap();
+                let _ = ws.close(Some(CloseFrame {
+                    code: CloseCode::Library(code),
+                    reason: reason.into(),
+                }));
+                let _ = ws.flush();
+            }
+        });
+
+        let events = Arc::new(Mutex::new(Vec::<PokeEvent>::new()));
+        let events_bg = Arc::clone(&events);
+        let handle = spawn_poke_listener(
+            move |_| {
+                Ok(PokeAuth {
+                    server_url: server_url.clone(),
+                    device_id: "dev12345".into(),
+                    access_token: "tok".into(),
+                })
+            },
+            move |event| events_bg.lock().unwrap().push(event),
+            PokeListenerConfig {
+                ping_interval: Duration::from_secs(10),
+                initial_backoff: Duration::from_millis(50),
+                max_backoff: Duration::from_millis(350),
+            },
+        );
+
+        server.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !handle.is_finished() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(handle.is_finished(), "listener should stop after 4001");
+        handle.join();
+
+        let times = accept_times.lock().unwrap().clone();
+        assert_eq!(times.len(), 3);
+        let gap_after_4000 = times[1].duration_since(times[0]);
+        let gap_after_4002 = times[2].duration_since(times[1]);
+        assert!(
+            gap_after_4000 >= Duration::from_millis(280),
+            "expected >= 280ms cooldown after close 4000, got {gap_after_4000:?}"
+        );
+        assert!(
+            gap_after_4002 < gap_after_4000,
+            "expected close 4002 to reconnect faster than close 4000 (4002={gap_after_4002:?}, 4000={gap_after_4000:?})"
+        );
+        assert!(events.lock().unwrap().contains(&PokeEvent::AccountDeleted));
     }
 }

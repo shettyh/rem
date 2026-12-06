@@ -19,7 +19,8 @@ export class ReducerHandle {
     static from_snapshot_json(snapshot_json?: string | null): ReducerHandle;
     /**
      * Fold a JSON array chunk of `{ "seq": number, "payload": SyncOp }` records.
-     * Returns the number of ops processed in this chunk.
+     * Legacy invalid entries are skipped while advancing `snapshot_seq`; returns the number of
+     * valid ops processed in this chunk.
      */
     push_ops_chunk_json(ops_chunk_json: string): number;
     /**

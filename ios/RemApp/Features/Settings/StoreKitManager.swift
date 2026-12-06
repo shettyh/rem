@@ -103,9 +103,18 @@ final class StoreKitManager {
                         self?.lastError = nil
                     }
                 } catch {
-                    // Leave unfinished so StoreKit redelivers once signed in / online.
-                    await MainActor.run {
-                        self?.lastError = error.remDisplayMessage
+                    if Self.isTerminalAppleVerificationError(error) {
+                        // Server definitively rejected this transaction (revoked/expired/stale);
+                        // finish it so StoreKit 2 does not redeliver it forever on every launch.
+                        await transaction.finish()
+                        await MainActor.run {
+                            self?.lastError = nil
+                        }
+                    } else {
+                        // Leave unfinished so StoreKit redelivers once signed in / online.
+                        await MainActor.run {
+                            self?.lastError = error.remDisplayMessage
+                        }
                     }
                 }
             }
@@ -206,6 +215,59 @@ final class StoreKitManager {
     }
 
     // MARK: - Helpers
+
+    private nonisolated static let terminalAppleVerificationCodes: Set<String> = [
+        "transaction_revoked",
+        "transaction_expired",
+        "stale_transaction",
+    ]
+    private nonisolated static let terminalAppleVerificationStatuses: Set<Int> = [400, 403, 409]
+
+    /// Returns `true` when `/v1/billing/apple/verify` definitively rejected a transaction as
+    /// revoked (`403 transaction_revoked`), expired (`400 transaction_expired`), or superseded
+    /// (`409 stale_transaction`), allowing StoreKit 2 to finish it instead of looping forever.
+    ///
+    /// Leaves transactions unfinished on network/offline errors, `401`, `429`, `5xx`, and account
+    /// ownership errors (`app_account_token_mismatch`, `transaction_already_linked`).
+    nonisolated static func isTerminalAppleVerificationError(_ error: Error) -> Bool {
+        guard case .Sync(let message) = error as? RemFfiError else {
+            return false
+        }
+        if let status = extractHttpStatus(from: message),
+           !terminalAppleVerificationStatuses.contains(status) {
+            return false
+        }
+        return terminalAppleVerificationCodes.contains { code in
+            containsIdentifierToken(code, in: message)
+        }
+    }
+
+    private nonisolated static func extractHttpStatus(from message: String) -> Int? {
+        let prefix = "sync server returned HTTP "
+        guard let range = message.range(of: prefix) else { return nil }
+        let rest = message[range.upperBound...]
+        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+        guard digits.count == 3 else { return nil }
+        return Int(digits)
+    }
+
+    private nonisolated static func containsIdentifierToken(_ token: String, in text: String) -> Bool {
+        let isIdentChar: (Character) -> Bool = { ch in
+            ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_")
+        }
+        var searchStart = text.startIndex
+        while let range = text.range(of: token, range: searchStart..<text.endIndex) {
+            let validBefore = range.lowerBound == text.startIndex
+                || !isIdentChar(text[text.index(before: range.lowerBound)])
+            let validAfter = range.upperBound == text.endIndex
+                || !isIdentChar(text[range.upperBound])
+            if validBefore && validAfter {
+                return true
+            }
+            searchStart = range.upperBound
+        }
+        return false
+    }
 
     private nonisolated static func decodeBase64Url(_ input: String) -> [UInt8]? {
         var base64 = input
