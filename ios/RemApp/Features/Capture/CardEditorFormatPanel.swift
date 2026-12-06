@@ -57,38 +57,42 @@ struct CardEditorFormatPanel: View {
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                headerBar
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
 
-                // Row 1: Text Style Cards (Title, Heading, Subhead, Body)
-                textStyleRow
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Row 1: Text Style Cards (Title, Heading, Subhead, Body)
+                    textStyleRow
 
-                // Row 2: Inline Formatting Segmented Pill Row (Bold, Italic, Strike, Code)
-                inlineFormattingRow
+                    // Row 2: Inline Formatting Segmented Pill Row (Bold, Italic, Strike, Code)
+                    inlineFormattingRow
 
-                // Row 3: Lists & Blocks
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader("LISTS & BLOCKS")
-                    listsAndBlocksRow
-                }
+                    // Row 3: Lists & Blocks
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("LISTS & BLOCKS")
+                        listsAndBlocksRow
+                    }
 
-                // Row 4: Study & Rich Insert
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader("STUDY & INSERT")
-                    studyAndInsertRow
+                    // Row 4: Study & Rich Insert
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("STUDY & INSERT")
+                        studyAndInsertRow
 
-                    if showClozeWithHint {
-                        clozeHintButton
-                            .padding(.top, 2)
+                        if showClozeWithHint {
+                            clozeHintButton
+                                .padding(.top, 2)
+                        }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(RemColor.groupedBg.ignoresSafeArea())
         .dynamicTypeSize(.medium ... .xxLarge)
@@ -115,12 +119,13 @@ struct CardEditorFormatPanel: View {
                     .font(.system(size: closeIconSize))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(RemColor.muted)
-                    .frame(minWidth: 32, minHeight: 32)
-                    .contentShape(Circle())
+                    .frame(minWidth: 36, minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .accessibilityLabel("Close formatting")
+            .accessibilityIdentifier("capture.formatPanelCloseButton")
         }
     }
 

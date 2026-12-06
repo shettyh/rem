@@ -106,6 +106,17 @@ struct QuickCaptureSheet: View {
         [compactFormatPanelPreferredDetent, .large]
     }
 
+    private var regularFormatPanelHeight: CGFloat {
+        let targetField = viewModel.effectiveEditorField ?? viewModel.lastActiveField
+        let showClozeHint = targetField == .front
+            && viewModel.canInsertCloze
+            && !viewModel.isOcclusionNote
+        let preferred: CGFloat = showClozeHint ? 410 : 356
+        let scaledPreferred: CGFloat = dynamicTypeSize >= .xLarge ? preferred + 36 : preferred
+        let maxAllowed = max(300, (viewportMetrics.unobstructedHeight * 0.62).rounded())
+        return min(scaledPreferred, maxAllowed)
+    }
+
     private var areCaptureShortcutsEnabled: Bool {
         !viewModel.isSaving
             && !viewModel.isEditingOcclusionMasks
@@ -944,7 +955,7 @@ struct QuickCaptureSheet: View {
                     CardEditorFormatPanel(viewModel: viewModel) {
                         viewModel.isFormatPanelPresented = false
                     }
-                    .frame(width: 340)
+                    .frame(width: 340, height: regularFormatPanelHeight)
                     .presentationCompactAdaptation(.popover)
                 }
         } else {

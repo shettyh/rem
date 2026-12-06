@@ -362,7 +362,7 @@ final class UXSweepUITests: XCTestCase {
         )
         formatButton.tap()
 
-        let closeFormatButton = app.buttons["Close formatting"].firstMatch
+        let closeFormatButton = app.buttons["capture.formatPanelCloseButton"].firstMatch
         XCTAssertTrue(
             waitUntilExists(closeFormatButton, timeout: Self.uiTimeout),
             "Format Panel should present with Close formatting button"
