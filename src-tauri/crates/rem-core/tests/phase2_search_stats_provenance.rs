@@ -343,6 +343,7 @@ fn unified_stats_computes_recall_streak_deck_breakdown_and_forecast() {
                 created_at: NOW,
                 scheduler_kind: rem_core::SchedulerKind::Fsrs,
                 color: Some("#2fa86b".into()),
+                icon: None,
                 settings: rem_core::DeckSettings::default(),
                 cards: vec![rem_core::CardBackup {
                     front: "Backup Q".into(),
@@ -567,6 +568,7 @@ fn fts_update_trigger_skips_scheduling_only_writes_and_handles_replace_import() 
                 created_at: NOW + 10,
                 scheduler_kind: rem_core::SchedulerKind::Fsrs,
                 color: None,
+                icon: None,
                 settings: rem_core::DeckSettings::default(),
                 cards: vec![rem_core::CardBackup {
                     front: "Borrow checker rules".into(),

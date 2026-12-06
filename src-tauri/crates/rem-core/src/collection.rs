@@ -17,7 +17,7 @@ use crate::store::{bump_sync_revision, ensure_ancestor_decks_in_tx};
 use crate::sync_store::is_cloud_sync_enabled;
 use crate::{DeckSettings, FsrsState, Grade};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -232,6 +232,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), rusqlite::Error>
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             color TEXT NOT NULL,
+            icon TEXT,
             scheduler_kind TEXT NOT NULL CHECK (scheduler_kind = 'fsrs'),
             settings_json TEXT NOT NULL,
             hlc TEXT NOT NULL DEFAULT ''
@@ -336,7 +337,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), rusqlite::Error>
         );
 
         INSERT INTO metadata(key, value) VALUES ('sync_revision', 0);
-        PRAGMA user_version = 9;
+        PRAGMA user_version = 10;
         ",
     )?;
     transaction.execute_batch(CARDS_FTS_DDL)?;
@@ -435,7 +436,23 @@ fn migrate_schema(connection: &mut Connection) -> Result<(), CollectionError> {
         }
         transaction.execute_batch("PRAGMA user_version = 9;")?;
     }
+    if version < 10 {
+        migrate_v9_to_v10_deck_icon(&transaction)?;
+        transaction.execute_batch("PRAGMA user_version = 10;")?;
+    }
     transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_v9_to_v10_deck_icon(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    let has_icon: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('decks') WHERE name = 'icon')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_icon {
+        transaction.execute_batch("ALTER TABLE decks ADD COLUMN icon TEXT;")?;
+    }
     Ok(())
 }
 

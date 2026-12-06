@@ -316,6 +316,7 @@ fn sync_ops_match_the_cloud_wire_contract() {
                 id: "deck-1".into(),
                 name: "Rust".into(),
                 color: "#2fa86b".into(),
+                icon: Some("🦀".into()),
                 settings: DeckSettings::default(),
                 created_at: 100,
                 hlc: hlc.into(),

@@ -19,6 +19,8 @@ pub struct SnapshotDeck {
     pub id: Id,
     pub name: String,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub settings: DeckSettings,
     pub created_at: i64,
     pub updated_at: i64,
@@ -254,6 +256,7 @@ impl SnapshotReducer {
                 id,
                 name,
                 color,
+                icon,
                 settings,
                 created_at,
                 hlc,
@@ -272,6 +275,7 @@ impl SnapshotReducer {
                                 id: id.clone(),
                                 name: normalized_name,
                                 color: color.clone(),
+                                icon: icon.clone(),
                                 settings: settings.clone(),
                                 created_at: *created_at,
                                 updated_at,
@@ -283,6 +287,7 @@ impl SnapshotReducer {
                     Some(existing) if hlc.as_str() > existing.hlc.as_str() => {
                         existing.name = normalized_name;
                         existing.color = color.clone();
+                        existing.icon = icon.clone();
                         existing.settings = settings.clone();
                         existing.updated_at = existing.updated_at.max(wall_ms);
                         existing.hlc = hlc.clone();
@@ -660,6 +665,7 @@ mod tests {
                     id: "d1".into(),
                     name: " CS :: Rust ".into(),
                     color: "#7e6cff".into(),
+                    icon: Some("🦀".into()),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(1000, 0, "dev00001"),
@@ -671,6 +677,7 @@ mod tests {
                     id: "d2".into(),
                     name: "Temporary".into(),
                     color: "#e8638c".into(),
+                    icon: None,
                     settings: DeckSettings::default(),
                     created_at: 1001,
                     hlc: hlc(1001, 0, "dev00001"),
@@ -831,6 +838,7 @@ mod tests {
         assert_eq!(actual_snap.snapshot_seq, 9);
         assert_eq!(actual_snap.decks.len(), 1);
         assert_eq!(actual_snap.decks[0].name, "CS::Rust");
+        assert_eq!(actual_snap.decks[0].icon.as_deref(), Some("🦀"));
         assert_eq!(actual_snap.cards.len(), 1);
         assert_eq!(actual_snap.cards[0].tags, vec!["systems"]);
         assert!(!actual_snap.cards[0].suspended);
@@ -858,5 +866,81 @@ mod tests {
         assert_eq!(json, r#"["log-1","deck-1","card-1",1700000000000,"good"]"#);
         let parsed: SnapshotReviewLog = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, log);
+    }
+
+    #[test]
+    fn deck_icon_propagates_updates_clears_and_deserializes_legacy_ops() {
+        let mut reducer = SnapshotReducer::new();
+
+        // Legacy DeckUpsert JSON without `icon` deserializes cleanly.
+        let legacy_chunk = serde_json::json!([{
+            "seq": 1,
+            "payload": {
+                "type": "deckUpsert",
+                "id": "d1",
+                "name": "Japanese",
+                "color": "#7e6cff",
+                "settings": DeckSettings::default(),
+                "createdAt": 1000,
+                "hlc": hlc(1000, 0, "dev00001")
+            }
+        }])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&legacy_chunk).unwrap(), 1);
+        let snap1 = reducer.to_snapshot();
+        assert_eq!(snap1.decks[0].icon, None);
+        let serialized_deck = serde_json::to_value(&snap1.decks[0]).unwrap();
+        assert!(serialized_deck.get("icon").is_none());
+
+        // Newer op sets a multi-codepoint emoji icon.
+        reducer
+            .apply_op(
+                Some(2),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Japanese".into(),
+                    color: "#7e6cff".into(),
+                    icon: Some("🇯🇵".into()),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(2000, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        assert_eq!(reducer.to_snapshot().decks[0].icon.as_deref(), Some("🇯🇵"));
+
+        // Stale op cannot overwrite newer icon.
+        reducer
+            .apply_op(
+                Some(3),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Japanese".into(),
+                    color: "#7e6cff".into(),
+                    icon: Some("🦀".into()),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(1500, 0, "dev00002"),
+                },
+            )
+            .unwrap();
+        assert_eq!(reducer.to_snapshot().decks[0].icon.as_deref(), Some("🇯🇵"));
+
+        // Newer op with `icon: None` clears it back to None.
+        reducer
+            .apply_op(
+                Some(4),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Japanese".into(),
+                    color: "#7e6cff".into(),
+                    icon: None,
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(3000, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        assert_eq!(reducer.to_snapshot().decks[0].icon, None);
     }
 }

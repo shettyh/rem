@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
+use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
 use crate::asset_store::{asset_refs, put_assets_in_tx, sha256_hex};
@@ -37,6 +38,39 @@ pub fn validate_deck_color(raw: &str) -> Result<String, CollectionError> {
     }
 }
 
+/// Validate and normalize an optional single-emoji deck icon.
+///
+/// Trims surrounding whitespace and rejects empty strings, control characters,
+/// inputs longer than 32 UTF-8 bytes, or inputs containing more than one Unicode
+/// extended grapheme cluster (allowing ZWJ sequences like `👩‍⚕️` and flags like `🇯🇵`).
+pub fn validate_deck_icon(raw: &str) -> Result<String, CollectionError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CollectionError::InvalidInput(
+            "deck icon must not be blank".into(),
+        ));
+    }
+    if trimmed.len() > 32 {
+        return Err(CollectionError::InvalidInput(
+            "deck icon must be at most 32 bytes".into(),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(CollectionError::InvalidInput(
+            "deck icon must not contain control characters".into(),
+        ));
+    }
+    if trimmed.graphemes(true).count() != 1 {
+        return Err(CollectionError::InvalidInput(
+            "deck icon must be a single grapheme cluster".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(crate) const DECK_COLUMNS: &str =
+    "id, name, created_at, updated_at, color, icon, scheduler_kind, settings_json";
+
 /// Extract sorted, deduplicated positive sibling indices (`1, 2, ...`) from either Anki text
 /// cloze deletions (`{{cN::...}}`) or Markdown-native Image Occlusion (`rem-occlusion`) blocks.
 pub(crate) fn extract_sibling_card_indices(front: &str) -> Vec<u32> {
@@ -59,7 +93,7 @@ pub(crate) const CARD_COLUMNS_ALIASED: &str = "
 
 impl Collection {
     pub fn create_deck(&self, name: &str, now: i64) -> Result<Deck, CollectionError> {
-        self.create_deck_with_options(name, None, now)
+        self.create_deck_with_options(name, None, None, now)
             .map(|result| result.deck)
     }
 
@@ -67,9 +101,10 @@ impl Collection {
         &self,
         name: &str,
         color: Option<&str>,
+        icon: Option<&str>,
         now: i64,
     ) -> Result<CreateDeckResult, CollectionError> {
-        match self.ensure_deck(name, color, true, now)? {
+        match self.ensure_deck(name, color, icon, true, now)? {
             EnsureDeckOutcome::Created(created) => Ok(created),
             EnsureDeckOutcome::Existing(_) | EnsureDeckOutcome::Ambiguous(_) => {
                 unreachable!("allow_duplicate = true always creates a deck")
@@ -87,23 +122,26 @@ impl Collection {
         &self,
         name: &str,
         color: Option<&str>,
+        icon: Option<&str>,
         allow_duplicate: bool,
         now: i64,
     ) -> Result<EnsureDeckOutcome, CollectionError> {
         let name = normalize_deck_name(name)?;
         let validated_color = color.map(validate_deck_color).transpose()?;
+        let validated_icon = icon.map(validate_deck_icon).transpose()?;
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
         let transaction = write_transaction(&mut connection)?;
         if !allow_duplicate {
-            let mut stmt = transaction.prepare(
-                "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
+            let sql = format!(
+                "SELECT {DECK_COLUMNS}
                  FROM decks
                  WHERE name = ?1
-                 ORDER BY created_at, rowid",
-            )?;
+                 ORDER BY created_at, rowid"
+            );
+            let mut stmt = transaction.prepare(&sql)?;
             let matches = stmt
                 .query_map([&name], deck_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -125,6 +163,7 @@ impl Collection {
             created_at: now,
             updated_at: now,
             color: validated_color.unwrap_or_else(|| deck_color(&id)),
+            icon: validated_icon,
             scheduler_kind: SchedulerKind::Fsrs,
             settings: DeckSettings::default(),
         };
@@ -145,14 +184,15 @@ impl Collection {
         };
         transaction.execute(
             "INSERT INTO decks(
-                id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
-             ) VALUES (?1, ?2, ?3, ?4, ?5, 'fsrs', ?6, ?7)",
+                id, name, created_at, updated_at, color, icon, scheduler_kind, settings_json, hlc
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fsrs', ?7, ?8)",
             params![
                 deck.id,
                 deck.name,
                 deck.created_at,
                 deck.updated_at,
                 deck.color,
+                deck.icon,
                 settings,
                 hlc,
             ],
@@ -164,6 +204,7 @@ impl Collection {
                     id: deck.id.clone(),
                     name: deck.name.clone(),
                     color: deck.color.clone(),
+                    icon: deck.icon.clone(),
                     settings: deck.settings.clone(),
                     created_at: deck.created_at,
                     hlc,
@@ -189,6 +230,11 @@ impl Collection {
             .as_deref()
             .map(validate_deck_color)
             .transpose()?;
+        let icon_patch = match patch.icon {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(raw)) => Some(Some(validate_deck_icon(&raw)?)),
+        };
         if let Some(ref deck_settings) = patch.settings {
             crate::validate_deck_settings(deck_settings)?;
         }
@@ -213,14 +259,17 @@ impl Collection {
                 id: id.to_owned(),
             });
         };
+        let update_icon = icon_patch.is_some();
+        let next_icon = icon_patch.as_ref().and_then(|inner| inner.as_deref());
         transaction.execute(
             "UPDATE decks SET
                 name = COALESCE(?2, name),
                 color = COALESCE(?3, color),
-                settings_json = COALESCE(?4, settings_json),
-                updated_at = ?5
+                icon = CASE WHEN ?4 THEN ?5 ELSE icon END,
+                settings_json = COALESCE(?6, settings_json),
+                updated_at = ?7
              WHERE id = ?1",
-            params![id, name, color, settings, now],
+            params![id, name, color, update_icon, next_icon, settings, now],
         )?;
 
         // If the deck was renamed, cascade the prefix rename to any existing `OldName::...`
@@ -263,24 +312,22 @@ impl Collection {
         }
 
         if cloud_enabled {
+            let select_sql = format!("SELECT {DECK_COLUMNS} FROM decks WHERE id = ?1");
             for deck_id in std::iter::once(id.to_owned()).chain(cascaded_ids) {
                 let hlc = next_hlc(&transaction, now)?;
                 transaction.execute(
                     "UPDATE decks SET hlc = ?2 WHERE id = ?1",
                     params![deck_id, hlc],
                 )?;
-                let updated: Deck = transaction.query_row(
-                    "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
-                     FROM decks WHERE id = ?1",
-                    [&deck_id],
-                    deck_from_row,
-                )?;
+                let updated: Deck =
+                    transaction.query_row(&select_sql, [&deck_id], deck_from_row)?;
                 enqueue_new_op(
                     &transaction,
                     &SyncOp::DeckUpsert {
                         id: updated.id,
                         name: updated.name,
                         color: updated.color,
+                        icon: updated.icon,
                         settings: updated.settings,
                         created_at: updated.created_at,
                         hlc,
@@ -1200,10 +1247,8 @@ impl Collection {
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
-        let mut statement = connection.prepare(
-            "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
-             FROM decks WHERE id = ?1",
-        )?;
+        let sql = format!("SELECT {DECK_COLUMNS} FROM decks WHERE id = ?1");
+        let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([id])?;
         rows.next()?
             .map(deck_from_row)
@@ -1216,10 +1261,8 @@ impl Collection {
             .connection
             .lock()
             .map_err(|_| CollectionError::Poisoned)?;
-        let mut statement = connection.prepare(
-            "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
-             FROM decks ORDER BY created_at, rowid",
-        )?;
+        let sql = format!("SELECT {DECK_COLUMNS} FROM decks ORDER BY created_at, rowid");
+        let mut statement = connection.prepare(&sql)?;
         let decks = statement
             .query_map([], deck_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1642,24 +1685,25 @@ pub(crate) fn card_from_row(row: &Row<'_>) -> rusqlite::Result<Card> {
 }
 
 pub(crate) fn deck_from_row(row: &Row<'_>) -> rusqlite::Result<Deck> {
-    let scheduler_kind: String = row.get(5)?;
+    let scheduler_kind: String = row.get("scheduler_kind")?;
     if scheduler_kind != "fsrs" {
         return Err(rusqlite::Error::FromSqlConversionFailure(
-            5,
+            6,
             Type::Text,
             format!("unsupported scheduler kind: {scheduler_kind}").into(),
         ));
     }
-    let settings_json: String = row.get(6)?;
+    let settings_json: String = row.get("settings_json")?;
     let settings = serde_json::from_str(&settings_json).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(6, Type::Text, Box::new(error))
+        rusqlite::Error::FromSqlConversionFailure(7, Type::Text, Box::new(error))
     })?;
     Ok(Deck {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        created_at: row.get(2)?,
-        updated_at: row.get(3)?,
-        color: row.get(4)?,
+        id: row.get("id")?,
+        name: row.get("name")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        color: row.get("color")?,
+        icon: row.get("icon")?,
         scheduler_kind: SchedulerKind::Fsrs,
         settings,
     })
@@ -1729,6 +1773,7 @@ pub(crate) fn ensure_ancestor_decks_in_tx(
                 now
             },
             color: deck_color(&id),
+            icon: None,
             scheduler_kind: SchedulerKind::Fsrs,
             settings: DeckSettings::default(),
         };
@@ -1745,6 +1790,8 @@ pub(crate) fn ensure_ancestor_decks_in_tx(
         } else {
             String::new()
         };
+        // Omit nullable `icon` column so this helper also runs safely during v7→v8
+        // schema migration before v9→v10 adds `decks.icon` (SQLite defaults it to NULL).
         transaction.execute(
             "INSERT INTO decks(
                 id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
@@ -1766,6 +1813,7 @@ pub(crate) fn ensure_ancestor_decks_in_tx(
                     id: deck.id.clone(),
                     name: deck.name.clone(),
                     color: deck.color.clone(),
+                    icon: None,
                     settings: deck.settings.clone(),
                     created_at: deck.created_at,
                     hlc,

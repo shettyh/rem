@@ -386,6 +386,7 @@ proptest! {
                             created_at: now - 5,
                             scheduler_kind: SchedulerKind::Fsrs,
                             color: None,
+                            icon: None,
                             settings: DeckSettings::default(),
                             cards: vec![CardBackup {
                                 front: format!("Imported{step}"),
@@ -616,6 +617,7 @@ fn import_decks_rejects_duplicates_and_blank_front_and_does_not_poison_hlc() {
         created_at: BASE_NOW,
         scheduler_kind: SchedulerKind::Fsrs,
         color: None,
+        icon: None,
         settings: DeckSettings::default(),
         cards: vec![],
     };
@@ -631,6 +633,7 @@ fn import_decks_rejects_duplicates_and_blank_front_and_does_not_poison_hlc() {
                 created_at: BASE_NOW,
                 scheduler_kind: SchedulerKind::Fsrs,
                 color: None,
+                icon: None,
                 settings: DeckSettings::default(),
                 cards: vec![CardBackup {
                     front: "   ".into(),
@@ -659,6 +662,7 @@ fn import_decks_rejects_duplicates_and_blank_front_and_does_not_poison_hlc() {
             created_at: BASE_NOW,
             scheduler_kind: SchedulerKind::Fsrs,
             color: None,
+            icon: None,
             settings: DeckSettings::default(),
             cards: vec![CardBackup {
                 front: "Q".into(),

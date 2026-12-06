@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::deck_tree::deck_and_descendants;
-use crate::store::deck_from_row;
+use crate::store::{deck_from_row, DECK_COLUMNS};
 use crate::{Collection, CollectionError, Deck, FsrsCardState, FsrsState, Grade};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,6 +14,8 @@ pub struct DeckTodaySummary {
     pub id: String,
     pub name: String,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub total_cards: u32,
     pub due_count: u32,
     pub new_due_count: u32,
@@ -60,6 +62,8 @@ pub struct DeckStatsEntry {
     pub deck_id: String,
     pub deck_name: String,
     pub deck_color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_icon: Option<String>,
     pub reviews: u32,
     pub recall_rate: f64,
 }
@@ -250,6 +254,7 @@ impl Collection {
                 id: deck.id.clone(),
                 name: deck.name.clone(),
                 color: deck.color.clone(),
+                icon: deck.icon.clone(),
                 total_cards: cards.len() as u32,
                 due_count: deck_total_due,
                 new_due_count: deck_new_due,
@@ -419,6 +424,7 @@ impl Collection {
                     deck_id: deck.id.clone(),
                     deck_name: deck.name.clone(),
                     deck_color: deck.color.clone(),
+                    deck_icon: deck.icon.clone(),
                     reviews,
                     recall_rate: ratio,
                 })
@@ -475,10 +481,8 @@ impl Collection {
 }
 
 fn load_decks(connection: &Connection) -> rusqlite::Result<Vec<Deck>> {
-    let mut stmt = connection.prepare(
-        "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
-         FROM decks ORDER BY created_at, rowid",
-    )?;
+    let sql = format!("SELECT {DECK_COLUMNS} FROM decks ORDER BY created_at, rowid");
+    let mut stmt = connection.prepare(&sql)?;
     let rows = stmt.query_map([], deck_from_row)?.collect();
     rows
 }

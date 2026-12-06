@@ -313,6 +313,8 @@ pub enum SyncOp {
         id: Id,
         name: String,
         color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
         settings: DeckSettings,
         created_at: i64,
         hlc: String,

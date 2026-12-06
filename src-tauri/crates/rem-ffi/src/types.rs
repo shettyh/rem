@@ -307,11 +307,18 @@ pub struct DeckFsrsStatusDto {
     pub can_optimize: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DeckIconPatchDto {
+    Set { icon: String },
+    Clear,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DeckDto {
     pub id: String,
     pub name: String,
     pub color: String,
+    pub icon: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub desired_retention: f64,
@@ -325,6 +332,7 @@ pub struct DeckSummaryDto {
     pub id: String,
     pub name: String,
     pub color: String,
+    pub icon: Option<String>,
     pub total_cards: u32,
     pub due_count: u32,
     pub new_due_count: u32,
@@ -377,6 +385,7 @@ pub struct CardSearchHitDto {
     pub card: CardDto,
     pub deck_name: String,
     pub deck_color: String,
+    pub deck_icon: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -484,6 +493,7 @@ pub struct DeckStatsDto {
     pub deck_id: String,
     pub deck_name: String,
     pub deck_color: String,
+    pub deck_icon: Option<String>,
     pub reviews: u32,
     pub recall_rate_percent: Option<u32>,
 }

@@ -18,13 +18,26 @@ pub struct DailyCounts {
     reviews_done: u32,
 }
 
+fn handle_create_deck(
+    collection: &Collection,
+    name: &str,
+    icon: Option<&str>,
+    now: i64,
+) -> Result<Deck, String> {
+    collection
+        .create_deck_with_options(name, None, icon, now)
+        .map(|result| result.deck)
+        .map_err(message)
+}
+
 #[tauri::command]
 pub fn storage_create_deck(
     collection: State<'_, Collection>,
     name: String,
+    icon: Option<String>,
     now: i64,
 ) -> Result<Deck, String> {
-    collection.create_deck(&name, now).map_err(message)
+    handle_create_deck(&collection, &name, icon.as_deref(), now)
 }
 
 #[tauri::command]
@@ -799,5 +812,83 @@ mod tests {
         let counts = handle_get_daily_stat(&tmp.collection, &deck.id, "2025-10-10").unwrap();
         assert_eq!(counts.new_introduced, 0);
         assert_eq!(counts.reviews_done, 0);
+    }
+
+    #[test]
+    fn deck_icon_ipc_handlers_and_dto_wire_shapes() {
+        let tmp = TempCollection::new("deck-icon-ipc");
+
+        // Create with emoji icon
+        let deck = handle_create_deck(&tmp.collection, "Rust", Some("🦀"), NOW).unwrap();
+        assert_eq!(deck.icon.as_deref(), Some("🦀"));
+        let deck_json = serde_json::to_value(&deck).unwrap();
+        assert_eq!(deck_json["icon"], "🦀");
+
+        // Create without icon omits `icon` field
+        let plain = handle_create_deck(&tmp.collection, "Plain", None, NOW + 1).unwrap();
+        assert_eq!(plain.icon, None);
+        assert!(serde_json::to_value(&plain).unwrap().get("icon").is_none());
+
+        // Add a card & review so search, today summary, and stats all project `icon` / `deckIcon`.
+        let card = tmp
+            .collection
+            .create_card(&deck.id, "Ownership", "Move semantics", vec![], NOW + 2)
+            .unwrap();
+        tmp.collection
+            .commit_review(ReviewCommit {
+                card_id: card.id,
+                deck_id: deck.id.clone(),
+                patch: Default::default(),
+                reviewed_at: NOW + 3,
+                fsrs_grade: Some(Grade::Good),
+                daily: None,
+            })
+            .unwrap();
+
+        let hit_json = serde_json::to_value(
+            &handle_search_cards(&tmp.collection, "Ownership", None, None).unwrap()[0],
+        )
+        .unwrap();
+        assert_eq!(hit_json["deckIcon"], "🦀");
+        assert!(hit_json.get("deck_icon").is_none());
+
+        let stats_json =
+            serde_json::to_value(tmp.collection.compute_stats(None, 30, NOW + 10).unwrap())
+                .unwrap();
+        assert_eq!(stats_json["byDeck"][0]["deckIcon"], "🦀");
+
+        let summary_json =
+            serde_json::to_value(tmp.collection.compute_today_summary(NOW + 10).unwrap()).unwrap();
+        let rust_summary = summary_json["decks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == deck.id)
+            .unwrap();
+        assert_eq!(rust_summary["icon"], "🦀");
+
+        // Update leaving `icon` omitted preserves it.
+        let keep_patch: DeckPatch =
+            serde_json::from_value(serde_json::json!({ "name": "Rust Lang" })).unwrap();
+        tmp.collection
+            .update_deck(&deck.id, keep_patch, NOW + 20)
+            .unwrap();
+        assert_eq!(
+            tmp.collection
+                .get_deck(&deck.id)
+                .unwrap()
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some("🦀")
+        );
+
+        // Update with explicit `icon: null` clears it.
+        let clear_patch: DeckPatch =
+            serde_json::from_value(serde_json::json!({ "icon": null })).unwrap();
+        tmp.collection
+            .update_deck(&deck.id, clear_patch, NOW + 30)
+            .unwrap();
+        assert_eq!(tmp.collection.get_deck(&deck.id).unwrap().unwrap().icon, None);
     }
 }

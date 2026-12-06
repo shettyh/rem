@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::review_store::review_log_from_row;
-use crate::store::{card_from_row, deck_from_row, CARD_COLUMNS};
+use crate::store::{card_from_row, deck_from_row, CARD_COLUMNS, DECK_COLUMNS};
 use crate::{
     CardBackup, CardProvenance, Collection, CollectionError, DeckBackup, DeckSettings, DraftSource,
     FsrsState, Grade, ImportResult, InsertionOrder, LeechAction, ReviewBackup, SchedulerKind,
@@ -29,10 +29,8 @@ impl Collection {
                 .map_err(|_| CollectionError::Poisoned)?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let decks = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json
-                     FROM decks ORDER BY created_at, rowid",
-                )?;
+                let sql = format!("SELECT {DECK_COLUMNS} FROM decks ORDER BY created_at, rowid");
+                let mut stmt = tx.prepare(&sql)?;
                 let rows = stmt
                     .query_map([], deck_from_row)?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -86,6 +84,7 @@ impl Collection {
                     created_at: deck.created_at,
                     scheduler_kind: deck.scheduler_kind,
                     color: Some(deck.color),
+                    icon: deck.icon,
                     settings: deck.settings,
                     cards: card_backups,
                 });
@@ -211,6 +210,10 @@ fn parse_deck(raw: &Value, now_ms: i64) -> Result<DeckBackup, CollectionError> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let icon = obj
+        .get("icon")
+        .and_then(Value::as_str)
+        .and_then(|value| crate::validate_deck_icon(value).ok());
     let settings = parse_deck_settings(obj.get("settings"));
     let cards = cards_arr
         .iter()
@@ -221,6 +224,7 @@ fn parse_deck(raw: &Value, now_ms: i64) -> Result<DeckBackup, CollectionError> {
         created_at,
         scheduler_kind: SchedulerKind::Fsrs,
         color,
+        icon,
         settings,
         cards,
     })

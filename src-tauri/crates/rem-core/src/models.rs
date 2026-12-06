@@ -37,6 +37,8 @@ pub struct Deck {
     pub created_at: i64,
     pub updated_at: i64,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub scheduler_kind: SchedulerKind,
     pub settings: DeckSettings,
 }
@@ -46,6 +48,12 @@ pub struct Deck {
 pub struct DeckPatch {
     pub name: Option<String>,
     pub color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon: Option<Option<String>>,
     pub settings: Option<DeckSettings>,
 }
 
@@ -278,6 +286,8 @@ pub struct DeckBackup {
     pub scheduler_kind: SchedulerKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub settings: DeckSettings,
     pub cards: Vec<CardBackup>,
 }

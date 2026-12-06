@@ -76,6 +76,7 @@ fn import_decks_replaces_exact_names_and_preserves_card_history_atomically() {
                 created_at: 5,
                 scheduler_kind: SchedulerKind::Fsrs,
                 color: Some("#2fa86b".into()),
+                icon: None,
                 settings: DeckSettings {
                     new_per_day: 7,
                     ..DeckSettings::default()

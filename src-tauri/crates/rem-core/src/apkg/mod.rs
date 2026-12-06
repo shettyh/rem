@@ -401,6 +401,7 @@ fn parse_apkg_reader<R: Read + Seek>(
             created_at,
             scheduler_kind: SchedulerKind::Fsrs,
             color: None,
+            icon: None,
             settings: DeckSettings::default(),
             cards,
         });

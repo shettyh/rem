@@ -240,6 +240,7 @@ fn create_and_rename_materialize_ancestors_and_allow_studying_parent_subtree() {
         DeckPatch {
             name: Some("Histology::Tissues".into()),
             color: None,
+            icon: None,
             settings: None,
         },
         NOW + 3,
@@ -333,6 +334,7 @@ fn renaming_deck_into_its_own_prefix_materializes_ancestors_without_corrupting_t
         DeckPatch {
             name: Some("A::B::C".into()),
             color: None,
+            icon: None,
             settings: None,
         },
         NOW + 1,
@@ -387,6 +389,7 @@ fn late_v7_to_v8_migration_preserves_remote_renames_and_handles_existing_determi
             DeckPatch {
                 name: Some("Computer Science".into()),
                 color: None,
+                icon: None,
                 settings: Some(DeckSettings {
                     new_per_day: 42,
                     ..DeckSettings::default()

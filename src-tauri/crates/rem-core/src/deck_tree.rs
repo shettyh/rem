@@ -83,6 +83,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             color: "#7e6cff".into(),
+            icon: None,
             scheduler_kind: SchedulerKind::Fsrs,
             settings: DeckSettings::default(),
         }
