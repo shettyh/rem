@@ -13,6 +13,11 @@ import {
 import type { Env, PolarCheckoutResponse, PolarPortalResponse } from './types'
 
 const DEFAULT_POLAR_API_BASE = 'https://api.polar.sh'
+const ALLOWED_POLAR_API_BASES = new Set([
+  'https://api.polar.sh',
+  'https://sandbox-api.polar.sh',
+])
+const POLAR_FETCH_TIMEOUT_MS = 10_000
 const WEBHOOK_TOLERANCE_SECONDS = 5 * 60
 const MAX_POLAR_WEBHOOK_BODY_BYTES = 256 * 1024
 const MAX_WEBHOOK_SIGNATURE_CANDIDATES = 10
@@ -54,14 +59,18 @@ interface PolarWebhookEnvelope {
 
 export function getPolarApiBase(env: Env): string {
   const raw = env.POLAR_API_BASE?.trim()
-  const allowUnsafe = env.ALLOW_UNSAFE_TEST_OVERRIDES?.trim().toLowerCase() === 'true'
-  const base =
-    raw && raw.length > 0 && (isSafeHttpsUrl(raw) || allowUnsafe) ? raw : DEFAULT_POLAR_API_BASE
-  let end = base.length
-  while (end > 0 && base.charCodeAt(end - 1) === 47) {
+  if (!raw) return DEFAULT_POLAR_API_BASE
+  let end = raw.length
+  while (end > 0 && raw.charCodeAt(end - 1) === 47) {
     end -= 1
   }
-  return base.slice(0, end)
+  const normalized = raw.slice(0, end)
+  const allowUnsafe = env.ALLOW_UNSAFE_TEST_OVERRIDES?.trim().toLowerCase() === 'true'
+  if (allowUnsafe) {
+    return normalized.length > 0 ? normalized : DEFAULT_POLAR_API_BASE
+  }
+  const lower = normalized.toLowerCase()
+  return ALLOWED_POLAR_API_BASES.has(lower) ? lower : DEFAULT_POLAR_API_BASE
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -151,6 +160,10 @@ export async function verifyPolarWebhookSignature(
   rawBody: string,
   nowSec = Math.floor(Date.now() / 1000),
 ): Promise<{ ok: true; webhookId: string; timestampSec: number } | { ok: false; error: string }> {
+  if (!secret || secret.trim().length === 0) {
+    return { ok: false, error: 'missing_webhook_secret' }
+  }
+
   const webhookId = headers.get('webhook-id')?.trim() ?? ''
   const webhookTimestamp = headers.get('webhook-timestamp')?.trim() ?? ''
   const webhookSignature = headers.get('webhook-signature')?.trim() ?? ''
@@ -214,23 +227,7 @@ async function resolveWebhookUserId(
   subscriptionId: string | null,
   customerId: string | null,
 ): Promise<string | null> {
-  const candidates: string[] = []
-  const metaUserId = nonEmptyString(data.metadata?.user_id)
-  if (metaUserId) candidates.push(metaUserId)
-
-  const externalCustomerId = nonEmptyString(data.customer?.external_id)
-  if (externalCustomerId && !candidates.includes(externalCustomerId)) {
-    candidates.push(externalCustomerId)
-  }
-
-  for (const candidate of candidates) {
-    const user = await db
-      .prepare('SELECT id FROM users WHERE id = ?1')
-      .bind(candidate)
-      .first<{ id: string }>()
-    if (user) return user.id
-  }
-
+  // 1. Check already-linked provider_subscription_id first so metadata edits cannot reassign an active sub.
   if (subscriptionId) {
     const bySub = await db
       .prepare(
@@ -240,6 +237,22 @@ async function resolveWebhookUserId(
       .bind(subscriptionId)
       .first<{ user_id: string }>()
     if (bySub) return bySub.user_id
+  }
+
+  // 2. Prefer customer.external_id over metadata.user_id; fail closed if both are present and disagree.
+  const externalCustomerId = nonEmptyString(data.customer?.external_id)
+  const metaUserId = nonEmptyString(data.metadata?.user_id)
+  if (externalCustomerId && metaUserId && externalCustomerId !== metaUserId) {
+    return null
+  }
+
+  const primaryCandidate = externalCustomerId ?? metaUserId
+  if (primaryCandidate) {
+    const user = await db
+      .prepare('SELECT id FROM users WHERE id = ?1')
+      .bind(primaryCandidate)
+      .first<{ id: string }>()
+    if (user) return user.id
   }
 
   if (customerId) {
@@ -307,9 +320,21 @@ export async function handleCreatePolarCheckout(
     )
   }
 
-  const user = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?1')
-    .bind(userId)
-    .first<{ id: string; email: string | null }>()
+  let user: { id: string; email: string | null; email_verified: number | null } | null = null
+  try {
+    user = await env.DB.prepare('SELECT id, email, email_verified FROM users WHERE id = ?1')
+      .bind(userId)
+      .first<{ id: string; email: string | null; email_verified: number | null }>()
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : ''
+    if (!msg.includes('no such column')) {
+      throw err
+    }
+    const legacy = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?1')
+      .bind(userId)
+      .first<{ id: string; email: string | null }>()
+    user = legacy ? { ...legacy, email_verified: 0 } : null
+  }
   if (!user) {
     return noStoreJson({ error: 'account_not_found' }, 401)
   }
@@ -321,21 +346,34 @@ export async function handleCreatePolarCheckout(
     metadata: { user_id: userId },
     success_url: `${origin}/premium?billing=success`,
   }
-  if (user?.email) {
+  if (user.email_verified === 1 && user.email) {
     payload.customer_email = user.email
   }
 
-  const resp = await fetch(`${getPolarApiBase(env)}/v1/checkouts/`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN!.trim()}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(payload),
-  })
+  let resp: Response
+  try {
+    resp = await fetch(`${getPolarApiBase(env)}/v1/checkouts/`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN!.trim()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(POLAR_FETCH_TIMEOUT_MS),
+    })
+  } catch {
+    return noStoreJson(
+      {
+        error: 'polar_checkout_failed',
+        message: 'Could not reach Polar checkout service.',
+      },
+      502,
+    )
+  }
 
   if (!resp.ok) {
+    await resp.body?.cancel().catch(() => undefined)
     return noStoreJson(
       {
         error: 'polar_checkout_failed',
@@ -410,17 +448,30 @@ export async function handleCreatePolarPortal(
     )
   }
 
-  const resp = await fetch(`${getPolarApiBase(env)}/v1/customer-sessions/`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN!.trim()}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ customer_id: customerId }),
-  })
+  let resp: Response
+  try {
+    resp = await fetch(`${getPolarApiBase(env)}/v1/customer-sessions/`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN!.trim()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ customer_id: customerId }),
+      signal: AbortSignal.timeout(POLAR_FETCH_TIMEOUT_MS),
+    })
+  } catch {
+    return noStoreJson(
+      {
+        error: 'polar_portal_failed',
+        message: 'Could not reach Polar billing portal service.',
+      },
+      502,
+    )
+  }
 
   if (!resp.ok) {
+    await resp.body?.cancel().catch(() => undefined)
     return noStoreJson(
       {
         error: 'polar_portal_failed',
@@ -454,7 +505,8 @@ export async function handlePolarWebhook(
   nowMs = Date.now(),
 ): Promise<Response> {
   const secret = env.POLAR_WEBHOOK_SECRET?.trim()
-  if (!env.DB || !secret) {
+  const expectedProductId = env.POLAR_PRODUCT_ID?.trim()
+  if (!env.DB || !secret || !expectedProductId) {
     return noStoreJson({ error: 'polar_webhook_not_configured' }, 503)
   }
 
@@ -516,17 +568,18 @@ export async function handlePolarWebhook(
 
   const data = envelope.data
 
-  // Verify subscription belongs to the configured Polar product (when configured).
-  const expectedProductId = env.POLAR_PRODUCT_ID?.trim()
-  if (expectedProductId) {
-    const eventProductId = nonEmptyString(data.product_id) ?? nonEmptyString(data.product?.id)
-    if (eventProductId !== expectedProductId) {
-      await recordIgnoredEvent()
-      return noStoreJson({ received: true, ignored: true, reason: 'product_id_mismatch' })
-    }
+  // Verify subscription belongs to the configured Polar product (required fail-closed above).
+  const eventProductId = nonEmptyString(data.product_id) ?? nonEmptyString(data.product?.id)
+  if (eventProductId !== expectedProductId) {
+    await recordIgnoredEvent()
+    return noStoreJson({ received: true, ignored: true, reason: 'product_id_mismatch' })
   }
 
   const subscriptionId = nonEmptyString(data.id)
+  if (!subscriptionId) {
+    await recordIgnoredEvent()
+    return noStoreJson({ received: true, ignored: true, reason: 'missing_subscription_id' })
+  }
   const customerId = nonEmptyString(data.customer_id) ?? nonEmptyString(data.customer?.id)
   const userId = await resolveWebhookUserId(env.DB, data, subscriptionId, customerId)
   if (!userId) {
@@ -544,26 +597,43 @@ export async function handlePolarWebhook(
     parseIsoTimestampMs(data.current_period_end) ?? parseIsoTimestampMs(data.ends_at)
   let periodEnd = rawPeriodEnd
   const endedAt = parseIsoTimestampMs(data.ended_at)
-  let cancelAtPeriodEnd = Boolean(data.cancel_at_period_end)
+  const clampedEndedAt = endedAt !== null ? Math.min(endedAt, nowMs) : null
+  const terminalPeriodEnd =
+    clampedEndedAt ?? (periodEnd !== null ? Math.min(periodEnd, nowMs) : nowMs)
+  let cancelAtPeriodEnd = data.cancel_at_period_end === true
+  const isTerminalRevocation =
+    eventType === 'subscription.revoked' ||
+    rawStatus === 'revoked' ||
+    rawStatus === 'unpaid' ||
+    rawStatus === 'incomplete_expired'
   let mappedStatus: 'active' | 'past_due' | 'canceled' | 'expired'
 
-  if (
-    eventType === 'subscription.revoked' ||
-    rawStatus === 'unpaid' ||
-    rawStatus === 'incomplete_expired' ||
-    rawStatus === 'revoked'
-  ) {
+  if (isTerminalRevocation) {
     mappedStatus = 'canceled'
     cancelAtPeriodEnd = true
-    periodEnd = endedAt ?? (periodEnd !== null ? Math.min(periodEnd, nowMs) : nowMs)
+    periodEnd = terminalPeriodEnd
   } else if (rawStatus === 'past_due') {
     mappedStatus = 'past_due'
+    if (eventType === 'subscription.canceled') {
+      cancelAtPeriodEnd = true
+    }
   } else if (eventType === 'subscription.canceled' || rawStatus === 'canceled') {
     cancelAtPeriodEnd = true
-    const hasRemainingPeriod = endedAt === null && periodEnd !== null && periodEnd > nowMs
+    // Only keep access until period end for explicitly valid scheduled-cancellation shapes
+    // (active/trialing, or Polar's `status: 'canceled'` with `cancel_at_period_end === true` and no `ended_at`).
+    // Never map immediate cancellations or unknown statuses to 'active'.
+    const statusAllowsRemainingPeriod =
+      rawStatus === 'active' ||
+      rawStatus === 'trialing' ||
+      (rawStatus === 'canceled' && data.cancel_at_period_end === true)
+    const hasRemainingPeriod =
+      statusAllowsRemainingPeriod &&
+      endedAt === null &&
+      periodEnd !== null &&
+      periodEnd > nowMs
     mappedStatus = hasRemainingPeriod ? 'active' : 'canceled'
     if (!hasRemainingPeriod) {
-      periodEnd = endedAt ?? (periodEnd !== null ? Math.min(periodEnd, nowMs) : nowMs)
+      periodEnd = terminalPeriodEnd
     }
   } else if (eventType === 'subscription.uncanceled') {
     if ((rawStatus === 'active' || rawStatus === 'trialing') && periodEnd !== null && periodEnd > nowMs) {
@@ -575,7 +645,7 @@ export async function handlePolarWebhook(
     } else {
       mappedStatus = 'expired'
       cancelAtPeriodEnd = true
-      periodEnd = endedAt ?? (periodEnd !== null ? Math.min(periodEnd, nowMs) : nowMs)
+      periodEnd = terminalPeriodEnd
     }
   } else if (rawStatus === 'active' || rawStatus === 'trialing') {
     // Allowlist strictly 'active' and 'trialing'; require finite non-null current_period_end.
@@ -593,7 +663,7 @@ export async function handlePolarWebhook(
     // Fail-closed on any unknown or unrecognized Polar subscription status.
     mappedStatus = 'expired'
     cancelAtPeriodEnd = true
-    periodEnd = endedAt ?? (periodEnd !== null ? Math.min(periodEnd, nowMs) : nowMs)
+    periodEnd = terminalPeriodEnd
   }
 
   const existing = await env.DB.prepare(
@@ -617,25 +687,59 @@ export async function handlePolarWebhook(
     mappedStatus === 'expired' ||
     mappedStatus === 'past_due' ||
     cancelAtPeriodEnd
+  const grantsActiveAccess =
+    mappedStatus === 'active' ||
+    (mappedStatus === 'past_due' && periodEnd !== null && periodEnd > nowMs)
 
-  // Never let ANY unsolicited Polar webhook (downgrade OR non-downgrade) overwrite an active/trialing Apple subscription.
+  // Never let ANY unsolicited Polar webhook overwrite an active/trialing/past_due-in-grace Apple subscription.
   if (
     existing?.provider === 'apple' &&
-    (existing.status === 'active' || existing.status === 'trialing') &&
+    (existing.status === 'active' ||
+      existing.status === 'trialing' ||
+      existing.status === 'past_due') &&
     existingPaidPeriodValid
   ) {
     await recordIgnoredEvent()
     return noStoreJson({ received: true, ignored: true, reason: 'active_apple_subscription' })
   }
 
-  // Never let a delayed downgrade for a superseded Polar subscription overwrite a newer active one.
+  // Never let ANY Polar webhook overwrite an active complimentary/manual grant (including provider IS NULL).
+  if (
+    existing &&
+    (existing.provider === null ||
+      (existing.provider !== 'apple' &&
+        existing.provider !== 'polar' &&
+        existing.provider !== 'trial')) &&
+    existing.status === 'active' &&
+    (existing.current_period_end === null || existing.current_period_end > nowMs)
+  ) {
+    await recordIgnoredEvent()
+    return noStoreJson({
+      received: true,
+      ignored: true,
+      reason: 'active_complimentary_subscription',
+    })
+  }
+
+  // Never let a downgrade/terminal Polar webhook destroy an active free trial.
+  if (
+    existing &&
+    (existing.provider === 'trial' || existing.provider === null) &&
+    existing.status === 'trialing' &&
+    existingPaidPeriodValid &&
+    !grantsActiveAccess
+  ) {
+    await recordIgnoredEvent()
+    return noStoreJson({ received: true, ignored: true, reason: 'active_trial' })
+  }
+
+  // Never let a delayed downgrade for a superseded Polar subscription overwrite a newer active/grace one.
   if (
     isDowngrade &&
     existing?.provider === 'polar' &&
-    existing.status === 'active' &&
+    (existing.status === 'active' || existing.status === 'past_due') &&
     existingPaidPeriodValid &&
     existing.provider_subscription_id &&
-    subscriptionId &&
     existing.provider_subscription_id !== subscriptionId
   ) {
     await recordIgnoredEvent()
@@ -651,10 +755,10 @@ export async function handlePolarWebhook(
     const isOlderTimestamp = hasMsPrecision
       ? eventTimeMs < existing.updated_at
       : Math.floor(eventTimeMs / 1000) < Math.floor(existing.updated_at / 1000)
-    const sameSub =
-      !existing.provider_subscription_id ||
-      !subscriptionId ||
+    const hasExactSameSub =
+      Boolean(existing.provider_subscription_id) &&
       existing.provider_subscription_id === subscriptionId
+    const sameSub = !existing.provider_subscription_id || hasExactSameSub
     const isOlderPeriodOnActive =
       sameSub &&
       existing.status === 'active' &&
@@ -662,9 +766,22 @@ export async function handlePolarWebhook(
       existing.current_period_end !== null &&
       rawPeriodEnd !== null &&
       rawPeriodEnd < existing.current_period_end &&
-      eventType !== 'subscription.revoked'
+      !isTerminalRevocation
+    const allowSkewedRevocation = isTerminalRevocation && hasExactSameSub
+    const isSameSecondResurrection =
+      !isTerminalRevocation &&
+      hasExactSameSub &&
+      existing.status === 'canceled' &&
+      mappedStatus !== 'canceled' &&
+      (hasMsPrecision
+        ? eventTimeMs === existing.updated_at
+        : Math.floor(eventTimeMs / 1000) === Math.floor(existing.updated_at / 1000))
 
-    if (isOlderTimestamp || isOlderPeriodOnActive) {
+    if (
+      (isOlderTimestamp && !allowSkewedRevocation) ||
+      isOlderPeriodOnActive ||
+      isSameSecondResurrection
+    ) {
       await recordIgnoredEvent()
       return noStoreJson({ received: true, ignored: true, reason: 'stale_event' })
     }
@@ -693,16 +810,27 @@ export async function handlePolarWebhook(
            status = excluded.status,
            plan = excluded.plan,
            provider = 'polar',
-           provider_customer_id = COALESCE(excluded.provider_customer_id, user_entitlements.provider_customer_id),
-           provider_subscription_id = COALESCE(excluded.provider_subscription_id, user_entitlements.provider_subscription_id),
+           provider_customer_id = CASE
+             WHEN user_entitlements.provider = 'polar'
+             THEN COALESCE(excluded.provider_customer_id, user_entitlements.provider_customer_id)
+             ELSE excluded.provider_customer_id
+           END,
+           provider_subscription_id = CASE
+             WHEN user_entitlements.provider = 'polar'
+             THEN COALESCE(excluded.provider_subscription_id, user_entitlements.provider_subscription_id)
+             ELSE excluded.provider_subscription_id
+           END,
+           original_transaction_id = NULL,
            current_period_end = excluded.current_period_end,
            cancel_at_period_end = excluded.cancel_at_period_end,
-           updated_at = excluded.updated_at
+           updated_at = CASE
+             WHEN user_entitlements.provider = 'polar'
+             THEN MAX(user_entitlements.updated_at, excluded.updated_at)
+             ELSE excluded.updated_at
+           END
          WHERE (
-           user_entitlements.provider IS NULL
-           OR user_entitlements.provider = 'trial'
-           OR (
-             user_entitlements.provider NOT IN ('apple', 'polar', 'trial')
+           (
+             (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
              AND (
                user_entitlements.status != 'active'
                OR (
@@ -710,21 +838,55 @@ export async function handlePolarWebhook(
                  AND user_entitlements.current_period_end <= ?8
                )
              )
+             AND (
+               ?11 = 1
+               OR user_entitlements.status != 'trialing'
+               OR user_entitlements.current_period_end IS NULL
+               OR user_entitlements.current_period_end <= ?8
+             )
+           )
+           OR (
+             user_entitlements.provider = 'trial'
+             AND (
+               ?11 = 1
+               OR user_entitlements.status != 'trialing'
+               OR user_entitlements.current_period_end IS NULL
+               OR user_entitlements.current_period_end <= ?8
+             )
            )
            OR (
              user_entitlements.provider = 'apple'
              AND NOT (
-               user_entitlements.status IN ('active', 'trialing')
+               user_entitlements.status IN ('active', 'trialing', 'past_due')
                AND user_entitlements.current_period_end IS NOT NULL
                AND user_entitlements.current_period_end > ?8
              )
            )
            OR (
              user_entitlements.provider = 'polar'
-             AND user_entitlements.updated_at <= excluded.updated_at
+             AND (
+               (
+                 ?10 = 1
+                 AND user_entitlements.provider_subscription_id IS NOT NULL
+                 AND excluded.provider_subscription_id IS NOT NULL
+                 AND user_entitlements.provider_subscription_id = excluded.provider_subscription_id
+               )
+               OR (
+                 user_entitlements.updated_at <= excluded.updated_at
+                 AND NOT (
+                   ?10 = 0
+                   AND user_entitlements.status = 'canceled'
+                   AND excluded.status != 'canceled'
+                   AND user_entitlements.provider_subscription_id IS NOT NULL
+                   AND excluded.provider_subscription_id IS NOT NULL
+                   AND user_entitlements.provider_subscription_id = excluded.provider_subscription_id
+                   AND user_entitlements.updated_at = excluded.updated_at
+                 )
+               )
+             )
              AND (
                ?9 = 0
-               OR user_entitlements.status != 'active'
+               OR user_entitlements.status NOT IN ('active', 'past_due')
                OR user_entitlements.current_period_end IS NULL
                OR user_entitlements.current_period_end <= ?8
                OR user_entitlements.provider_subscription_id IS NULL
@@ -743,6 +905,8 @@ export async function handlePolarWebhook(
         effectiveEventTimeMs,
         nowMs,
         isDowngrade ? 1 : 0,
+        isTerminalRevocation ? 1 : 0,
+        grantsActiveAccess ? 1 : 0,
       ),
     ])
     upsertChanges = batchResults[1]?.meta.changes ?? 0
@@ -763,6 +927,38 @@ export async function handlePolarWebhook(
   }
 
   return noStoreJson({ received: true })
+}
+
+export async function revokePolarSubscriptionById(
+  env: Env,
+  subscriptionId: string | null,
+): Promise<boolean> {
+  const subId = nonEmptyString(subscriptionId)
+  const accessToken = env.POLAR_ACCESS_TOKEN?.trim()
+  if (!subId || !accessToken) return true
+
+  try {
+    const resp = await fetch(
+      `${getPolarApiBase(env)}/v1/subscriptions/${encodeURIComponent(subId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(POLAR_FETCH_TIMEOUT_MS),
+      },
+    )
+    await resp.body?.cancel().catch(() => undefined)
+    if (resp.ok || resp.status === 404) {
+      return true
+    }
+    console.error(`[polar] failed to revoke subscription ${subId}: HTTP ${resp.status}`)
+    return false
+  } catch (err) {
+    console.error(`[polar] error revoking subscription ${subId}:`, err)
+    return false
+  }
 }
 
 export async function revokePolarSubscriptionForAccountDeletion(
@@ -805,15 +1001,5 @@ export async function revokePolarSubscriptionForAccountDeletion(
     subscriptionId = row.provider_subscription_id
   }
 
-  try {
-    await fetch(`${getPolarApiBase(env)}/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN.trim()}`,
-        Accept: 'application/json',
-      },
-    })
-  } catch {
-    // Best-effort cancellation: never block user-requested account deletion.
-  }
+  await revokePolarSubscriptionById(env, subscriptionId)
 }

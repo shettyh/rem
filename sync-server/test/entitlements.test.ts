@@ -1,7 +1,13 @@
 import { env } from 'cloudflare:test'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { signHs256Jwt } from '../src/auth'
-import { checkSyncEntitlement } from '../src/entitlements'
+import {
+  checkSyncEntitlement,
+  closeUserWebSocketsBestEffort,
+  computeEmailTrialClaimHmac,
+  computeTrialClaimHmac,
+  handleStartTrial,
+} from '../src/entitlements'
 import worker from '../src/index'
 import { isAllowedClientRedirectUri } from '../src/oauth'
 import type { AccountInfo, Env } from '../src/types'
@@ -548,5 +554,239 @@ describe('Unified entitlements and optional 30-day trial', () => {
     expect(
       isAllowedClientRedirectUri('http://127.0.0.1:41234/auth/callback', 'https://rem-sync.shettyh.fyi'),
     ).toBe(true)
+  })
+
+  it('domain-separates trial claim HMACs (keyed & unkeyed) and blocks cross-provider verified-email trial resets', async () => {
+    const keyedEnv: Env = { ...GATED_ENV, TRIAL_HMAC_SECRET: 'hmac-secret-domain-test' }
+    const unkeyedEnv: Env = { ...GATED_ENV, TRIAL_HMAC_SECRET: '', JWT_SECRET: '' }
+
+    // Domain separation between provider:sub and email HMACs in both keyed & unkeyed branches
+    const provKeyed = await computeTrialClaimHmac(keyedEnv, 'google', 'alice@example.com')
+    const emailKeyed = await computeEmailTrialClaimHmac(keyedEnv, 'alice@example.com')
+    expect(provKeyed).not.toBe(emailKeyed)
+    expect(provKeyed).toMatch(/^[0-9a-f]{64}$/)
+
+    const provUnkeyed = await computeTrialClaimHmac(unkeyedEnv, 'google', 'alice@example.com')
+    const emailUnkeyed = await computeEmailTrialClaimHmac(unkeyedEnv, 'alice@example.com')
+    expect(provUnkeyed).not.toBe(emailUnkeyed)
+    expect(provUnkeyed).not.toBe(provKeyed)
+
+    // NFC + trim + lowercase normalization matches decomposed vs precomposed unicode emails
+    const nfcHash = await computeEmailTrialClaimHmac(keyedEnv, '  Caf\u00e9@Example.COM ')
+    const nfdHash = await computeEmailTrialClaimHmac(keyedEnv, 'cafe\u0301@example.com')
+    expect(nfcHash).toBe(nfdHash)
+
+    // Google verified user starts trial
+    const googleToken = await createUser('usr_xprov_google', 'shared-trial@example.com', {
+      emailVerified: 1,
+      provider: 'google',
+      providerSub: 'goog-sub-xprov-1',
+    })
+    const gStart = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${googleToken}` } },
+      GATED_ENV,
+    )
+    expect(gStart.status).toBe(200)
+
+    // Distinct Apple user with SAME verified email (mixed case) is blocked from a second trial
+    const appleToken = await createUser('usr_xprov_apple', 'SHARED-TRIAL@example.com', {
+      emailVerified: 1,
+      provider: 'apple',
+      providerSub: 'apple-sub-xprov-1',
+    })
+    const appleAcct = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${appleToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(appleAcct.entitlement.canStartTrial).toBe(false)
+
+    const aStart = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${appleToken}` } },
+      GATED_ENV,
+    )
+    expect(aStart.status).toBe(409)
+    expect(await aStart.json()).toMatchObject({ error: 'trial_already_used' })
+
+    // Unverified user with the same email does NOT collide on verified-email HMAC
+    const unverifiedToken = await createUser('usr_xprov_unverified', 'shared-trial@example.com', {
+      emailVerified: 0,
+      provider: 'apple',
+      providerSub: 'apple-sub-xprov-unverified',
+    })
+    const unverifiedAcct = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${unverifiedToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(unverifiedAcct.entitlement.canStartTrial).toBe(true)
+  })
+
+  it('rejects pre-0004 expired provider=trial rows (NULL trial_started_at), protects complimentary grants from race, and rethrows transient D1 errors', async () => {
+    const now = Date.now()
+
+    // 1. Pre-0004 expired provider='trial' with trial_started_at = NULL
+    const legacyTrialToken = await createUser('usr_legacy_trial_null', 'legacy-trial@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, current_period_end, cancel_at_period_end, trial_started_at, updated_at
+       ) VALUES ('usr_legacy_trial_null', 'canceled', 'trial_30d', 'trial', ?1, 0, NULL, ?1)`,
+    )
+      .bind(now - 86_400_000)
+      .run()
+
+    const legacyAcct = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${legacyTrialToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(legacyAcct.entitlement).toMatchObject({ state: 'expired', canStartTrial: false })
+
+    const legacyStart = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${legacyTrialToken}` } },
+      GATED_ENV,
+    )
+    expect(legacyStart.status).toBe(409)
+    expect(await legacyStart.json()).toMatchObject({ error: 'trial_already_used' })
+
+    // 2. Concurrent complimentary grant inserted right before db.batch is NOT downgraded and leaves no orphan trial_claims
+    const compUserId = 'usr_comp_race'
+    await createUser(compUserId, 'comp-race@example.com', {
+      provider: 'google',
+      providerSub: 'sub_comp_race_1',
+    })
+    const realDb = TEST_ENV.DB!
+    let injectedGrant = false
+    const racingDb = new Proxy(realDb, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!injectedGrant) {
+              injectedGrant = true
+              await realDb
+                .prepare(
+                  `INSERT INTO user_entitlements(
+                     user_id, status, plan, provider, current_period_end, cancel_at_period_end, trial_started_at, updated_at
+                   ) VALUES (?1, 'active', 'vip_manual', NULL, NULL, 0, NULL, ?2)`,
+                )
+                .bind(compUserId, now)
+                .run()
+            }
+            return target.batch(stmts)
+          }
+        }
+        const val = Reflect.get(target, prop, receiver)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+    const raceResp = await handleStartTrial({ ...GATED_ENV, DB: racingDb }, compUserId, 'jwt', now)
+    expect(raceResp.status).toBe(200)
+    const raceBody = (await raceResp.json()) as AccountInfo
+    expect(raceBody.entitlement).toMatchObject({ state: 'active', plan: 'vip_manual', expiresAt: null })
+
+    const compClaimHmac = await computeTrialClaimHmac(GATED_ENV, 'google', 'sub_comp_race_1')
+    const orphanClaim = await realDb
+      .prepare('SELECT identity_hmac FROM trial_claims WHERE identity_hmac = ?1')
+      .bind(compClaimHmac)
+      .first()
+    expect(orphanClaim).toBeNull()
+
+    // 3. Transient D1 errors in fetchEntitlementRow are rethrown (not silently swallowed as state='none')
+    const brokenDb = new Proxy(realDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('FROM user_entitlements')) {
+              return {
+                bind: () => ({
+                  first: async () => {
+                    throw new Error('D1_ERROR: transient network timeout')
+                  },
+                }),
+              }
+            }
+            return target.prepare(sql)
+          }
+        }
+        const val = Reflect.get(target, prop, receiver)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+    await expect(
+      checkSyncEntitlement({ ...GATED_ENV, DB: brokenDb }, 'usr_trial_1', 'jwt', now),
+    ).rejects.toThrow('transient network timeout')
+
+    // 4. closeUserWebSocketsBestEffort forwards optional familyId when supplied
+    const closeCalls: Array<[string | undefined, string | undefined]> = []
+    const mockNs = {
+      idFromName: (id: string) => id,
+      get: () => ({
+        closeWebSockets: async (reason?: string, familyId?: string) => {
+          closeCalls.push([reason, familyId])
+          return 1
+        },
+      }),
+    } as unknown as Env['USER_SYNC']
+    await closeUserWebSocketsBestEffort({ ...GATED_ENV, USER_SYNC: mockNs }, 'usr_1', 'logout', 'fam_42')
+    await closeUserWebSocketsBestEffort({ ...GATED_ENV, USER_SYNC: mockNs }, 'usr_1', 'entitlement_revoked')
+    expect(closeCalls).toEqual([
+      ['logout', 'fam_42'],
+      ['entitlement_revoked', undefined],
+    ])
+  })
+
+  it('applies migration 0008 hardening tables, indexes, and empty-string original_transaction_id exclusion', async () => {
+    const tables = await TEST_ENV.DB!.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+       AND name IN ('revoked_apple_transaction_ids', 'pending_account_deletions')`,
+    ).all<{ name: string }>()
+    expect(tables.results.map((r) => r.name).sort()).toEqual([
+      'pending_account_deletions',
+      'revoked_apple_transaction_ids',
+    ])
+
+    const indexes = await TEST_ENV.DB!.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'index'
+       AND name IN (
+         'idx_user_entitlements_orig_tx_unique',
+         'idx_user_entitlements_provider_customer',
+         'idx_user_entitlements_provider_sub',
+         'idx_billing_events_processed_at',
+         'idx_pending_account_deletions_next_retry'
+       )`,
+    ).all<{ name: string }>()
+    expect(indexes.results.map((r) => r.name).sort()).toEqual([
+      'idx_billing_events_processed_at',
+      'idx_pending_account_deletions_next_retry',
+      'idx_user_entitlements_orig_tx_unique',
+      'idx_user_entitlements_provider_customer',
+      'idx_user_entitlements_provider_sub',
+    ])
+
+    // Multiple rows with empty-string original_transaction_id do NOT collide under the tightened partial unique index
+    await createUser('usr_empty_tx_1', 'empty1@example.com')
+    await createUser('usr_empty_tx_2', 'empty2@example.com')
+    const now = Date.now()
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(user_id, status, plan, provider, original_transaction_id, updated_at)
+       VALUES ('usr_empty_tx_1', 'canceled', 'premium_yearly', 'apple', '', ?1)`,
+    )
+      .bind(now)
+      .run()
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(user_id, status, plan, provider, original_transaction_id, updated_at)
+       VALUES ('usr_empty_tx_2', 'canceled', 'premium_yearly', 'apple', '', ?1)`,
+    )
+      .bind(now)
+      .run()
   })
 })

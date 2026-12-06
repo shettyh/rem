@@ -2,7 +2,12 @@ import { env } from 'cloudflare:test'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { signHs256Jwt } from '../src/auth'
 import worker from '../src/index'
-import { getPolarApiBase, signPolarWebhook } from '../src/polar'
+import {
+  getPolarApiBase,
+  revokePolarSubscriptionById,
+  signPolarWebhook,
+  verifyPolarWebhookSignature,
+} from '../src/polar'
 import type { AccountInfo, Env } from '../src/types'
 import { applyAllMigrations } from './migrationsHelper'
 
@@ -761,5 +766,199 @@ describe('Polar billing (checkout, portal, webhooks, and account deletion)', () 
     expect(html).toContain('/v1/billing/polar/checkout')
     expect(html).toContain('/v1/billing/polar/portal')
     expect(html).toContain("initialParams.get('billing') === 'success'")
+  })
+
+  it('hardens Polar API base allowlist, webhook config/secret checks, unverified checkout email, status mapping, identity resolution, and revokePolarSubscriptionById', async () => {
+    // 1. getPolarApiBase allows only api.polar.sh & sandbox-api.polar.sh unless ALLOW_UNSAFE_TEST_OVERRIDES='true'
+    expect(getPolarApiBase({ ...POLAR_ENV, POLAR_API_BASE: 'https://api.polar.sh/' })).toBe(
+      'https://api.polar.sh',
+    )
+    expect(getPolarApiBase({ ...POLAR_ENV, POLAR_API_BASE: 'https://sandbox-api.polar.sh///' })).toBe(
+      'https://sandbox-api.polar.sh',
+    )
+    expect(getPolarApiBase({ ...POLAR_ENV, POLAR_API_BASE: 'https://evil.example.com' })).toBe(
+      'https://api.polar.sh',
+    )
+    expect(
+      getPolarApiBase({
+        ...POLAR_ENV,
+        POLAR_API_BASE: 'https://custom-test.example.com/',
+        ALLOW_UNSAFE_TEST_OVERRIDES: 'true',
+      }),
+    ).toBe('https://custom-test.example.com')
+
+    // 2. Empty webhook secret fails closed with missing_webhook_secret
+    expect(await verifyPolarWebhookSignature('   ', new Headers(), '{}')).toEqual({
+      ok: false,
+      error: 'missing_webhook_secret',
+    })
+
+    // 3. handlePolarWebhook fails closed with 503 when POLAR_PRODUCT_ID is unset
+    const noProductEnv: Env = { ...POLAR_ENV, POLAR_PRODUCT_ID: undefined }
+    const noProdResp = await sendSignedPolarWebhook(
+      {
+        type: 'subscription.active',
+        data: { id: 'sub_no_cfg', status: 'active' },
+      },
+      { customEnv: noProductEnv },
+    )
+    expect(noProdResp.status).toBe(503)
+    expect(await noProdResp.json()).toMatchObject({ error: 'polar_webhook_not_configured' })
+
+    // 4. Checkout omits customer_email when email_verified = 0 and sets AbortSignal
+    const now = Date.now()
+    await TEST_ENV.DB!.prepare(
+      'INSERT OR IGNORE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, 0, ?3)',
+    )
+      .bind('usr_polar_unver', 'unverified@example.com', now)
+      .run()
+    const nowSec = Math.floor(now / 1000)
+    const unverToken = await signHs256Jwt(
+      { sub: 'usr_polar_unver', typ: 'access', iat: nowSec, exp: nowSec + 900 },
+      TEST_ENV.JWT_SECRET!,
+    )
+    const chkSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: 'https://sandbox.polar.sh/checkout/chk_u' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    const unverChk = await callWorker('https://sync.example.com/v1/billing/polar/checkout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${unverToken}` },
+    })
+    expect(unverChk.status).toBe(200)
+    const sentUnverBody = JSON.parse(String(chkSpy.mock.calls[0][1]?.body))
+    expect(sentUnverBody.customer_email).toBeUndefined()
+    expect(chkSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal)
+
+    // 5. Missing subscription id ignored
+    const futureEnd = new Date(now + 365 * 86_400_000).toISOString()
+    const missingSubId = await sendSignedPolarWebhook({
+      type: 'subscription.active',
+      data: {
+        id: '   ',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'active',
+        current_period_end: futureEnd,
+        metadata: { user_id: 'usr_polar_unver' },
+      },
+    })
+    expect(missingSubId.status).toBe(200)
+    expect(await missingSubId.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'missing_subscription_id',
+    })
+
+    // 6. Conflicting customer.external_id vs metadata.user_id ignored as user_not_found
+    const conflictA = await createUser('usr_polar_conf_a', 'confa@example.com')
+    await createUser('usr_polar_conf_b', 'confb@example.com')
+    const conflictResp = await sendSignedPolarWebhook({
+      type: 'subscription.active',
+      data: {
+        id: 'sub_conflict_1',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'active',
+        current_period_end: futureEnd,
+        metadata: { user_id: 'usr_polar_conf_a' },
+        customer: { id: 'cust_conf', external_id: 'usr_polar_conf_b' },
+      },
+    })
+    expect(conflictResp.status).toBe(200)
+    expect(await conflictResp.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'user_not_found',
+    })
+
+    // 7. subscription.canceled with status='canceled' and cancel_at_period_end=false (immediate cancel) -> canceled, NOT active
+    //    and non-boolean cancel_at_period_end="false" is treated as false; future ended_at is clamped to nowMs
+    const immResp = await sendSignedPolarWebhook({
+      type: 'subscription.active',
+      data: {
+        id: 'sub_imm_cancel',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'active',
+        customer_id: 'cust_imm',
+        current_period_end: futureEnd,
+        cancel_at_period_end: 'false',
+        customer: { id: 'cust_imm', external_id: 'usr_polar_conf_a' },
+      },
+    })
+    expect(immResp.status).toBe(200)
+    const immAcctBefore = (await (
+      await callWorker('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${conflictA}` },
+      })
+    ).json()) as AccountInfo
+    expect(immAcctBefore.entitlement.cancelAtPeriodEnd).toBe(false)
+
+    // Already-linked provider_subscription_id stays pinned to usr_polar_conf_a even if metadata later names usr_polar_conf_b
+    const pinnedCancel = await sendSignedPolarWebhook({
+      type: 'subscription.canceled',
+      data: {
+        id: 'sub_imm_cancel',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'canceled',
+        customer_id: 'cust_imm',
+        current_period_end: futureEnd,
+        cancel_at_period_end: false,
+        ended_at: null,
+        metadata: { user_id: 'usr_polar_conf_b' },
+      },
+    })
+    expect(pinnedCancel.status).toBe(200)
+    const immAcctAfter = (await (
+      await callWorker('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${conflictA}` },
+      })
+    ).json()) as AccountInfo
+    expect(immAcctAfter.entitlement).toMatchObject({ state: 'expired', syncEnabled: false })
+    expect(immAcctAfter.entitlement.expiresAt!).toBeLessThanOrEqual(Date.now() + 1000)
+
+    // subscription.canceled with unknown status ('paused') -> canceled, never active
+    const unknownCancelUser = await createUser('usr_polar_unk_cancel', 'unkcancel@example.com')
+    await sendSignedPolarWebhook({
+      type: 'subscription.canceled',
+      data: {
+        id: 'sub_unk_cancel',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'paused',
+        current_period_end: futureEnd,
+        cancel_at_period_end: true,
+        ended_at: new Date(now + 60 * 86_400_000).toISOString(),
+        customer: { id: 'cust_unk', external_id: 'usr_polar_unk_cancel' },
+      },
+    })
+    const unkCancelAcct = (await (
+      await callWorker('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${unknownCancelUser}` },
+      })
+    ).json()) as AccountInfo
+    expect(unkCancelAcct.entitlement).toMatchObject({ state: 'expired', syncEnabled: false })
+    expect(unkCancelAcct.entitlement.expiresAt!).toBeLessThanOrEqual(Date.now() + 1000)
+
+    // 8. revokePolarSubscriptionById return semantics and error logging
+    expect(await revokePolarSubscriptionById(POLAR_ENV, null)).toBe(true)
+    expect(await revokePolarSubscriptionById({ ...POLAR_ENV, POLAR_ACCESS_TOKEN: '' }, 'sub_1')).toBe(
+      true,
+    )
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const revSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('server err', { status: 500 }))
+      .mockRejectedValueOnce(new Error('network down'))
+
+    expect(await revokePolarSubscriptionById(POLAR_ENV, 'sub_ok')).toBe(true)
+    expect(revSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal)
+    expect(await revokePolarSubscriptionById(POLAR_ENV, 'sub_404')).toBe(true)
+    expect(errSpy).not.toHaveBeenCalled()
+    expect(await revokePolarSubscriptionById(POLAR_ENV, 'sub_500')).toBe(false)
+    expect(await revokePolarSubscriptionById(POLAR_ENV, 'sub_err')).toBe(false)
+    expect(errSpy).toHaveBeenCalledTimes(2)
   })
 })

@@ -814,13 +814,13 @@ describe('Billing & entitlement state-machine hardening', () => {
       reason: 'superseded_transaction',
     })
 
-    // Older signedDate REFUND on current tx is ignored as stale.
+    // Prior-period REFUND with older signedDate is ignored as stale (while still persisting revocation watermark).
     const staleRefund = await sendAppleWebhook({
       notificationType: 'REFUND',
       signedDate: now - 5000,
       originalTransactionId: 'orig_curr_apple',
       appAccountToken: appleAccountUuid,
-      expiresDate: futureEnd,
+      expiresDate: futureEnd - 30 * DAY_MS,
       revocationDate: now - 5000,
     })
     expect(staleRefund.status).toBe(200)
@@ -829,6 +829,18 @@ describe('Billing & entitlement state-machine hardening', () => {
       ignored: true,
       reason: 'stale_event',
     })
+    const staleRevRow = await TEST_ENV.DB!.prepare(
+      'SELECT revoked_at, reason FROM revoked_apple_transactions WHERE original_transaction_id = ?1',
+    )
+      .bind('orig_curr_apple')
+      .first<{ revoked_at: number; reason: string }>()
+    expect(staleRevRow).toEqual({ revoked_at: now - 5000, reason: 'REFUND' })
+    const staleRevIdCount = await TEST_ENV.DB!.prepare(
+      'SELECT COUNT(*) AS cnt FROM revoked_apple_transaction_ids WHERE original_transaction_id = ?1',
+    )
+      .bind('orig_curr_apple')
+      .first<{ cnt: number }>()
+    expect(staleRevIdCount?.cnt).toBe(1)
 
     // Polar past_due, cancel-at-period-end, AND non-downgrade subscription.active must NOT overwrite active Apple subscription.
     const polarPastDue = await sendPolarWebhook({
@@ -1336,5 +1348,375 @@ describe('Billing & entitlement state-machine hardening', () => {
     const appleClosed = await appleClosedPromise
     expect(appleClosed.code).toBe(4002)
     expect(appleClosed.reason).toBe('entitlement_revoked')
+  })
+
+  it('applies skewed same-period Apple REFUND and Polar subscription.revoked, blocks same-second Polar resurrection, protects trials/grace/complimentary grants, and clears original_transaction_id on apple->polar transition', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const now = nowSec * 1000
+    const futureEnd = now + 365 * DAY_MS
+
+    // 1. Apple same-period REFUND arriving AFTER a slightly newer DID_CHANGE_RENEWAL_STATUS MUST still revoke!
+    const skewAppleUser = makeReversibleUserId(501)
+    const skewAppleToken = await createUser(skewAppleUser, 'skew-apple@example.com')
+    const skewAppleUuid = await deriveAppleAppAccountToken(skewAppleUser)
+    expect(
+      (
+        await sendAppleWebhook({
+          notificationType: 'SUBSCRIBED',
+          signedDate: now - 10_000,
+          originalTransactionId: 'orig_skew_apple',
+          appAccountToken: skewAppleUuid,
+          expiresDate: futureEnd,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await sendAppleWebhook({
+          notificationType: 'DID_CHANGE_RENEWAL_STATUS',
+          subtype: 'AUTO_RENEW_DISABLED',
+          signedDate: now,
+          originalTransactionId: 'orig_skew_apple',
+          appAccountToken: skewAppleUuid,
+          expiresDate: futureEnd,
+          renewal: { autoRenewStatus: 0 },
+        })
+      ).status,
+    ).toBe(200)
+
+    const skewedRefund = await sendAppleWebhook({
+      notificationType: 'REFUND',
+      signedDate: now - 2_000,
+      originalTransactionId: 'orig_skew_apple',
+      appAccountToken: skewAppleUuid,
+      expiresDate: futureEnd,
+      revocationDate: now - 2_000,
+    })
+    expect(skewedRefund.status).toBe(200)
+    expect(await skewedRefund.json()).toEqual({ received: true })
+    expect((await fetchAccount(skewAppleToken)).entitlement).toMatchObject({
+      state: 'expired',
+      syncEnabled: false,
+      provider: 'apple',
+    })
+
+    // Older REVOKE must not overwrite reason of a newer revocation watermark
+    const olderWatermarkRevoke = await sendAppleWebhook({
+      notificationType: 'REVOKE',
+      signedDate: now - 8_000,
+      originalTransactionId: 'orig_skew_apple',
+      appAccountToken: skewAppleUuid,
+      expiresDate: futureEnd - 30 * DAY_MS,
+      revocationDate: now - 8_000,
+    })
+    expect(olderWatermarkRevoke.status).toBe(200)
+    const wmRow = await TEST_ENV.DB!.prepare(
+      'SELECT revoked_at, reason FROM revoked_apple_transactions WHERE original_transaction_id = ?1',
+    )
+      .bind('orig_skew_apple')
+      .first<{ revoked_at: number; reason: string }>()
+    expect(wmRow).toEqual({ revoked_at: now - 2_000, reason: 'REFUND' })
+
+    // 2. Polar subscription.revoked with older modified_at skew on SAME sub revokes & preserves MAX(updated_at);
+    //    same-second subscription.active cannot resurrect it.
+    const skewPolarUser = 'usr_skew_polar'
+    const skewPolarToken = await createUser(skewPolarUser, 'skew-polar@example.com')
+    expect(
+      (
+        await sendPolarWebhook(
+          {
+            type: 'subscription.active',
+            data: {
+              id: 'sub_skew_1',
+              product_id: POLAR_PRODUCT_ID,
+              status: 'active',
+              customer_id: 'cust_skew_1',
+              current_period_end: new Date(futureEnd).toISOString(),
+              modified_at: new Date(now + 2_000).toISOString(),
+              metadata: { user_id: skewPolarUser },
+            },
+          },
+          { timestampSec: nowSec },
+        )
+      ).status,
+    ).toBe(200)
+
+    const skewedPolarRevoke = await sendPolarWebhook(
+      {
+        type: 'subscription.revoked',
+        data: {
+          id: 'sub_skew_1',
+          product_id: POLAR_PRODUCT_ID,
+          status: 'revoked',
+          customer_id: 'cust_skew_1',
+          current_period_end: new Date(futureEnd - 30 * DAY_MS).toISOString(),
+          modified_at: new Date(now - 5_000).toISOString(),
+          ended_at: new Date(now).toISOString(),
+          metadata: { user_id: skewPolarUser },
+        },
+      },
+      { timestampSec: nowSec },
+    )
+    expect(skewedPolarRevoke.status).toBe(200)
+    expect(await skewedPolarRevoke.json()).toEqual({ received: true })
+    expect((await fetchAccount(skewPolarToken)).entitlement).toMatchObject({
+      state: 'expired',
+      syncEnabled: false,
+    })
+    const polarRow = await TEST_ENV.DB!.prepare(
+      'SELECT updated_at FROM user_entitlements WHERE user_id = ?1',
+    )
+      .bind(skewPolarUser)
+      .first<{ updated_at: number }>()
+    expect(polarRow?.updated_at).toBe(now + 2_000)
+
+    // Same-timestamp subscription.active cannot resurrect canceled same subscription
+    const sameTsResurrect = await sendPolarWebhook(
+      {
+        type: 'subscription.active',
+        data: {
+          id: 'sub_skew_1',
+          product_id: POLAR_PRODUCT_ID,
+          status: 'active',
+          customer_id: 'cust_skew_1',
+          current_period_end: new Date(futureEnd).toISOString(),
+          modified_at: new Date(now + 2_000).toISOString(),
+          metadata: { user_id: skewPolarUser },
+        },
+      },
+      { timestampSec: nowSec },
+    )
+    expect(sameTsResurrect.status).toBe(200)
+    expect(await sameTsResurrect.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'stale_event',
+    })
+    expect((await fetchAccount(skewPolarToken)).entitlement.state).toBe('expired')
+
+    // 3. Active free trial is protected from downgrade/terminal Polar & Apple webhooks
+    const trialUser = makeReversibleUserId(502)
+    const trialToken = await createUser(trialUser, 'trial-protect@example.com')
+    const trialUuid = await deriveAppleAppAccountToken(trialUser)
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/trial/start',
+          { method: 'POST', headers: { Authorization: `Bearer ${trialToken}` } },
+          billingEnv,
+        )
+      ).status,
+    ).toBe(200)
+
+    const polarDowngradeTrial = await sendPolarWebhook({
+      type: 'subscription.revoked',
+      data: {
+        id: 'sub_old_trial',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'revoked',
+        current_period_end: new Date(now - 1000).toISOString(),
+        metadata: { user_id: trialUser },
+      },
+    })
+    expect(await polarDowngradeTrial.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'active_trial',
+    })
+
+    const appleDowngradeTrial = await sendAppleWebhook({
+      notificationType: 'EXPIRED',
+      signedDate: now,
+      originalTransactionId: 'orig_old_trial',
+      appAccountToken: trialUuid,
+      expiresDate: now - 1000,
+    })
+    expect(await appleDowngradeTrial.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'active_trial',
+    })
+    expect((await fetchAccount(trialToken)).entitlement).toMatchObject({
+      state: 'trialing',
+      provider: 'trial',
+      syncEnabled: true,
+    })
+
+    // 4. Cross-provider past_due grace & provider=NULL active complimentary grant are protected
+    const appleGraceUser = makeReversibleUserId(503)
+    await createUser(appleGraceUser, 'apple-grace@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(user_id, status, plan, provider, current_period_end, original_transaction_id, updated_at)
+       VALUES (?1, 'past_due', 'premium_yearly', 'apple', ?2, 'orig_grace_a', ?3)`,
+    )
+      .bind(appleGraceUser, now + 5 * DAY_MS, now)
+      .run()
+    expect(
+      await (
+        await sendPolarWebhook({
+          type: 'subscription.active',
+          data: {
+            id: 'sub_over_apple_grace',
+            product_id: POLAR_PRODUCT_ID,
+            status: 'active',
+            current_period_end: new Date(futureEnd).toISOString(),
+            metadata: { user_id: appleGraceUser },
+          },
+        })
+      ).json(),
+    ).toEqual({ received: true, ignored: true, reason: 'active_apple_subscription' })
+
+    const compUser = makeReversibleUserId(504)
+    const compUuid = await deriveAppleAppAccountToken(compUser)
+    await createUser(compUser, 'comp-null-prov@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(user_id, status, plan, provider, current_period_end, updated_at)
+       VALUES (?1, 'active', 'vip', NULL, NULL, ?2)`,
+    )
+      .bind(compUser, now)
+      .run()
+    expect(
+      await (
+        await sendPolarWebhook({
+          type: 'subscription.active',
+          data: {
+            id: 'sub_over_comp',
+            product_id: POLAR_PRODUCT_ID,
+            status: 'active',
+            current_period_end: new Date(futureEnd).toISOString(),
+            metadata: { user_id: compUser },
+          },
+        })
+      ).json(),
+    ).toEqual({ received: true, ignored: true, reason: 'active_complimentary_subscription' })
+    expect(
+      await (
+        await sendAppleWebhook({
+          notificationType: 'SUBSCRIBED',
+          signedDate: now,
+          originalTransactionId: 'orig_over_comp',
+          appAccountToken: compUuid,
+          expiresDate: futureEnd,
+        })
+      ).json(),
+    ).toEqual({ received: true, ignored: true, reason: 'active_complimentary_subscription' })
+
+    // 5. Transitioning expired Apple -> active Polar clears original_transaction_id and does not leak Apple customer token
+    const switchUser = 'usr_apple_to_polar'
+    await createUser(switchUser, 'a2p@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, original_transaction_id, updated_at
+       ) VALUES (?1, 'canceled', 'premium_yearly', 'apple', 'apple-cust-uuid', 'orig_a2p', ?2, 'orig_a2p', ?2)`,
+    )
+      .bind(switchUser, now - DAY_MS)
+      .run()
+    expect(
+      (
+        await sendPolarWebhook({
+          type: 'subscription.active',
+          data: {
+            id: 'sub_a2p_new',
+            product_id: POLAR_PRODUCT_ID,
+            status: 'active',
+            current_period_end: new Date(futureEnd).toISOString(),
+            metadata: { user_id: switchUser },
+          },
+        })
+      ).status,
+    ).toBe(200)
+    const switchedRow = await TEST_ENV.DB!.prepare(
+      `SELECT provider, provider_customer_id, provider_subscription_id, original_transaction_id
+       FROM user_entitlements WHERE user_id = ?1`,
+    )
+      .bind(switchUser)
+      .first()
+    expect(switchedRow).toEqual({
+      provider: 'polar',
+      provider_customer_id: null,
+      provider_subscription_id: 'sub_a2p_new',
+      original_transaction_id: null,
+    })
+
+    // 6. Atomic INSERT ... SELECT ... WHERE NOT EXISTS blocks /verify when REFUND races between pre-check and INSERT
+    const raceUser = 'usr_verify_refund_race'
+    const raceToken = await createUser(raceUser, 'vrr@example.com')
+    const raceUuid = await deriveAppleAppAccountToken(raceUser)
+    const raceJws = await signTestAppleJws(pki, {
+      transactionId: 'tx_vrr_1',
+      originalTransactionId: 'orig_vrr_1',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: raceUuid,
+      expiresDate: futureEnd,
+      signedDate: now,
+    })
+    const realDb = TEST_ENV.DB!
+    let injectedRevoke = false
+    const raceDb = new Proxy(realDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            const stmt = target.prepare(sql)
+            if (sql.includes('INSERT INTO user_entitlements') && sql.includes('WHERE NOT EXISTS')) {
+              return new Proxy(stmt, {
+                get(sTarget, sProp, sReceiver) {
+                  if (sProp === 'bind') {
+                    return (...args: unknown[]) => {
+                      const bound = sTarget.bind(...args)
+                      return new Proxy(bound, {
+                        get(bTarget, bProp, bReceiver) {
+                          if (bProp === 'run') {
+                            return async () => {
+                              if (!injectedRevoke) {
+                                injectedRevoke = true
+                                await realDb
+                                  .prepare(
+                                    `INSERT INTO revoked_apple_transactions(original_transaction_id, revoked_at, reason)
+                                     VALUES ('orig_vrr_1', ?1, 'REFUND')`,
+                                  )
+                                  .bind(now)
+                                  .run()
+                              }
+                              return bTarget.run()
+                            }
+                          }
+                          const bv = Reflect.get(bTarget, bProp, bReceiver)
+                          return typeof bv === 'function' ? bv.bind(bTarget) : bv
+                        },
+                      })
+                    }
+                  }
+                  const sv = Reflect.get(sTarget, sProp, sReceiver)
+                  return typeof sv === 'function' ? sv.bind(sTarget) : sv
+                },
+              })
+            }
+            return stmt
+          }
+        }
+        const val = Reflect.get(target, prop, receiver)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+    const raceResp = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${raceToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: raceJws }),
+      },
+      { ...billingEnv, DB: raceDb },
+    )
+    expect(raceResp.status).toBe(403)
+    expect(await raceResp.json()).toMatchObject({ error: 'transaction_revoked' })
+    expect(
+      await realDb
+        .prepare('SELECT user_id FROM user_entitlements WHERE user_id = ?1')
+        .bind(raceUser)
+        .first(),
+    ).toBeNull()
   })
 })

@@ -1101,6 +1101,8 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     ])
     const statuses = [r1.status, r2.status].sort((a, b) => a - b)
     expect(statuses).toEqual([200, 409])
+    const conflictResp = r1.status === 409 ? r1 : r2
+    expect(await conflictResp.json()).toMatchObject({ error: 'apple_transaction_already_linked' })
 
     const linkedRows = await TEST_ENV.DB!.prepare(
       'SELECT user_id FROM user_entitlements WHERE original_transaction_id = ?1',
@@ -1189,7 +1191,7 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
       reason: 'app_apple_id_mismatch',
     })
 
-    // Expired cert with backdated signedDate (> 24h ago) rejected on webhook with 401
+    // Expired cert with backdated signedDate (> 8d ago) rejected on webhook with 401
     const expiredPki = await createTestPki({
       leafNotBeforeMs: now - 90 * DAY_MS,
       leafNotAfterMs: now - 5 * DAY_MS,
@@ -1613,5 +1615,745 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     expect(supportHtml).not.toContain('/premium')
     expect(supportHtml).not.toContain('/cloud')
     expect(supportHtml).not.toMatch(/polar/i)
+  })
+
+  it('accepts 6-day-old ASN v2 retries within 8-day window, fails closed on malformed APPLE_APP_ID, and validates webhook originalTransactionId & renewalInfo match', async () => {
+    const raw16 = new Uint8Array([
+      0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x11, 0x22,
+      0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x02,
+    ])
+    const userId = `usr_${encodeBase64Url(raw16)}`
+    await createUser(userId, 'retry-window@example.com')
+    const appAccountToken = await deriveAppleAppAccountToken(userId)
+    const appleEnv = makeAppleEnv(pki)
+    const now = Date.now()
+
+    // Malformed APPLE_APP_ID (e.g. "id123") fails closed with 503
+    const badAppIdResp = await callWorker(
+      'https://sync.example.com/v1/webhooks/apple',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedPayload: 'a.b.c' }),
+      },
+      makeAppleEnv(pki, { APPLE_APP_ID: 'id6740123456' }),
+    )
+    expect(badAppIdResp.status).toBe(503)
+    expect(await badAppIdResp.json()).toMatchObject({ error: 'apple_webhook_not_configured' })
+
+    // 6-day-old retry (144h, inside Apple's 157h retry window / 8-day cap) is accepted
+    const retrySignedDate = now - 6 * DAY_MS
+    const retryTx = await signTestAppleJws(pki, {
+      transactionId: 'tx_retry_6d',
+      originalTransactionId: 'orig_retry_6d',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken,
+      expiresDate: now + 359 * DAY_MS,
+      signedDate: retrySignedDate,
+    })
+    const retryOuter = await signTestAppleJws(pki, {
+      notificationType: 'SUBSCRIBED',
+      notificationUUID: 'notif_retry_6d',
+      version: '2.0',
+      signedDate: retrySignedDate,
+      data: {
+        bundleId: 'com.shettyh.rem',
+        environment: 'Production',
+        signedTransactionInfo: retryTx,
+      },
+    })
+    const retryResp = await callWorker(
+      'https://sync.example.com/v1/webhooks/apple',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedPayload: retryOuter }),
+      },
+      appleEnv,
+    )
+    expect(retryResp.status).toBe(200)
+    expect(await retryResp.json()).toEqual({ received: true })
+
+    // 9-day-old webhook rejected with 401 jws_signed_date_too_old
+    const oldOuter = await signTestAppleJws(pki, {
+      notificationType: 'TEST',
+      notificationUUID: 'notif_retry_9d',
+      version: '2.0',
+      signedDate: now - 9 * DAY_MS,
+    })
+    const oldResp = await callWorker(
+      'https://sync.example.com/v1/webhooks/apple',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedPayload: oldOuter }),
+      },
+      appleEnv,
+    )
+    expect(oldResp.status).toBe(401)
+    expect(await oldResp.json()).toMatchObject({ error: 'jws_signed_date_too_old' })
+
+    // Missing originalTransactionId on webhook returns 400
+    const noOrigTx = await signTestAppleJws(pki, {
+      transactionId: 'tx_no_orig',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      expiresDate: now + 30 * DAY_MS,
+      signedDate: now,
+    })
+    const noOrigOuter = await signTestAppleJws(pki, {
+      notificationType: 'SUBSCRIBED',
+      notificationUUID: 'notif_no_orig',
+      version: '2.0',
+      signedDate: now,
+      data: {
+        bundleId: 'com.shettyh.rem',
+        environment: 'Production',
+        signedTransactionInfo: noOrigTx,
+      },
+    })
+    const noOrigResp = await callWorker(
+      'https://sync.example.com/v1/webhooks/apple',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedPayload: noOrigOuter }),
+      },
+      appleEnv,
+    )
+    expect(noOrigResp.status).toBe(400)
+    expect(await noOrigResp.json()).toMatchObject({ error: 'missing_original_transaction_id' })
+
+    // Mismatched signedRenewalInfo.originalTransactionId returns 400
+    const goodTx = await signTestAppleJws(pki, {
+      transactionId: 'tx_ren_mm',
+      originalTransactionId: 'orig_ren_a',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      expiresDate: now + 30 * DAY_MS,
+      signedDate: now,
+    })
+    const mismatchedRenewal = await signTestAppleJws(pki, {
+      originalTransactionId: 'orig_ren_b',
+      autoRenewStatus: 0,
+      signedDate: now,
+    })
+    const mmOuter = await signTestAppleJws(pki, {
+      notificationType: 'DID_CHANGE_RENEWAL_STATUS',
+      notificationUUID: 'notif_ren_mm',
+      version: '2.0',
+      signedDate: now,
+      data: {
+        bundleId: 'com.shettyh.rem',
+        environment: 'Production',
+        signedTransactionInfo: goodTx,
+        signedRenewalInfo: mismatchedRenewal,
+      },
+    })
+    const mmResp = await callWorker(
+      'https://sync.example.com/v1/webhooks/apple',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedPayload: mmOuter }),
+      },
+      appleEnv,
+    )
+    expect(mmResp.status).toBe(400)
+    expect(await mmResp.json()).toMatchObject({ error: 'renewal_info_transaction_mismatch' })
+  })
+
+  it('permits post-deletion Restore Purchases, guards stale expired/revoked /verify, protects Polar/complimentary rows, and rejects exact refunded transactionId', async () => {
+    const appleEnv = makeAppleEnv(pki)
+    const now = Date.now()
+    const futureEnd = now + 365 * DAY_MS
+
+    // 1. Reversible user A owns an unlinked transaction; while A exists, B is rejected (403).
+    //    After A deletes their account, B can restore the paid transaction cleanly (200).
+    const rawA = new Uint8Array([
+      0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x41, 0x38,
+      0x91, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+    ])
+    const userA = `usr_${encodeBase64Url(rawA)}`
+    const tokenA = await createUser(userA, 'restore-a@example.com')
+    const tokenAUuid = await deriveAppleAppAccountToken(userA)
+    const userB = 'usr_restore_target_b'
+    const tokenB = await createUser(userB, 'restore-b@example.com')
+
+    const restoreJws = await signTestAppleJws(pki, {
+      transactionId: 'tx_restore_1',
+      originalTransactionId: 'orig_restore_1',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: tokenAUuid,
+      expiresDate: futureEnd,
+      signedDate: now - 5_000,
+    })
+
+    const hijackBeforeDelete = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: restoreJws }),
+      },
+      appleEnv,
+    )
+    expect(hijackBeforeDelete.status).toBe(403)
+    expect(await hijackBeforeDelete.json()).toMatchObject({ error: 'app_account_token_mismatch' })
+
+    // Verify on A, then delete A
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/billing/apple/verify',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ signedTransactionInfo: restoreJws }),
+          },
+          appleEnv,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/account',
+          { method: 'DELETE', headers: { Authorization: `Bearer ${tokenA}` } },
+          appleEnv,
+        )
+      ).status,
+    ).toBe(200)
+
+    const restoreAfterDelete = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: restoreJws }),
+      },
+      appleEnv,
+    )
+    expect(restoreAfterDelete.status).toBe(200)
+    expect(((await restoreAfterDelete.json()) as AccountInfo).entitlement).toMatchObject({
+      state: 'active',
+      provider: 'apple',
+      syncEnabled: true,
+    })
+
+    // 2. Exact refunded transactionId is rejected even when a replayed JWS carries a slightly newer signedDate
+    const refundTx = await signTestAppleJws(pki, {
+      transactionId: 'tx_restore_1',
+      originalTransactionId: 'orig_restore_1',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: tokenAUuid,
+      expiresDate: futureEnd,
+      revocationDate: now,
+      signedDate: now,
+    })
+    const refundNotif = await signTestAppleJws(pki, {
+      notificationType: 'REFUND',
+      notificationUUID: 'notif_restore_refund_1',
+      version: '2.0',
+      signedDate: now,
+      data: {
+        bundleId: 'com.shettyh.rem',
+        environment: 'Production',
+        signedTransactionInfo: refundTx,
+      },
+    })
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/webhooks/apple',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ signedPayload: refundNotif }),
+          },
+          appleEnv,
+        )
+      ).status,
+    ).toBe(200)
+
+    const sameTxIdNewerSigned = await signTestAppleJws(pki, {
+      transactionId: 'tx_restore_1',
+      originalTransactionId: 'orig_restore_1',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: await deriveAppleAppAccountToken(userB),
+      expiresDate: futureEnd,
+      signedDate: now + 5_000,
+    })
+    const blockedSameTxId = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: sameTxIdNewerSigned }),
+      },
+      appleEnv,
+    )
+    expect(blockedSameTxId.status).toBe(403)
+    expect(await blockedSameTxId.json()).toMatchObject({ error: 'transaction_revoked' })
+
+    // Stale REFUND_REVERSED (older than revoked_at) cannot clear the newer refund watermark
+    const staleRevTx = await signTestAppleJws(pki, {
+      transactionId: 'tx_restore_1',
+      originalTransactionId: 'orig_restore_1',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      expiresDate: futureEnd,
+      signedDate: now - 10_000,
+    })
+    const staleRevOuter = await signTestAppleJws(pki, {
+      notificationType: 'REFUND_REVERSED',
+      notificationUUID: 'notif_stale_rev_rev',
+      version: '2.0',
+      signedDate: now - 10_000,
+      data: {
+        bundleId: 'com.shettyh.rem',
+        environment: 'Production',
+        signedTransactionInfo: staleRevTx,
+      },
+    })
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/webhooks/apple',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ signedPayload: staleRevOuter }),
+          },
+          appleEnv,
+        )
+      ).status,
+    ).toBe(200)
+    const stillRevokedRow = await TEST_ENV.DB!.prepare(
+      'SELECT revoked_at FROM revoked_apple_transactions WHERE original_transaction_id = ?1',
+    )
+      .bind('orig_restore_1')
+      .first<{ revoked_at: number }>()
+    expect(stillRevokedRow?.revoked_at).toBe(now)
+
+    // 3. Stale expired & revoked Year-1 JWS on /verify must NOT wipe past_due grace, Year-2 renewal, or Polar row
+    const yr2User = 'usr_apple_yr2'
+    const yr2Token = await createUser(yr2User, 'yr2@example.com')
+    const yr2Uuid = await deriveAppleAppAccountToken(yr2User)
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, cancel_at_period_end, original_transaction_id, updated_at
+       ) VALUES (?1, 'past_due', 'premium_yearly', 'apple', ?2, 'orig_yr2', ?3, 0, 'orig_yr2', ?4)`,
+    )
+      .bind(yr2User, yr2Uuid, now + 7 * DAY_MS, now)
+      .run()
+
+    const staleExpiredYr1 = await signTestAppleJws(pki, {
+      transactionId: 'tx_yr1_exp',
+      originalTransactionId: 'orig_yr2',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: yr2Uuid,
+      expiresDate: now - 10_000,
+      signedDate: now - 10_000,
+    })
+    const expResp = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${yr2Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: staleExpiredYr1 }),
+      },
+      appleEnv,
+    )
+    expect(expResp.status).toBe(400)
+    expect(await expResp.json()).toMatchObject({ error: 'transaction_expired' })
+
+    const graceAfter = await TEST_ENV.DB!.prepare(
+      'SELECT status, current_period_end, updated_at FROM user_entitlements WHERE user_id = ?1',
+    )
+      .bind(yr2User)
+      .first<{ status: string; current_period_end: number; updated_at: number }>()
+    expect(graceAfter).toEqual({
+      status: 'past_due',
+      current_period_end: now + 7 * DAY_MS,
+      updated_at: now,
+    })
+
+    // Older revoked Year-1 JWS also preserves newer Year-2 active row
+    await TEST_ENV.DB!.prepare(
+      `UPDATE user_entitlements SET status = 'active', current_period_end = ?2, updated_at = ?3 WHERE user_id = ?1`,
+    )
+      .bind(yr2User, now + 365 * DAY_MS, now)
+      .run()
+    const staleRevokedYr1 = await signTestAppleJws(pki, {
+      transactionId: 'tx_yr1_rev',
+      originalTransactionId: 'orig_yr2',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      appAccountToken: yr2Uuid,
+      expiresDate: now - 5000,
+      revocationDate: now - 60_000,
+      signedDate: now - 60_000,
+    })
+    const staleRevResp = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${yr2Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: staleRevokedYr1 }),
+      },
+      appleEnv,
+    )
+    expect(staleRevResp.status).toBe(403)
+    const yr2RowAfter = await TEST_ENV.DB!.prepare(
+      'SELECT status, current_period_end, updated_at FROM user_entitlements WHERE user_id = ?1',
+    )
+      .bind(yr2User)
+      .first<{ status: string; current_period_end: number; updated_at: number }>()
+    expect(yr2RowAfter).toEqual({
+      status: 'active',
+      current_period_end: now + 365 * DAY_MS,
+      updated_at: now,
+    })
+
+    // 4. Active/past_due Polar row & active complimentary (provider=NULL) row protected from /verify clobbering
+    const polarUser = 'usr_verify_polar_guard'
+    const polarToken = await createUser(polarUser, 'vpg@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, original_transaction_id, updated_at
+       ) VALUES (?1, 'past_due', 'premium_yearly', 'polar', 'cus_vpg', 'sub_vpg', ?2, 'orig_vpg_legacy', ?3)`,
+    )
+      .bind(polarUser, now + 5 * DAY_MS, now)
+      .run()
+
+    // Expired Apple JWS carrying legacy original_transaction_id must NOT mutate provider='polar' row
+    const polarLegacyExp = await signTestAppleJws(pki, {
+      transactionId: 'tx_vpg_exp',
+      originalTransactionId: 'orig_vpg_legacy',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      expiresDate: now - 1000,
+      signedDate: now + 1000,
+    })
+    expect(
+      (
+        await callWorker(
+          'https://sync.example.com/v1/billing/apple/verify',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${polarToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ signedTransactionInfo: polarLegacyExp }),
+          },
+          appleEnv,
+        )
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await TEST_ENV.DB!.prepare(
+          'SELECT provider, status FROM user_entitlements WHERE user_id = ?1',
+        )
+          .bind(polarUser)
+          .first()
+      ),
+    ).toEqual({ provider: 'polar', status: 'past_due' })
+
+    const activeOverPolar = await signTestAppleJws(pki, {
+      transactionId: 'tx_vpg_new',
+      originalTransactionId: 'orig_vpg_new',
+      bundleId: 'com.shettyh.rem',
+      productId: 'com.shettyh.rem.premium.yearly',
+      environment: 'Production',
+      expiresDate: futureEnd,
+      signedDate: now + 2000,
+    })
+    const polarGuardResp = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${polarToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: activeOverPolar }),
+      },
+      appleEnv,
+    )
+    expect(polarGuardResp.status).toBe(409)
+    expect(await polarGuardResp.json()).toMatchObject({ error: 'already_subscribed_polar' })
+
+    const compUser = 'usr_verify_comp_guard'
+    const compToken = await createUser(compUser, 'vcg@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(user_id, status, plan, provider, current_period_end, updated_at)
+       VALUES (?1, 'active', 'vip', NULL, NULL, ?2)`,
+    )
+      .bind(compUser, now)
+      .run()
+    const compGuardResp = await callWorker(
+      'https://sync.example.com/v1/billing/apple/verify',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${compToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signedTransactionInfo: activeOverPolar }),
+      },
+      appleEnv,
+    )
+    expect(compGuardResp.status).toBe(409)
+    expect(await compGuardResp.json()).toMatchObject({ error: 'already_subscribed' })
+  })
+
+  it('enforces strict X.509 DER checks (sigAlg match, RFC 5758 params, critical extensions, VLQ/BigInt OIDs, calendar dates, unused KU bits, negative ECDSA sig, 2-cert ordering)', async () => {
+    const now = Date.now()
+    const payload = { originalTransactionId: 'orig_x509', signedDate: now }
+
+    // Helper to build a custom leaf signed by pki.intermediateKeyPair
+    const leafKp = (await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    )) as CryptoKeyPair
+    const leafSpki = new Uint8Array(
+      (await crypto.subtle.exportKey('spki', leafKp.publicKey)) as ArrayBuffer,
+    )
+    const signLeafJws = async (leafDer: Uint8Array, omitRoot = false): Promise<string> => {
+      const x5c = omitRoot
+        ? [encodeBase64Std(leafDer), pki.intermediateDerB64]
+        : [encodeBase64Std(leafDer), pki.intermediateDerB64, pki.rootDerB64]
+      const h = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify({ alg: 'ES256', x5c })))
+      const p = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify(payload)))
+      const sig = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          leafKp.privateKey,
+          TEXT_ENCODER.encode(`${h}.${p}`),
+        ),
+      )
+      return `${h}.${p}.${encodeBase64Url(sig)}`
+    }
+
+    const baseExts = [
+      derSeq(derOid('2.5.29.19'), derTlv(0x01, new Uint8Array([0xff])), derTlv(0x04, derSeq())),
+      derKeyUsageExtension({ digitalSignature: true }),
+      derMarkerExtension(OID_APPLE_APP_STORE_LEAF),
+    ]
+    const buildCustomLeaf = async (opts: {
+      tbsSigAlg?: Uint8Array
+      outerSigAlg?: Uint8Array
+      validity?: Uint8Array
+      exts?: Uint8Array[]
+      derSigOverride?: Uint8Array
+    }): Promise<Uint8Array> => {
+      const ecdsa256 = derSeq(derOid('1.2.840.10045.4.3.2'))
+      const tbs = derSeq(
+        derTlv(0xa0, derInt(new Uint8Array([0x02]))),
+        derInt(new Uint8Array([0x09])),
+        opts.tbsSigAlg ?? ecdsa256,
+        derCnName('Test Apple WWDR CA - G6'),
+        opts.validity ?? derSeq(derGeneralizedTime(now - DAY_MS), derGeneralizedTime(now + DAY_MS)),
+        derCnName('Custom Leaf'),
+        leafSpki,
+        derTlv(0xa3, derSeq(...(opts.exts ?? baseExts))),
+      )
+      const rawSig = new Uint8Array(
+        await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pki.intermediateKeyPair.privateKey, tbs),
+      )
+      return derSeq(
+        tbs,
+        opts.outerSigAlg ?? ecdsa256,
+        derBitString(opts.derSigOverride ?? p1363ToDerEcdsa(rawSig)),
+      )
+    }
+
+    // 1. Large arc-2 VLQ OID (2.999.1 -> sub0=1079 -> 0x88 0x37) & 128-bit UUID OID (2.25.<big>) accepted when non-critical
+    const arc2OidNode = derTlv(0x06, new Uint8Array([0x88, 0x37, 0x01]))
+    const uuidOidNode = derTlv(
+      0x06,
+      new Uint8Array([
+        0x69, // 2*40 + 25 = 105
+        0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, // > Number.MAX_SAFE_INTEGER
+      ]),
+    )
+    const knownCritEku = derSeq(
+      derOid('2.5.29.37'),
+      derTlv(0x01, new Uint8Array([0xff])),
+      derTlv(0x04, derSeq(derOid('1.3.6.1.5.5.7.3.3'))),
+    )
+    const validBigOidLeaf = await buildCustomLeaf({
+      exts: [
+        ...baseExts,
+        derSeq(arc2OidNode, derTlv(0x04, new Uint8Array([0x05, 0x00]))),
+        derSeq(uuidOidNode, derTlv(0x04, new Uint8Array([0x05, 0x00]))),
+        knownCritEku,
+      ],
+    })
+    expect(
+      (await verifyAppleJws(await signLeafJws(validBigOidLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      })).ok,
+    ).toBe(true)
+
+    // 2. Non-canonical OID with leading 0x80 rejected
+    const badOidLeaf = await buildCustomLeaf({
+      exts: [
+        ...baseExts,
+        derSeq(derTlv(0x06, new Uint8Array([0x55, 0x80, 0x01])), derTlv(0x04, new Uint8Array([0x05, 0x00]))),
+      ],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(badOidLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 3. Unknown critical extension rejected
+    const unknownCritLeaf = await buildCustomLeaf({
+      exts: [
+        ...baseExts,
+        derSeq(derOid('1.2.3.4.5.99'), derTlv(0x01, new Uint8Array([0xff])), derTlv(0x04, new Uint8Array([0x05, 0x00]))),
+      ],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(unknownCritLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 4. Non-BOOLEAN extFields[1] in 3-field extension rejected
+    const badCritTagLeaf = await buildCustomLeaf({
+      exts: [
+        ...baseExts,
+        derSeq(derOid('1.2.3.4.5.98'), derTlv(0x02, new Uint8Array([0x01])), derTlv(0x04, new Uint8Array([0x05, 0x00]))),
+      ],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(badCritTagLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 5. Outer vs TBS signatureAlgorithm mismatch rejected
+    const mismatchSigAlgLeaf = await buildCustomLeaf({
+      tbsSigAlg: derSeq(derOid('1.2.840.10045.4.3.2')),
+      outerSigAlg: derSeq(derOid('1.2.840.10045.4.3.3')),
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(mismatchSigAlgLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 6. ECDSA signatureAlgorithm with trailing NULL parameter (violates RFC 5758 §3.2) rejected
+    const ecdsaWithNull = derSeq(derOid('1.2.840.10045.4.3.2'), new Uint8Array([0x05, 0x00]))
+    const nullParamLeaf = await buildCustomLeaf({
+      tbsSigAlg: ecdsaWithNull,
+      outerSigAlg: ecdsaWithNull,
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(nullParamLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 7. Out-of-range calendar date (Feb 30) rejected
+    const badDateLeaf = await buildCustomLeaf({
+      validity: derSeq(
+        derTlv(0x18, TEXT_ENCODER.encode('20260230000000Z')),
+        derGeneralizedTime(now + DAY_MS),
+      ),
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(badDateLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 8. Non-zero unused bits in KeyUsage rejected
+    const badKuLeaf = await buildCustomLeaf({
+      exts: [
+        baseExts[0],
+        derSeq(
+          derOid('2.5.29.15'),
+          derTlv(0x01, new Uint8Array([0xff])),
+          derTlv(0x04, derBitString(new Uint8Array([0x81]), 1)),
+        ),
+        baseExts[2],
+      ],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(badKuLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 9. Negative DER ECDSA signature integer rejected
+    const negSigLeaf = await buildCustomLeaf({
+      derSigOverride: derSeq(derTlv(0x02, new Uint8Array([0x80, 0x01])), derTlv(0x02, new Uint8Array([0x01]))),
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(negSigLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'x5c_chain_signature_invalid' })
+
+    // 10. Non-minimal DER long-form length (0x81 0x02) & high-tag form (0x1f) rejected
+    const nonMinimalLenLeaf = await buildCustomLeaf({
+      exts: [
+        ...baseExts,
+        derSeq(derOid('1.2.3.4.5.97'), new Uint8Array([0x04, 0x81, 0x02, 0x05, 0x00])),
+      ],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(nonMinimalLenLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    const highTagLeaf = await buildCustomLeaf({
+      exts: [...baseExts, new Uint8Array([0x1f, 0x20, 0x00])],
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(highTagLeaf), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'invalid_x5c_certificate' })
+
+    // 11. 2-cert chain runs cheap leaf OID check BEFORE verifying intermediate/root signatures
+    const noOidLeaf = await buildCustomLeaf({
+      exts: [baseExts[0], baseExts[1]],
+      derSigOverride: derSeq(derTlv(0x02, new Uint8Array([0x01])), derTlv(0x02, new Uint8Array([0x01]))),
+    })
+    expect(
+      await verifyAppleJws(await signLeafJws(noOidLeaf, true), undefined, {
+        trustedRootsDer: [pki.rootDer],
+        nowMs: now,
+      }),
+    ).toEqual({ ok: false, error: 'x5c_missing_apple_leaf_oid' })
   })
 })

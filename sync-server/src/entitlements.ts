@@ -41,12 +41,13 @@ function bytesToHex(bytes: Uint8Array): string {
   return hex
 }
 
-async function computeTrialClaimHmac(
-  env: Env,
-  provider: string,
-  providerSub: string,
-): Promise<string> {
-  const message = `${provider}:${providerSub}`
+function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : ''
+  return msg.includes('no such column') || msg.includes('no such table')
+}
+
+async function computeDomainHmacHex(env: Env, domainMessage: string): Promise<string> {
+  const encoded = TEXT_ENCODER.encode(domainMessage)
   const secret = env.TRIAL_HMAC_SECRET?.trim() || env.JWT_SECRET?.trim() || ''
   if (secret.length > 0) {
     const key = await crypto.subtle.importKey(
@@ -56,14 +57,27 @@ async function computeTrialClaimHmac(
       false,
       ['sign'],
     )
-    const mac = await crypto.subtle.sign('HMAC', key, TEXT_ENCODER.encode(message))
+    const mac = await crypto.subtle.sign('HMAC', key, encoded)
     return bytesToHex(new Uint8Array(mac))
   }
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    TEXT_ENCODER.encode(`rem:trial-claim:v1:${message}`),
-  )
+  const digest = await crypto.subtle.digest('SHA-256', encoded)
   return bytesToHex(new Uint8Array(digest))
+}
+
+export async function computeTrialClaimHmac(
+  env: Env,
+  provider: string,
+  providerSub: string,
+): Promise<string> {
+  return computeDomainHmacHex(env, `rem:trial-claim:v1:${provider}:${providerSub}`)
+}
+
+export async function computeEmailTrialClaimHmac(
+  env: Env,
+  normalizedEmail: string,
+): Promise<string> {
+  const canonical = normalizedEmail.normalize('NFC').trim().toLowerCase()
+  return computeDomainHmacHex(env, `rem:trial-claim-email:v1:${canonical}`)
 }
 
 async function getUserTrialClaimHmacs(env: Env, userId: string): Promise<string[]> {
@@ -77,6 +91,19 @@ async function getUserTrialClaimHmacs(env: Env, userId: string): Promise<string[
   for (const row of identities.results) {
     if (!row.provider || !row.provider_sub) continue
     unique.add(await computeTrialClaimHmac(env, row.provider, row.provider_sub))
+  }
+  try {
+    const user = await env.DB.prepare('SELECT email, email_verified FROM users WHERE id = ?1')
+      .bind(userId)
+      .first<{ email: string | null; email_verified: number | null }>()
+    const trimmedEmail = user?.email_verified === 1 ? user.email?.trim() : ''
+    if (trimmedEmail) {
+      unique.add(await computeEmailTrialClaimHmac(env, trimmedEmail))
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      throw err
+    }
   }
   return Array.from(unique)
 }
@@ -111,14 +138,19 @@ export async function closeUserWebSocketsBestEffort(
   env: Env,
   userId: string,
   reason = 'entitlement_revoked',
+  familyId?: string,
 ): Promise<void> {
   if (!env.USER_SYNC) return
   try {
     const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId)) as unknown as {
-      closeWebSockets?: (r?: string) => Promise<number>
+      closeWebSockets?: (r?: string, f?: string) => Promise<number>
     }
     if (typeof stub.closeWebSockets === 'function') {
-      await stub.closeWebSockets(reason)
+      if (familyId !== undefined) {
+        await stub.closeWebSockets(reason, familyId)
+      } else {
+        await stub.closeWebSockets(reason)
+      }
     }
   } catch {
     // Best-effort: never fail billing operations on DO RPC error.
@@ -183,7 +215,14 @@ async function fetchEntitlementRow(db: D1Database, userId: string): Promise<Enti
       )
       .bind(userId)
       .first<EntitlementRow>()
-  } catch {
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      throw err
+    }
+    const msg = err instanceof Error ? err.message.toLowerCase() : ''
+    if (msg.includes('no such table')) {
+      return null
+    }
     // Fallback if migration 0004 columns have not been applied yet.
     try {
       const legacy = await db
@@ -207,7 +246,10 @@ async function fetchEntitlementRow(db: D1Database, userId: string): Promise<Enti
         trial_started_at: null,
         original_transaction_id: null,
       }
-    } catch {
+    } catch (innerErr) {
+      if (!isMissingSchemaError(innerErr)) {
+        throw innerErr
+      }
       return null
     }
   }
@@ -321,7 +363,10 @@ export async function checkSyncEntitlement(
     user = await env.DB.prepare('SELECT email, email_verified FROM users WHERE id = ?1')
       .bind(userId)
       .first<{ email: string | null; email_verified: number | null }>()
-  } catch {
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      throw err
+    }
     // Fail closed if migration 0008 has not been applied yet: never trust unverified emails.
     user = null
   }
@@ -372,7 +417,10 @@ export async function checkSyncEntitlement(
           entitlement,
         }
       }
-    } catch {
+    } catch (err) {
+      if (!isMissingSchemaError(err)) {
+        throw err
+      }
       // Ignore if the early_access migration has not been applied yet.
     }
   }
@@ -493,7 +541,12 @@ export async function checkSyncEntitlement(
   }
 
   // 3e. Expired (prior entitlement/trial row exists, no longer active)
-  let canStartTrial = row.trial_started_at === null && !isPaidProvider
+  // Reject pre-0004 expired provider='trial' (or status='trialing') rows even when trial_started_at IS NULL.
+  let canStartTrial =
+    row.trial_started_at === null &&
+    !isPaidProvider &&
+    provider !== 'trial' &&
+    row.status !== 'trialing'
   if (canStartTrial) {
     canStartTrial = !(await hasPriorTrialClaim(env, userId))
   }
@@ -604,7 +657,12 @@ export async function handleStartTrial(
   }
 
   const existing = await fetchEntitlementRow(env.DB, userId)
-  if (existing && existing.trial_started_at !== null) {
+  if (
+    existing &&
+    (existing.trial_started_at !== null ||
+      existing.provider === 'trial' ||
+      existing.status === 'trialing')
+  ) {
     return noStoreJson(
       {
         error: 'trial_already_used',
@@ -647,17 +705,40 @@ export async function handleStartTrial(
        trial_started_at = COALESCE(user_entitlements.trial_started_at, excluded.trial_started_at),
        updated_at = excluded.updated_at
      WHERE user_entitlements.trial_started_at IS NULL
-       AND (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar'))
-       AND user_entitlements.status != 'past_due'`,
+       AND (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
+       AND user_entitlements.status NOT IN ('past_due', 'trialing')
+       AND (
+         user_entitlements.status != 'active'
+         OR (
+           user_entitlements.current_period_end IS NOT NULL
+           AND user_entitlements.current_period_end <= ?4
+         )
+       )`,
   ).bind(userId, plan, periodEnd, now)
 
   let upsertChanges = 0
   try {
     if (claimHmacs.length > 0) {
+      // Only record trial_claims when user_entitlements is eligible for the upsert;
+      // UNIQUE violation on any claim HMAC atomically rolls back the whole batch.
       const statements: D1PreparedStatement[] = claimHmacs.map((hmac) =>
         env.DB!.prepare(
-          `INSERT INTO trial_claims (identity_hmac, claimed_at) VALUES (?1, ?2)`,
-        ).bind(hmac, now),
+          `INSERT INTO trial_claims (identity_hmac, claimed_at)
+           SELECT ?1, ?2
+           WHERE NOT EXISTS (
+             SELECT 1 FROM user_entitlements
+             WHERE user_id = ?3
+               AND NOT (
+                 trial_started_at IS NULL
+                 AND (provider IS NULL OR provider NOT IN ('apple', 'polar', 'trial'))
+                 AND status NOT IN ('past_due', 'trialing')
+                 AND (
+                   status != 'active'
+                   OR (current_period_end IS NOT NULL AND current_period_end <= ?2)
+                 )
+               )
+           )`,
+        ).bind(hmac, now, userId),
       )
       statements.push(upsertStmt)
       const results = await env.DB.batch(statements)
@@ -682,6 +763,16 @@ export async function handleStartTrial(
 
   if (upsertChanges === 0) {
     const latest = await fetchEntitlementRow(env.DB, userId)
+    if (
+      latest &&
+      latest.status === 'active' &&
+      (latest.provider === 'apple' || latest.provider === 'polar'
+        ? latest.current_period_end !== null && latest.current_period_end > now
+        : latest.provider !== 'trial' &&
+          (latest.current_period_end === null || latest.current_period_end > now))
+    ) {
+      return noStoreJson(await getAccountInfo(env, userId, authMethod, now))
+    }
     if (
       latest &&
       (latest.provider === 'apple' || latest.provider === 'polar' || latest.status === 'past_due')

@@ -19,6 +19,8 @@ export interface Env {
   TRIAL_HMAC_SECRET?: string
   /** AES-256-GCM encryption key material for encrypting auth_identities.provider_refresh_token at rest. */
   APPLE_TOKEN_ENCRYPTION_KEY?: string
+  /** Optional previous AES-256-GCM key material accepted during APPLE_TOKEN_ENCRYPTION_KEY rotation. */
+  APPLE_TOKEN_ENCRYPTION_KEY_PREV?: string
   /** Maximum single asset upload size in bytes (default 10 MB). */
   MAX_ASSET_BYTES?: string
   /** Maximum total stored asset bytes per user (default 500 MB). */
@@ -33,6 +35,8 @@ export interface Env {
   RATE_LIMIT_AUTH_PER_MIN?: string
   /** Per-IP requests/min limit for billing webhook endpoints. */
   RATE_LIMIT_WEBHOOK_PER_MIN?: string
+  /** Per-user requests/min limit for authenticated billing endpoints (checkout, portal, verify, trial). */
+  RATE_LIMIT_BILLING_PER_MIN?: string
   /** Per-user requests/min limit for authenticated sync and asset endpoints. */
   RATE_LIMIT_SYNC_PER_MIN?: string
   /** Trigger background compaction once uncompacted ops reach this count (default 5000). */
