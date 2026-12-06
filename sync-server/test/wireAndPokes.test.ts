@@ -650,4 +650,60 @@ describe('Slice 4: Hibernatable WebSocket pokes', () => {
     // Clean up remaining sockets.
     expect(await doCapStub.closeWebSockets('test_cleanup')).toBe(3)
   })
+
+  it('closes only matching familyId (and legacy headerless) WebSockets when familyId is passed to closeWebSockets', async () => {
+    const user = 'ws-family-scope-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+
+    const openSocket = async (deviceId: string, familyId?: string): Promise<WebSocket> => {
+      const headers = new Headers({
+        Upgrade: 'websocket',
+        'X-Rem-Device-Id': deviceId,
+        'X-Rem-User-Id': user,
+      })
+      if (familyId !== undefined) {
+        headers.set('X-Rem-Family-Id', familyId)
+      }
+      const resp = await stub.fetch(new Request('https://user-sync.internal/ws', { headers }))
+      expect(resp.status).toBe(101)
+      const ws = resp.webSocket!
+      ws.accept()
+      return ws
+    }
+
+    const wsFamA = await openSocket('dev-a', 'fam-alpha')
+    const wsFamB = await openSocket('dev-b', 'fam-beta')
+    const wsLegacy = await openSocket('dev-legacy')
+
+    const closeA = waitForClose(wsFamA)
+    const closeLegacy = waitForClose(wsLegacy)
+
+    // Revoking fam-alpha closes fam-alpha AND legacy sockets lacking a familyId, leaving fam-beta open.
+    expect(await stub.closeWebSockets('session_revoked', 'fam-alpha')).toBe(2)
+    expect(await closeA).toEqual({ code: 4002, reason: 'session_revoked' })
+    expect(await closeLegacy).toEqual({ code: 4002, reason: 'session_revoked' })
+
+    // Verify fam-beta socket is still alive and receives pokes.
+    const pokeForB = waitForMessage(wsFamB)
+    const syncRes = await stub.sync(
+      {
+        deviceId: 'dev-a',
+        sinceSeq: 0,
+        ops: [
+          {
+            opId: 'fam-poke-1',
+            payload: makeDeckUpsertPayload('d1', 'Family Deck', '0000000004000-0000-aaaaaaaa', 4000),
+          },
+        ],
+      },
+      user,
+    )
+    expect(syncRes.status).toBe('ok')
+    expect(JSON.parse(await pokeForB)).toEqual({ type: 'poke', latestSeq: 1 })
+
+    // Omitting familyId closes all remaining sockets (e.g. account deletion).
+    const closeB = waitForClose(wsFamB)
+    expect(await stub.closeWebSockets('account_deleted')).toBe(1)
+    expect(await closeB).toEqual({ code: 4001, reason: 'account_deleted' })
+  })
 })

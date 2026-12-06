@@ -20,10 +20,20 @@ const MAX_BATCH_PAYLOAD_BYTES = 2 * 1024 * 1024
 const MAX_PULL_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_COMPACTION_CHUNK_BYTES = 2 * 1024 * 1024
 const MAX_SNAPSHOT_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+const GUNZIP_WRITE_CHUNK_BYTES = 16 * 1024
 const DEFAULT_MAX_DO_STORAGE_BYTES = 24 * 1024 * 1024
+const DELETE_OP_QUOTA_HEADROOM_BYTES = 256 * 1024
+const OP_ROW_OVERHEAD_BYTES = 64
+const OP_ROW_BYTES_SQL =
+  'LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(op_id AS BLOB)) * 2 + LENGTH(CAST(device_id AS BLOB)) + 64'
+const OP_STORAGE_BYTES_VERSION = '2'
+const MAX_ASSET_ROWS = 50_000
+const ASSET_RESERVATION_TTL_MS = 5 * 60_000
+const MIN_R2_RECONCILE_AGE_MS = 5 * 60_000
 const DEFAULT_MAX_CLOCK_DRIFT_MS = 86_400_000
 const DEFAULT_MAX_WS_CONNECTIONS = 32
 const MAX_WS_PER_DEVICE = 4
+const MAX_FAMILY_ID_LENGTH = 128
 const FORGET_ASSET_GRACE_MS = 60_000
 const MAX_R2_RECONCILE_PAGES = 5
 const R2_RECONCILE_PAGE_LIMIT = 500
@@ -45,8 +55,26 @@ export const WS_CLOSE_SESSION_REVOKED = 4002
 
 interface WsAttachment {
   deviceId: string
+  familyId?: string
   connectedAt?: number
   connSeq?: number
+}
+
+function computeOpStorageBytes(
+  payloadByteLength: number,
+  opId: string,
+  deviceId: string,
+): number {
+  return (
+    payloadByteLength +
+    TEXT_ENCODER.encode(opId).byteLength * 2 +
+    TEXT_ENCODER.encode(deviceId).byteLength +
+    OP_ROW_OVERHEAD_BYTES
+  )
+}
+
+function isDeleteOpType(type: string): boolean {
+  return type === 'cardDelete' || type === 'deckDelete'
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -91,8 +119,7 @@ async function readAllBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Ar
   }
 }
 
-async function gzipString(text: string): Promise<Uint8Array> {
-  const input = TEXT_ENCODER.encode(text)
+async function gzipBytes(input: Uint8Array): Promise<Uint8Array> {
   const compressed = new Response(input).body!.pipeThrough(new CompressionStream('gzip'))
   return readAllBytes(compressed)
 }
@@ -109,7 +136,13 @@ export async function gunzipBytesToString(
     let stopWriting = false
     const writePromise = (async (): Promise<unknown> => {
       try {
-        await writer.write(bytes)
+        for (let offset = 0; offset < bytes.byteLength; offset += GUNZIP_WRITE_CHUNK_BYTES) {
+          if (stopWriting) break
+          await writer.ready
+          if (stopWriting) break
+          const end = Math.min(offset + GUNZIP_WRITE_CHUNK_BYTES, bytes.byteLength)
+          await writer.write(bytes.subarray(offset, end))
+        }
         if (!stopWriting) {
           await writer.close()
         }
@@ -166,9 +199,11 @@ export class UserSyncDO extends DurableObject<Env> {
   private cachedUserId: string | null = null
   private generation = 0
   private compactionInFlight: Promise<void> | null = null
+  private pendingR2Deletes = new Map<string, Set<Promise<void>>>()
   private nextWsSeq = 0
   private closingSockets = new WeakSet<WebSocket>()
   private maxSnapshotDecompressedBytes = MAX_SNAPSHOT_DECOMPRESSED_BYTES
+  private maxAssetRows = MAX_ASSET_ROWS
 
   private isSocketOpen(ws: WebSocket): boolean {
     if (this.closingSockets.has(ws)) return false
@@ -216,6 +251,15 @@ export class UserSyncDO extends DurableObject<Env> {
           id INTEGER PRIMARY KEY CHECK (id = 1),
           total_bytes INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS asset_reservations (
+          hash TEXT PRIMARY KEY,
+          size_bytes INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_asset_reservations_expires_at
+          ON asset_reservations(expires_at);
 
         CREATE TABLE IF NOT EXISTS sync_meta (
           key TEXT PRIMARY KEY,
@@ -273,6 +317,57 @@ export class UserSyncDO extends DurableObject<Env> {
 
   private readOpStorageBytes(): number {
     const metaRaw = this.getMeta('op_storage_bytes')
+    const version = this.getMeta('op_storage_bytes_v')
+    if (metaRaw !== null && version === OP_STORAGE_BYTES_VERSION) {
+      const parsed = Number.parseInt(metaRaw, 10)
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        return parsed
+      }
+    }
+    const row = this.ctx.storage.sql
+      .exec<{ total: number }>(`SELECT COALESCE(SUM(${OP_ROW_BYTES_SQL}), 0) AS total FROM ops`)
+      .one()
+    this.setMeta('op_storage_bytes', String(row.total))
+    this.setMeta('op_storage_bytes_v', OP_STORAGE_BYTES_VERSION)
+    this.ctx.storage.sql.exec("DELETE FROM sync_meta WHERE key = 'uncompacted_op_bytes'")
+    return row.total
+  }
+
+  private hasTable(tableName: string): boolean {
+    if (this.schemaReady) return true
+    const rows = this.ctx.storage.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        tableName,
+      )
+      .toArray()
+    return rows.length > 0
+  }
+
+  private readUncompactedOpBytes(snapshotSeq: number): number {
+    const metaRaw = this.getMeta('uncompacted_op_bytes')
+    const version = this.getMeta('op_storage_bytes_v')
+    if (metaRaw !== null && version === OP_STORAGE_BYTES_VERSION) {
+      const parsed = Number.parseInt(metaRaw, 10)
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        return parsed
+      }
+    }
+    const total =
+      snapshotSeq <= 0
+        ? this.readOpStorageBytes()
+        : this.ctx.storage.sql
+            .exec<{ total: number }>(
+              `SELECT COALESCE(SUM(${OP_ROW_BYTES_SQL}), 0) AS total FROM ops WHERE seq > ?`,
+              snapshotSeq,
+            )
+            .one().total
+    this.setMeta('uncompacted_op_bytes', String(total))
+    return total
+  }
+
+  private readAssetCount(): number {
+    const metaRaw = this.getMeta('asset_count')
     if (metaRaw !== null) {
       const parsed = Number.parseInt(metaRaw, 10)
       if (Number.isSafeInteger(parsed) && parsed >= 0) {
@@ -280,12 +375,177 @@ export class UserSyncDO extends DurableObject<Env> {
       }
     }
     const row = this.ctx.storage.sql
-      .exec<{ total: number }>(
-        'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS total FROM ops',
-      )
+      .exec<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM assets')
       .one()
-    this.setMeta('op_storage_bytes', String(row.total))
-    return row.total
+    this.setMeta('asset_count', String(row.cnt))
+    return row.cnt
+  }
+
+  private async waitForPendingR2Deletes(hashes: Iterable<string>): Promise<void> {
+    if (this.pendingR2Deletes.size === 0) return
+    while (true) {
+      const pending: Promise<void>[] = []
+      for (const hash of hashes) {
+        const set = this.pendingR2Deletes.get(hash)
+        if (set) {
+          for (const inflight of set) pending.push(inflight)
+        }
+      }
+      if (pending.length === 0) return
+      await Promise.all(pending)
+    }
+  }
+
+  private async deleteAssetKeysCoordinated(
+    userId: string,
+    hashes: string[],
+    preferSingleKey = false,
+  ): Promise<void> {
+    if (hashes.length === 0) return
+    // Register a shared gate per hash synchronously before awaiting R2.delete so concurrent
+    // checkAssetQuota / recordAsset / missingAssets serialize behind all overlapping deletions.
+    let resolveGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resolveGate = resolve
+    })
+    const uniqueHashes = [...new Set(hashes)]
+    for (const hash of uniqueHashes) {
+      let set = this.pendingR2Deletes.get(hash)
+      if (!set) {
+        set = new Set()
+        this.pendingR2Deletes.set(hash, set)
+      }
+      set.add(gate)
+    }
+    try {
+      const r2Keys = uniqueHashes.map((hash) => assetR2Key(userId, hash))
+      if (preferSingleKey && r2Keys.length === 1) {
+        await this.env.ASSETS.delete(r2Keys[0])
+      } else {
+        await this.env.ASSETS.delete(r2Keys)
+      }
+    } finally {
+      for (const hash of uniqueHashes) {
+        const set = this.pendingR2Deletes.get(hash)
+        if (set) {
+          set.delete(gate)
+          if (set.size === 0) {
+            this.pendingR2Deletes.delete(hash)
+          }
+        }
+      }
+      resolveGate()
+    }
+  }
+
+  private async scheduleAlarmIfSooner(targetMs: number): Promise<void> {
+    const existing = await this.ctx.storage.getAlarm()
+    if (existing !== null && existing <= targetMs) {
+      return
+    }
+    await this.ctx.storage.setAlarm(targetMs)
+  }
+
+  private async scheduleImmediateCompactionAlarm(gen: number): Promise<void> {
+    try {
+      await this.scheduleAlarmIfSooner(Date.now() + COMPACTION_ALARM_DELAY_MS)
+    } catch (err) {
+      if (this.generation === gen && this.schemaReady) {
+        this.setMeta('compaction_scheduled', '0')
+      }
+      console.error('[sync-server] failed to schedule compaction alarm:', err)
+    }
+  }
+
+  private async scheduleDeferredPruneAlarm(targetMs: number): Promise<void> {
+    try {
+      await this.scheduleAlarmIfSooner(targetMs)
+    } catch (err) {
+      console.error('[sync-server] failed to schedule deferred prune alarm:', err)
+    }
+  }
+
+  private computePrunePlan(
+    snapshotSeq: number,
+    currentLatestSeq: number,
+    nowMs: number,
+    retainTailOps: number,
+    retainTailDays: number,
+  ): { pruneSeq: number; hasPrunableRows: boolean; nextPruneAlarmMs: number | null } {
+    const maxPruneByCount = Math.min(snapshotSeq, currentLatestSeq - retainTailOps)
+    let maxPruneByAge = snapshotSeq
+    let nextPruneAlarmMs: number | null = null
+    if (retainTailDays > 0 && maxPruneByCount > 0) {
+      const retainTailMs = retainTailDays * MS_PER_DAY
+      const ageCutoffMs = nowMs - retainTailMs
+      const firstRecent = this.ctx.storage.sql
+        .exec<{ first_seq: number | null }>(
+          'SELECT MIN(seq) AS first_seq FROM ops WHERE created_at >= ?',
+          ageCutoffMs,
+        )
+        .one()
+      if (firstRecent.first_seq !== null) {
+        maxPruneByAge = firstRecent.first_seq - 1
+        if (maxPruneByCount > maxPruneByAge) {
+          const blockingRow = this.ctx.storage.sql
+            .exec<{ created_at: number }>(
+              'SELECT created_at FROM ops WHERE seq = ?',
+              firstRecent.first_seq,
+            )
+            .toArray()
+          if (blockingRow.length > 0) {
+            nextPruneAlarmMs = Math.max(
+              nowMs + COMPACTION_ALARM_DELAY_MS,
+              blockingRow[0].created_at + retainTailMs + 1,
+            )
+          }
+        }
+      }
+    }
+    const pruneSeq = Math.min(maxPruneByCount, maxPruneByAge)
+    let hasPrunableRows = false
+    if (pruneSeq > 0) {
+      const found = this.ctx.storage.sql
+        .exec<{ seq: number }>('SELECT seq FROM ops WHERE seq <= ? LIMIT 1', pruneSeq)
+        .toArray()
+      hasPrunableRows = found.length > 0
+    }
+    return { pruneSeq, hasPrunableRows, nextPruneAlarmMs }
+  }
+
+  private applyOpPruning(
+    snapshotSeq: number,
+    currentLatestSeq: number,
+    nowMs: number,
+    retainTailOps: number,
+    retainTailDays: number,
+  ): { nextMinRetainedSeq: number; nextPruneAlarmMs: number | null } {
+    let nextMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+    const plan = this.computePrunePlan(
+      snapshotSeq,
+      currentLatestSeq,
+      nowMs,
+      retainTailOps,
+      retainTailDays,
+    )
+    if (plan.pruneSeq > 0) {
+      if (plan.hasPrunableRows) {
+        const currentOpBytes = this.readOpStorageBytes()
+        const freedRow = this.ctx.storage.sql
+          .exec<{ freed: number }>(
+            `SELECT COALESCE(SUM(${OP_ROW_BYTES_SQL}), 0) AS freed FROM ops WHERE seq <= ?`,
+            plan.pruneSeq,
+          )
+          .one()
+        this.ctx.storage.sql.exec('DELETE FROM ops WHERE seq <= ?', plan.pruneSeq)
+        this.setMeta('op_storage_bytes', String(Math.max(0, currentOpBytes - freedRow.freed)))
+      }
+      if (plan.pruneSeq > nextMinRetainedSeq) {
+        nextMinRetainedSeq = plan.pruneSeq
+        this.setMeta('min_retained_seq', String(nextMinRetainedSeq))
+      }
+    }
+    return { nextMinRetainedSeq, nextPruneAlarmMs: plan.nextPruneAlarmMs }
   }
 
   private readTotalAssetBytes(): number {
@@ -309,6 +569,7 @@ export class UserSyncDO extends DurableObject<Env> {
   private readWsInfo(ws: WebSocket): {
     ws: WebSocket
     deviceId: string | undefined
+    familyId: string | undefined
     connectedAt: number
     connSeq: number
   } {
@@ -323,9 +584,14 @@ export class UserSyncDO extends DurableObject<Env> {
       const tags = this.ctx.getTags(ws)
       deviceId = tags[0]
     }
+    const familyId =
+      typeof attachment?.familyId === 'string' && attachment.familyId.length > 0
+        ? attachment.familyId
+        : undefined
     return {
       ws,
       deviceId,
+      familyId,
       connectedAt: typeof attachment?.connectedAt === 'number' ? attachment.connectedAt : 0,
       connSeq: typeof attachment?.connSeq === 'number' ? attachment.connSeq : 0,
     }
@@ -348,12 +614,21 @@ export class UserSyncDO extends DurableObject<Env> {
     }
   }
 
-  async closeWebSockets(reason = 'session_revoked'): Promise<number> {
+  async closeWebSockets(reason = 'session_revoked', familyId?: string): Promise<number> {
     const closeCode =
       reason === 'account_deleted' ? WS_CLOSE_ACCOUNT_DELETED : WS_CLOSE_SESSION_REVOKED
+    const targetFamilyId =
+      typeof familyId === 'string' && familyId.trim().length > 0 ? familyId.trim() : undefined
     const sockets = this.ctx.getWebSockets()
     let closed = 0
     for (const ws of sockets) {
+      if (targetFamilyId !== undefined) {
+        const socketFamilyId = this.readWsInfo(ws).familyId
+        // Close matching family sockets AND legacy pre-PR sockets lacking a familyId.
+        if (socketFamilyId !== undefined && socketFamilyId !== targetFamilyId) {
+          continue
+        }
+      }
       if (this.closeSocketSafely(ws, closeCode, reason)) {
         closed += 1
       }
@@ -406,11 +681,17 @@ export class UserSyncDO extends DurableObject<Env> {
       this.closeSocketSafely(oldest.ws, WS_CLOSE_CONNECTION_LIMIT, 'connection_limit')
     }
 
+    const rawFamilyId = request.headers.get('X-Rem-Family-Id')?.trim()
+    const familyId =
+      rawFamilyId && rawFamilyId.length > 0 && rawFamilyId.length <= MAX_FAMILY_ID_LENGTH
+        ? rawFamilyId
+        : undefined
     const pair = new WebSocketPair()
     const [client, server] = Object.values(pair)
     this.ctx.acceptWebSocket(server, [deviceId])
     server.serializeAttachment({
       deviceId,
+      ...(familyId ? { familyId } : {}),
       connectedAt: Date.now(),
       connSeq: ++this.nextWsSeq,
     } satisfies WsAttachment)
@@ -511,6 +792,7 @@ export class UserSyncDO extends DurableObject<Env> {
 
     return this.withCompactionLock(async () => {
       this.ensureSchema()
+      const gen = this.generation
       this.persistUserId(userId)
 
       const currentKey = this.getMeta('snapshot_r2_key')
@@ -521,16 +803,23 @@ export class UserSyncDO extends DurableObject<Env> {
           : null
       }
 
+      if (currentKey && currentSeq > 0 && typeof this.env.ASSETS.head === 'function') {
+        const existingObj = await this.env.ASSETS.head(currentKey)
+        if (this.generation !== gen || !this.schemaReady) {
+          return null
+        }
+        if (existingObj !== null) {
+          return { snapshotSeq: currentSeq, snapshotR2Key: currentKey }
+        }
+      }
+
       const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
       if (minRetainedSeq > 0) {
         return null
       }
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec(
-          "DELETE FROM sync_meta WHERE key IN ('snapshot_seq', 'snapshot_r2_key', 'snapshot_bytes')",
-        )
-      })
-      const result = await this.runCompactionLocked(Date.now())
+      // Keep existing snapshot metadata and min_asset_safe_seq intact until the rebuilt
+      // snapshot is durably written to R2.
+      const result = await this.runCompactionLocked(Date.now(), { forceFullRebuild: true })
       if (!result.compacted || result.snapshotSeq <= 0) {
         return null
       }
@@ -567,7 +856,12 @@ export class UserSyncDO extends DurableObject<Env> {
       DEFAULT_MAX_CLOCK_DRIFT_MS,
     )
 
-    const preparedOps: Array<{ opId: string; payloadJson: string; byteLength: number }> = []
+    const preparedOps: Array<{
+      opId: string
+      payloadJson: string
+      storageBytes: number
+      isDelete: boolean
+    }> = []
     let totalBatchBytes = 0
 
     for (const op of req.ops) {
@@ -612,7 +906,12 @@ export class UserSyncDO extends DurableObject<Env> {
           `ops batch exceeds maximum serialized size of ${MAX_BATCH_PAYLOAD_BYTES} bytes`,
         )
       }
-      preparedOps.push({ opId: op.opId, payloadJson, byteLength: opBytes })
+      preparedOps.push({
+        opId: op.opId,
+        payloadJson,
+        storageBytes: computeOpStorageBytes(opBytes, op.opId, req.deviceId),
+        isDelete: isDeleteOpType(op.payload.type),
+      })
     }
 
     // Validate every incoming op against the Rust SyncOp schema and bounds before touching SQLite
@@ -633,9 +932,16 @@ export class UserSyncDO extends DurableObject<Env> {
       this.env.MAX_DO_STORAGE_BYTES,
       DEFAULT_MAX_DO_STORAGE_BYTES,
     )
+    const enableOpPruning = this.env.ENABLE_OP_PRUNING === 'true'
+    const retainTailOps = parseNonNegativeInt(this.env.RETAIN_TAIL_OPS, DEFAULT_RETAIN_TAIL_OPS)
+    const retainTailDays = parseNonNegativeInt(this.env.RETAIN_TAIL_DAYS, DEFAULT_RETAIN_TAIL_DAYS)
 
     const txResult = this.ctx.storage.transactionSync(():
-      | { quotaExceeded: true }
+      | {
+          quotaExceeded: true
+          shouldScheduleCompaction: boolean
+          nextPruneAlarmMs: number | null
+        }
       | {
           quotaExceeded: false
           response: SyncResponse
@@ -645,7 +951,12 @@ export class UserSyncDO extends DurableObject<Env> {
       this.persistUserId(userId)
 
       const seenInBatch = new Set<string>()
-      const newOps: Array<{ opId: string; payloadJson: string; byteLength: number }> = []
+      const newOps: Array<{
+        opId: string
+        payloadJson: string
+        storageBytes: number
+        isDelete: boolean
+      }> = []
       let incomingNewBytes = 0
 
       for (const op of preparedOps) {
@@ -657,17 +968,43 @@ export class UserSyncDO extends DurableObject<Env> {
           .toArray()
         if (existing.length === 0) {
           newOps.push(op)
-          incomingNewBytes += op.byteLength
+          incomingNewBytes += op.storageBytes
         }
       }
 
       const currentOpBytes = this.readOpStorageBytes()
-      const currentSnapshotBytes = this.getMetaInt('snapshot_bytes', 0)
-      if (
-        incomingNewBytes > 0 &&
-        currentOpBytes + currentSnapshotBytes + incomingNewBytes > maxDoStorageBytes
-      ) {
-        return { quotaExceeded: true }
+      const snapshotSeq = this.getMetaInt('snapshot_seq', 0)
+      const prevUncompactedBytes =
+        incomingNewBytes > 0 ? this.readUncompactedOpBytes(snapshotSeq) : 0
+      const allNewDeletes = newOps.length > 0 && newOps.every((op) => op.isDelete)
+      const effectiveMaxDoStorageBytes = allNewDeletes
+        ? maxDoStorageBytes + DELETE_OP_QUOTA_HEADROOM_BYTES
+        : maxDoStorageBytes
+      if (incomingNewBytes > 0 && currentOpBytes + incomingNewBytes > effectiveMaxDoStorageBytes) {
+        let shouldScheduleCompaction = false
+        let nextPruneAlarmMs: number | null = null
+        if (this.getMeta('user_id') !== null) {
+          const latestSeqForQuota = this.readLatestSeq()
+          const prunePlan =
+            enableOpPruning && snapshotSeq > 0
+              ? this.computePrunePlan(
+                  snapshotSeq,
+                  latestSeqForQuota,
+                  now,
+                  retainTailOps,
+                  retainTailDays,
+                )
+              : null
+          const canActNow =
+            latestSeqForQuota > snapshotSeq || (prunePlan !== null && prunePlan.hasPrunableRows)
+          if (canActNow && this.getMeta('compaction_scheduled') !== '1') {
+            this.setMeta('compaction_scheduled', '1')
+            shouldScheduleCompaction = true
+          } else if (prunePlan?.nextPruneAlarmMs !== null && prunePlan !== null) {
+            nextPruneAlarmMs = prunePlan.nextPruneAlarmMs
+          }
+        }
+        return { quotaExceeded: true, shouldScheduleCompaction, nextPruneAlarmMs }
       }
 
       let latestSeq = this.readLatestSeq()
@@ -691,23 +1028,27 @@ export class UserSyncDO extends DurableObject<Env> {
         insertedCount += 1
       }
 
+      const nextUncompactedBytes = prevUncompactedBytes + incomingNewBytes
       if (insertedCount > 0) {
         this.setMeta('latest_seq', String(latestSeq))
         this.setMeta('op_storage_bytes', String(currentOpBytes + incomingNewBytes))
+        this.setMeta('uncompacted_op_bytes', String(nextUncompactedBytes))
       }
 
       const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
       const minAssetSafeSeq = this.getMetaInt('min_asset_safe_seq', 0)
       const effectiveMinSeq = Math.max(minRetainedSeq, minAssetSafeSeq)
-      const snapshotSeq = this.getMetaInt('snapshot_seq', 0)
       const snapshotR2Key = this.getMeta('snapshot_r2_key')
+      const bytePressureThreshold = Math.max(1, Math.floor(maxDoStorageBytes / 2))
 
       let shouldScheduleCompaction = false
       if (
         insertedCount > 0 &&
         this.getMeta('user_id') !== null &&
         this.getMeta('compaction_scheduled') !== '1' &&
-        latestSeq - snapshotSeq >= compactAfterOps
+        latestSeq > snapshotSeq &&
+        (latestSeq - snapshotSeq >= compactAfterOps ||
+          nextUncompactedBytes >= bytePressureThreshold)
       ) {
         this.setMeta('compaction_scheduled', '1')
         shouldScheduleCompaction = true
@@ -782,24 +1123,22 @@ export class UserSyncDO extends DurableObject<Env> {
       }
     })
 
+    const gen = this.generation
     if (txResult.quotaExceeded) {
+      if (txResult.shouldScheduleCompaction) {
+        await this.scheduleImmediateCompactionAlarm(gen)
+      } else if (txResult.nextPruneAlarmMs !== null) {
+        await this.scheduleDeferredPruneAlarm(txResult.nextPruneAlarmMs)
+      }
       return validationFailure('storage_quota_exceeded')
     }
 
-    const gen = this.generation
     if (txResult.insertedCount > 0) {
       this.broadcastPoke(req.deviceId, txResult.response.latestSeq)
     }
 
     if (txResult.shouldScheduleCompaction) {
-      try {
-        await this.ctx.storage.setAlarm(Date.now() + COMPACTION_ALARM_DELAY_MS)
-      } catch (err) {
-        if (this.generation === gen && this.schemaReady) {
-          this.setMeta('compaction_scheduled', '0')
-        }
-        console.error('[sync-server] failed to schedule compaction alarm:', err)
-      }
+      await this.scheduleImmediateCompactionAlarm(gen)
     }
 
     return { status: 'ok', response: txResult.response }
@@ -839,13 +1178,17 @@ export class UserSyncDO extends DurableObject<Env> {
     return cursor
   }
 
-  private async runCompactionLocked(nowMs = Date.now()): Promise<{
+  private async runCompactionLocked(
+    nowMs = Date.now(),
+    options?: { forceFullRebuild?: boolean },
+  ): Promise<{
     compacted: boolean
     snapshotSeq: number
     prunedUpToSeq: number
     deletedAssets: string[]
   }> {
     this.ensureSchema()
+    const forceFullRebuild = options?.forceFullRebuild === true
     const gen = this.generation
     const isStale = () => this.generation !== gen || !this.schemaReady
     const abortedResult = {
@@ -861,25 +1204,80 @@ export class UserSyncDO extends DurableObject<Env> {
       const prevSnapshotKey = this.getMeta('snapshot_r2_key')
       const prevMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
       const targetSeq = this.readLatestSeq()
+      const enableOpPruning = this.env.ENABLE_OP_PRUNING === 'true'
+      const retainTailOps = parseNonNegativeInt(this.env.RETAIN_TAIL_OPS, DEFAULT_RETAIN_TAIL_OPS)
+      const retainTailDays = parseNonNegativeInt(
+        this.env.RETAIN_TAIL_DAYS,
+        DEFAULT_RETAIN_TAIL_DAYS,
+      )
 
-      if (!userId || targetSeq <= prevSnapshotSeq) {
-        this.setMeta('compaction_scheduled', '0')
+      if (!userId || (forceFullRebuild ? targetSeq <= 0 : targetSeq <= prevSnapshotSeq)) {
+        const pruneOnly = this.ctx.storage.transactionSync(() => {
+          let nextMinRetainedSeq = prevMinRetainedSeq
+          let nextPruneAlarmMs: number | null = null
+          if (userId && enableOpPruning && prevSnapshotSeq > 0) {
+            const pruned = this.applyOpPruning(
+              prevSnapshotSeq,
+              Math.max(targetSeq, prevSnapshotSeq),
+              nowMs,
+              retainTailOps,
+              retainTailDays,
+            )
+            nextMinRetainedSeq = pruned.nextMinRetainedSeq
+            nextPruneAlarmMs = pruned.nextPruneAlarmMs
+          }
+          this.setMeta('compaction_scheduled', '0')
+          return { nextMinRetainedSeq, nextPruneAlarmMs }
+        })
+        if (pruneOnly.nextPruneAlarmMs !== null && !isStale()) {
+          await this.scheduleDeferredPruneAlarm(pruneOnly.nextPruneAlarmMs)
+          if (isStale()) return abortedResult
+        }
         return {
           compacted: false,
           snapshotSeq: prevSnapshotSeq,
-          prunedUpToSeq: prevMinRetainedSeq,
+          prunedUpToSeq: pruneOnly.nextMinRetainedSeq,
           deletedAssets: [],
         }
       }
 
       let prevSnapshotJson: string | null = null
-      let startSeq = prevSnapshotSeq
+      let startSeq = forceFullRebuild ? 0 : prevSnapshotSeq
 
-      if (prevSnapshotKey && prevSnapshotSeq > 0) {
+      if (!forceFullRebuild && prevSnapshotKey && prevSnapshotSeq > 0) {
         const prevObj = await this.env.ASSETS.get(prevSnapshotKey)
         if (isStale()) return abortedResult
         if (prevObj) {
-          const prevBytes = new Uint8Array(await prevObj.arrayBuffer())
+          const maxCompressedSnapshotBytes = this.maxSnapshotDecompressedBytes * 2
+          if (typeof prevObj.size === 'number' && prevObj.size > maxCompressedSnapshotBytes) {
+            await prevObj.body?.cancel().catch(() => {})
+            throw new Error(
+              `snapshot exceeds maximum compressed size of ${maxCompressedSnapshotBytes} bytes`,
+            )
+          }
+          let prevBytes: Uint8Array
+          if (prevObj.body && typeof prevObj.body.getReader === 'function') {
+            try {
+              prevBytes = await readReaderWithCap(
+                prevObj.body.getReader(),
+                maxCompressedSnapshotBytes,
+              )
+            } catch (err) {
+              if (err instanceof BodyTooLargeError) {
+                throw new Error(
+                  `snapshot exceeds maximum compressed size of ${maxCompressedSnapshotBytes} bytes`,
+                )
+              }
+              throw err
+            }
+          } else {
+            prevBytes = new Uint8Array(await prevObj.arrayBuffer())
+            if (prevBytes.byteLength > maxCompressedSnapshotBytes) {
+              throw new Error(
+                `snapshot exceeds maximum compressed size of ${maxCompressedSnapshotBytes} bytes`,
+              )
+            }
+          }
           if (isStale()) return abortedResult
           prevSnapshotJson = await gunzipBytesToString(prevBytes, this.maxSnapshotDecompressedBytes)
           if (isStale()) return abortedResult
@@ -895,6 +1293,7 @@ export class UserSyncDO extends DurableObject<Env> {
       let snapshotJson: string
       let referencedAssets: Set<string>
       const reducer = createSnapshotReducer(prevSnapshotJson)
+      prevSnapshotJson = null
       try {
         let cursorSeq = startSeq
         while (cursorSeq < targetSeq) {
@@ -929,15 +1328,19 @@ export class UserSyncDO extends DurableObject<Env> {
         reducer.free()
       }
 
-      const snapshotUncompressedBytes = TEXT_ENCODER.encode(snapshotJson).byteLength
+      let snapshotEncoded: Uint8Array | null = TEXT_ENCODER.encode(snapshotJson)
+      snapshotJson = ''
+      const snapshotUncompressedBytes = snapshotEncoded.byteLength
       if (snapshotUncompressedBytes > this.maxSnapshotDecompressedBytes) {
+        snapshotEncoded = null
         throw new Error(
           `compacted snapshot exceeds maximum uncompressed size of ${this.maxSnapshotDecompressedBytes} bytes`,
         )
       }
 
       const newSnapshotKey = snapshotR2Key(userId, targetSeq)
-      const gzippedSnapshot = await gzipString(snapshotJson)
+      const gzippedSnapshot = await gzipBytes(snapshotEncoded)
+      snapshotEncoded = null
       if (isStale()) return abortedResult
 
       await this.env.ASSETS.put(newSnapshotKey, gzippedSnapshot, {
@@ -957,26 +1360,27 @@ export class UserSyncDO extends DurableObject<Env> {
         this.env.COMPACT_AFTER_OPS,
         DEFAULT_COMPACT_AFTER_OPS,
       )
-      const enableOpPruning = this.env.ENABLE_OP_PRUNING === 'true'
-      const retainTailOps = parseNonNegativeInt(this.env.RETAIN_TAIL_OPS, DEFAULT_RETAIN_TAIL_OPS)
-      const retainTailDays = parseNonNegativeInt(
-        this.env.RETAIN_TAIL_DAYS,
-        DEFAULT_RETAIN_TAIL_DAYS,
+      const maxDoStorageBytes = parsePositiveInt(
+        this.env.MAX_DO_STORAGE_BYTES,
+        DEFAULT_MAX_DO_STORAGE_BYTES,
       )
+      const bytePressureThreshold = Math.max(1, Math.floor(maxDoStorageBytes / 2))
 
       const metaUpdate = this.ctx.storage.transactionSync((): {
         superseded: boolean
         snapshotSeq: number
         prunedUpToSeq: number
         needsReschedule: boolean
+        nextPruneAlarmMs: number | null
       } => {
         const currentSnapshotSeq = this.getMetaInt('snapshot_seq', 0)
-        if (targetSeq <= currentSnapshotSeq) {
+        if (forceFullRebuild ? targetSeq < currentSnapshotSeq : targetSeq <= currentSnapshotSeq) {
           return {
             superseded: true,
             snapshotSeq: currentSnapshotSeq,
             prunedUpToSeq: this.getMetaInt('min_retained_seq', 0),
             needsReschedule: false,
+            nextPruneAlarmMs: null,
           }
         }
 
@@ -986,46 +1390,43 @@ export class UserSyncDO extends DurableObject<Env> {
         this.setMeta('snapshot_r2_key', newSnapshotKey)
         this.setMeta('snapshot_bytes', String(snapshotUncompressedBytes))
 
+        const tailUncompacted =
+          currentLatestSeq > targetSeq
+            ? this.ctx.storage.sql
+                .exec<{ total: number }>(
+                  `SELECT COALESCE(SUM(${OP_ROW_BYTES_SQL}), 0) AS total FROM ops WHERE seq > ?`,
+                  targetSeq,
+                )
+                .one().total
+            : 0
+        this.setMeta('uncompacted_op_bytes', String(tailUncompacted))
+
         let nextMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+        let nextPruneAlarmMs: number | null = null
 
         if (enableOpPruning) {
-          const maxPruneByCount = Math.min(targetSeq, currentLatestSeq - retainTailOps)
-          let maxPruneByAge = targetSeq
-          if (retainTailDays > 0) {
-            const ageCutoffMs = nowMs - retainTailDays * MS_PER_DAY
-            const firstRecent = this.ctx.storage.sql
-              .exec<{ first_seq: number | null }>(
-                'SELECT MIN(seq) AS first_seq FROM ops WHERE created_at >= ?',
-                ageCutoffMs,
-              )
-              .one()
-            if (firstRecent.first_seq !== null) {
-              maxPruneByAge = firstRecent.first_seq - 1
-            }
-          }
-          const pruneSeq = Math.min(maxPruneByCount, maxPruneByAge)
-          if (pruneSeq > 0) {
-            const currentOpBytes = this.readOpStorageBytes()
-            const freedRow = this.ctx.storage.sql
-              .exec<{ freed: number }>(
-                'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS freed FROM ops WHERE seq <= ?',
-                pruneSeq,
-              )
-              .one()
-            this.ctx.storage.sql.exec('DELETE FROM ops WHERE seq <= ?', pruneSeq)
-            this.setMeta('op_storage_bytes', String(Math.max(0, currentOpBytes - freedRow.freed)))
-            nextMinRetainedSeq = Math.max(nextMinRetainedSeq, pruneSeq)
-            this.setMeta('min_retained_seq', String(nextMinRetainedSeq))
-          }
+          const pruned = this.applyOpPruning(
+            targetSeq,
+            currentLatestSeq,
+            nowMs,
+            retainTailOps,
+            retainTailDays,
+          )
+          nextMinRetainedSeq = pruned.nextMinRetainedSeq
+          nextPruneAlarmMs = pruned.nextPruneAlarmMs
         }
 
-        const needsReschedule = currentLatestSeq - targetSeq >= compactAfterOps
+        const needsReschedule =
+          currentLatestSeq > targetSeq &&
+          (currentLatestSeq - targetSeq >= compactAfterOps ||
+            tailUncompacted >= bytePressureThreshold)
         this.setMeta('compaction_scheduled', needsReschedule ? '1' : '0')
         return {
           superseded: false,
           snapshotSeq: targetSeq,
           prunedUpToSeq: nextMinRetainedSeq,
           needsReschedule,
+          nextPruneAlarmMs,
         }
       })
 
@@ -1043,14 +1444,10 @@ export class UserSyncDO extends DurableObject<Env> {
       }
 
       if (metaUpdate.needsReschedule) {
-        try {
-          await this.ctx.storage.setAlarm(Date.now() + COMPACTION_ALARM_DELAY_MS)
-        } catch (err) {
-          if (!isStale()) {
-            this.setMeta('compaction_scheduled', '0')
-          }
-          console.error('[sync-server] failed to reschedule compaction alarm:', err)
-        }
+        await this.scheduleImmediateCompactionAlarm(gen)
+        if (isStale()) return abortedResult
+      } else if (metaUpdate.nextPruneAlarmMs !== null) {
+        await this.scheduleDeferredPruneAlarm(metaUpdate.nextPruneAlarmMs)
         if (isStale()) return abortedResult
       }
 
@@ -1073,6 +1470,8 @@ export class UserSyncDO extends DurableObject<Env> {
         DEFAULT_ASSET_GC_GRACE_DAYS,
       )
       const gcCutoffMs = nowMs - graceDays * MS_PER_DAY
+      const reconcileCutoffMs = nowMs - Math.max(graceDays * MS_PER_DAY, MIN_R2_RECONCILE_AGE_MS)
+      const retrackCutoffMs = nowMs - MIN_R2_RECONCILE_AGE_MS
       let tailCursor = targetSeq
 
       const committedOrphans = this.ctx.storage.transactionSync((): string[] => {
@@ -1090,6 +1489,7 @@ export class UserSyncDO extends DurableObject<Env> {
           return []
         }
 
+        const currentCount = this.readAssetCount()
         let freedBytes = 0
         const removedHashes: string[] = []
         for (const asset of orphanAssets) {
@@ -1105,6 +1505,7 @@ export class UserSyncDO extends DurableObject<Env> {
             nextTotal,
           )
         }
+        this.setMeta('asset_count', String(Math.max(0, currentCount - removedHashes.length)))
 
         // Historical ops at seq <= targetSeq may still reference the GC'd orphan assets.
         // Advance min_asset_safe_seq so any client catching up from before targetSeq receives
@@ -1123,26 +1524,35 @@ export class UserSyncDO extends DurableObject<Env> {
           if (isStale()) return abortedResult
           let batch = committedOrphans.slice(i, i + R2_DELETE_BATCH)
           if (i > 0) {
-            // Re-check before subsequent batches in case a concurrent PUT re-uploaded a hash.
+            // Re-check before subsequent batches in case a concurrent PUT re-uploaded or reserved a hash.
+            const wallNow = Date.now()
             tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
             batch = batch.filter((hash) => {
               if (referencedAssets.has(hash)) return false
               const reuploaded = this.ctx.storage.sql
                 .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
                 .toArray()
-              return reuploaded.length === 0
+              if (reuploaded.length > 0) return false
+              const reserved = this.ctx.storage.sql
+                .exec<{ hash: string }>(
+                  'SELECT hash FROM asset_reservations WHERE hash = ? AND expires_at > ?',
+                  hash,
+                  wallNow,
+                )
+                .toArray()
+              return reserved.length === 0
             })
             if (batch.length === 0) continue
           }
-          const r2Keys = batch.map((hash) => assetR2Key(userId, hash))
-          await this.env.ASSETS.delete(r2Keys)
+          await this.deleteAssetKeysCoordinated(userId, batch)
           deletedAssets.push(...batch)
           if (isStale()) return abortedResult
         }
       }
 
-      // Bounded R2-prefix reconciliation: delete any untracked R2 objects under `users/${userId}/assets/`
-      // that are absent from DO `assets`, unreferenced by snapshot/tail ops, and older than the GC grace window.
+      // Bounded R2-prefix reconciliation:
+      // - Re-track referenced untracked R2 objects into `assets` + `asset_usage` so they cannot live quota-free.
+      // - Delete unreferenced untracked R2 objects older than max(GC grace, MIN_R2_RECONCILE_AGE_MS).
       // Persists `r2_reconcile_cursor` in `sync_meta` across compactions so large accounts reconcile all keys.
       if (!isStale() && typeof this.env.ASSETS.list === 'function') {
         try {
@@ -1159,24 +1569,76 @@ export class UserSyncDO extends DurableObject<Env> {
             if (isStale()) return abortedResult
 
             if (listed.objects.length > 0) {
-              tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
-              const untrackedKeys: string[] = []
-              for (const obj of listed.objects) {
-                if (!obj.key.startsWith(assetPrefix)) continue
-                const hash = obj.key.slice(assetPrefix.length)
-                if (hash.length === 0 || hash.includes('/')) continue
-                const uploadedMs =
-                  obj.uploaded instanceof Date ? obj.uploaded.getTime() : Number(obj.uploaded)
-                if (!Number.isFinite(uploadedMs) || uploadedMs >= gcCutoffMs) continue
-                if (referencedAssets.has(hash)) continue
-                const tracked = this.ctx.storage.sql
-                  .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
-                  .toArray()
-                if (tracked.length > 0) continue
-                untrackedKeys.push(obj.key)
-              }
-              if (untrackedKeys.length > 0) {
-                await this.env.ASSETS.delete(untrackedKeys)
+              const wallNow = Date.now()
+              const untrackedHashes = this.ctx.storage.transactionSync((): string[] => {
+                tailCursor = this.scanTailOpAssetRefs(tailCursor, referencedAssets)
+                const toDelete: string[] = []
+                const seenOnPage = new Set<string>()
+                let retrackedBytes = 0
+                let retrackedCount = 0
+
+                for (const obj of listed.objects) {
+                  if (!obj.key.startsWith(assetPrefix)) continue
+                  const hash = obj.key.slice(assetPrefix.length)
+                  if (hash.length === 0 || hash.includes('/') || seenOnPage.has(hash)) continue
+                  seenOnPage.add(hash)
+
+                  const tracked = this.ctx.storage.sql
+                    .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
+                    .toArray()
+                  if (tracked.length > 0) continue
+
+                  const reserved = this.ctx.storage.sql
+                    .exec<{ hash: string }>(
+                      'SELECT hash FROM asset_reservations WHERE hash = ? AND expires_at > ?',
+                      hash,
+                      wallNow,
+                    )
+                    .toArray()
+                  if (reserved.length > 0) continue
+
+                  const uploadedMs =
+                    obj.uploaded instanceof Date ? obj.uploaded.getTime() : Number(obj.uploaded)
+                  if (referencedAssets.has(hash)) {
+                    if (!Number.isFinite(uploadedMs) || uploadedMs < retrackCutoffMs) {
+                      const sizeBytes =
+                        typeof obj.size === 'number' &&
+                        Number.isSafeInteger(obj.size) &&
+                        obj.size >= 0
+                          ? obj.size
+                          : 0
+                      const effectiveUploadedMs = Number.isFinite(uploadedMs)
+                        ? Math.floor(uploadedMs)
+                        : nowMs
+                      this.ctx.storage.sql.exec(
+                        "INSERT OR IGNORE INTO assets(hash, size_bytes, mime, uploaded_at) VALUES (?, ?, 'application/octet-stream', ?)",
+                        hash,
+                        sizeBytes,
+                        effectiveUploadedMs,
+                      )
+                      retrackedBytes += sizeBytes
+                      retrackedCount += 1
+                    }
+                    continue
+                  }
+
+                  if (!Number.isFinite(uploadedMs) || uploadedMs >= reconcileCutoffMs) continue
+                  toDelete.push(hash)
+                }
+
+                if (retrackedCount > 0) {
+                  const currentTotal = this.readTotalAssetBytes()
+                  const currentCount = this.readAssetCount()
+                  this.ctx.storage.sql.exec(
+                    'UPDATE asset_usage SET total_bytes = ? WHERE id = 1',
+                    currentTotal + retrackedBytes,
+                  )
+                  this.setMeta('asset_count', String(currentCount + retrackedCount))
+                }
+                return toDelete
+              })
+              if (untrackedHashes.length > 0) {
+                await this.deleteAssetKeysCoordinated(userId, untrackedHashes)
                 if (isStale()) return abortedResult
               }
             }
@@ -1202,6 +1664,66 @@ export class UserSyncDO extends DurableObject<Env> {
           }
           console.error('[sync-server] bounded R2 orphan reconciliation failed:', err)
         }
+
+        // Best-effort reconciliation of leaked superseded R2 snapshots older than MIN_R2_RECONCILE_AGE_MS.
+        if (!isStale()) {
+          try {
+            const snapshotPrefix = `users/${userId}/snapshots/`
+            const snapshotCutoffMs = nowMs - MIN_R2_RECONCILE_AGE_MS
+            let snapCursor = this.getMeta('r2_snapshot_reconcile_cursor') ?? undefined
+            let completedSnapshotSweep = false
+            for (let page = 0; page < MAX_R2_RECONCILE_PAGES; page++) {
+              if (isStale()) return abortedResult
+              const listed = await this.env.ASSETS.list({
+                prefix: snapshotPrefix,
+                limit: R2_RECONCILE_PAGE_LIMIT,
+                ...(snapCursor ? { cursor: snapCursor } : {}),
+              })
+              if (isStale()) return abortedResult
+
+              if (listed.objects.length > 0) {
+                const activeSnapshotKey = this.getMeta('snapshot_r2_key')
+                const staleSnapshotKeys: string[] = []
+                for (const obj of listed.objects) {
+                  if (!obj.key.startsWith(snapshotPrefix) || !obj.key.endsWith('.json.gz')) continue
+                  if (obj.key === activeSnapshotKey || obj.key === newSnapshotKey) continue
+                  const uploadedMs =
+                    obj.uploaded instanceof Date ? obj.uploaded.getTime() : Number(obj.uploaded)
+                  if (!Number.isFinite(uploadedMs) || uploadedMs >= snapshotCutoffMs) continue
+                  staleSnapshotKeys.push(obj.key)
+                }
+                if (staleSnapshotKeys.length > 0) {
+                  await this.env.ASSETS.delete(staleSnapshotKeys)
+                  if (isStale()) return abortedResult
+                }
+              }
+
+              if (!listed.truncated || !listed.cursor) {
+                snapCursor = undefined
+                completedSnapshotSweep = true
+                break
+              }
+              snapCursor = listed.cursor
+            }
+
+            if (!isStale()) {
+              if (completedSnapshotSweep || !snapCursor) {
+                this.ctx.storage.sql.exec(
+                  "DELETE FROM sync_meta WHERE key = 'r2_snapshot_reconcile_cursor'",
+                )
+              } else {
+                this.setMeta('r2_snapshot_reconcile_cursor', snapCursor)
+              }
+            }
+          } catch (err) {
+            if (!isStale()) {
+              this.ctx.storage.sql.exec(
+                "DELETE FROM sync_meta WHERE key = 'r2_snapshot_reconcile_cursor'",
+              )
+            }
+            console.error('[sync-server] bounded R2 snapshot reconciliation failed:', err)
+          }
+        }
       }
 
       return {
@@ -1218,6 +1740,11 @@ export class UserSyncDO extends DurableObject<Env> {
   }
 
   async missingAssets(hashes: string[]): Promise<string[]> {
+    const gen = this.generation
+    await this.waitForPendingR2Deletes(hashes)
+    if (this.generation !== gen) {
+      return [...new Set(hashes)]
+    }
     this.ensureSchema()
     const now = Date.now()
     return this.ctx.storage.transactionSync(() => {
@@ -1252,6 +1779,11 @@ export class UserSyncDO extends DurableObject<Env> {
     ) {
       throw new Error('invalid asset quota parameters')
     }
+    const gen = this.generation
+    await this.waitForPendingR2Deletes([hash])
+    if (this.generation !== gen) {
+      throw new Error('storage reset while checking asset quota')
+    }
     this.ensureSchema()
     const now = Date.now()
     return this.ctx.storage.transactionSync(() => {
@@ -1262,10 +1794,27 @@ export class UserSyncDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', now, hash)
         return { status: 'already_present' }
       }
+      this.ctx.storage.sql.exec('DELETE FROM asset_reservations WHERE expires_at <= ?', now)
       const totalBytes = this.readTotalAssetBytes()
-      if (sizeBytes > maxQuotaBytes - totalBytes) {
+      const assetCount = this.readAssetCount()
+      const reserved = this.ctx.storage.sql
+        .exec<{ reserved_bytes: number; reserved_count: number }>(
+          'SELECT COALESCE(SUM(size_bytes), 0) AS reserved_bytes, COUNT(*) AS reserved_count FROM asset_reservations WHERE hash != ?',
+          hash,
+        )
+        .one()
+      if (
+        sizeBytes > maxQuotaBytes - totalBytes - reserved.reserved_bytes ||
+        assetCount + reserved.reserved_count >= this.maxAssetRows
+      ) {
         return { status: 'quota_exceeded' }
       }
+      this.ctx.storage.sql.exec(
+        'INSERT OR REPLACE INTO asset_reservations(hash, size_bytes, expires_at) VALUES (?, ?, ?)',
+        hash,
+        sizeBytes,
+        now + ASSET_RESERVATION_TTL_MS,
+      )
       return { status: 'allowed' }
     })
   }
@@ -1284,9 +1833,15 @@ export class UserSyncDO extends DurableObject<Env> {
     ) {
       throw new Error('invalid asset quota parameters')
     }
+    const gen = this.generation
+    await this.waitForPendingR2Deletes([hash])
+    if (this.generation !== gen) {
+      throw new Error('storage reset while recording asset')
+    }
     this.ensureSchema()
     const now = Date.now()
     return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM asset_reservations WHERE hash = ?', hash)
       const existing = this.ctx.storage.sql
         .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
         .toArray()
@@ -1295,7 +1850,8 @@ export class UserSyncDO extends DurableObject<Env> {
         return { status: 'already_present' }
       }
       const totalBytes = this.readTotalAssetBytes()
-      if (sizeBytes > maxQuotaBytes - totalBytes) {
+      const assetCount = this.readAssetCount()
+      if (sizeBytes > maxQuotaBytes - totalBytes || assetCount >= this.maxAssetRows) {
         return { status: 'quota_exceeded' }
       }
       this.ctx.storage.sql.exec(
@@ -1309,25 +1865,87 @@ export class UserSyncDO extends DurableObject<Env> {
         'UPDATE asset_usage SET total_bytes = total_bytes + ? WHERE id = 1',
         sizeBytes,
       )
+      this.setMeta('asset_count', String(assetCount + 1))
       return { status: 'allowed' }
     })
   }
 
+  async releaseAssetReservation(hash: string): Promise<void> {
+    if (!hash || !this.hasTable('asset_reservations')) return
+    this.ctx.storage.sql.exec('DELETE FROM asset_reservations WHERE hash = ?', hash)
+  }
+
+  async deleteUnrecordedAsset(userId: string, hash: string): Promise<void> {
+    if (!userId || !hash) return
+    const gen = this.generation
+    await this.waitForPendingR2Deletes([hash])
+    if (this.generation !== gen) return
+    const hasMeta = this.hasTable('sync_meta')
+    if (hasMeta) {
+      const storedUserId = this.getMeta('user_id')
+      if (storedUserId !== null && storedUserId !== userId) {
+        return
+      }
+    }
+    const hasAssets = this.hasTable('assets')
+    const hasReservations = this.hasTable('asset_reservations')
+    if (hasAssets || hasReservations) {
+      const now = Date.now()
+      const shouldDelete = this.ctx.storage.transactionSync((): boolean => {
+        if (hasAssets) {
+          const tracked = this.ctx.storage.sql
+            .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
+            .toArray()
+          if (tracked.length > 0) return false
+        }
+        if (hasReservations) {
+          const reserved = this.ctx.storage.sql
+            .exec<{ hash: string }>(
+              'SELECT hash FROM asset_reservations WHERE hash = ? AND expires_at > ?',
+              hash,
+              now,
+            )
+            .toArray()
+          if (reserved.length > 0) return false
+        }
+        return true
+      })
+      if (!shouldDelete) return
+    }
+    await this.deleteAssetKeysCoordinated(userId, [hash], true)
+  }
+
+  async touchAsset(hash: string): Promise<void> {
+    if (!hash) return
+    const gen = this.generation
+    await this.waitForPendingR2Deletes([hash])
+    if (this.generation !== gen || !this.hasTable('assets')) return
+    this.ctx.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', Date.now(), hash)
+  }
+
   /**
    * Remove a stale asset row from DO SQLite only after confirming:
-   *  1. The row was uploaded before `(notFoundBeforeMs ?? Date.now()) - 60_000` (so concurrent
-   *     GET/PUT races can never wipe a freshly uploaded asset's quota accounting), AND
-   *  2. `R2.head(r2Key) === null`, AND
-   *  3. `uploaded_at` is still older than the cutoff after awaiting `R2.head`.
+   *  1. The row was uploaded before `(min(notFoundBeforeMs, Date.now()) ?? Date.now()) - 60_000`
+   *     (so concurrent GET/PUT races or future timestamps can never wipe a fresh asset's quota), AND
+   *  2. `userId` matches the DO's stored `user_id` metadata when populated, AND
+   *  3. `R2.head(r2Key) === null`, AND
+   *  4. `uploaded_at` is still older than the cutoff after awaiting `R2.head`.
    */
   async forgetAsset(userId: string, hash: string, notFoundBeforeMs?: number): Promise<void> {
     if (!userId || !hash) return
-    this.ensureSchema()
     const gen = this.generation
+    await this.waitForPendingR2Deletes([hash])
+    if (this.generation !== gen || !this.hasTable('assets')) return
+    this.ensureSchema()
+    const storedUserId = this.getMeta('user_id')
+    if (storedUserId !== null && storedUserId !== userId) {
+      return
+    }
+    const now = Date.now()
     const referenceMs =
       typeof notFoundBeforeMs === 'number' && Number.isFinite(notFoundBeforeMs)
-        ? notFoundBeforeMs
-        : Date.now()
+        ? Math.min(notFoundBeforeMs, now)
+        : now
     const staleCutoffMs = referenceMs - FORGET_ASSET_GRACE_MS
 
     const preRow = this.ctx.storage.sql
@@ -1361,10 +1979,12 @@ export class UserSyncDO extends DurableObject<Env> {
       if (existing.length === 0 || existing[0].uploaded_at >= staleCutoffMs) {
         return
       }
+      const currentCount = this.readAssetCount()
       this.ctx.storage.sql.exec('DELETE FROM assets WHERE hash = ?', hash)
       const currentTotal = this.readTotalAssetBytes()
       const nextTotal = Math.max(0, currentTotal - existing[0].size_bytes)
       this.ctx.storage.sql.exec('UPDATE asset_usage SET total_bytes = ? WHERE id = 1', nextTotal)
+      this.setMeta('asset_count', String(Math.max(0, currentCount - 1)))
     })
   }
 
