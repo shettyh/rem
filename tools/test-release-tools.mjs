@@ -333,3 +333,51 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
   console.log('ok   - select-latest-xcode.sh picks the highest stable Xcode and skips betas/symlinks')
 }
+
+// 7. Tauri JS <-> Rust minor version parity (`tauri build` fails on mismatch)
+{
+  const packageLock = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf8'),
+  )
+  const cargoLock = fs.readFileSync(path.join(ROOT_DIR, 'src-tauri/Cargo.lock'), 'utf8')
+
+  const cargoVersionOf = (crateName) => {
+    const escaped = crateName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const matches = [
+      ...cargoLock.matchAll(
+        new RegExp(`\\[\\[package\\]\\]\\r?\\nname = "${escaped}"\\r?\\nversion = "([^"]+)"`, 'g'),
+      ),
+    ]
+    assert.equal(
+      matches.length,
+      1,
+      `Expected exactly one "${crateName}" entry in src-tauri/Cargo.lock, found ${matches.length}`,
+    )
+    return matches[0][1]
+  }
+
+  const majorMinor = (ver) => {
+    const m = /^(\d+\.\d+)\./.exec(ver)
+    assert.ok(m, `Unexpected semver string: ${ver}`)
+    return m[1]
+  }
+
+  const pairs = [
+    ['@tauri-apps/api', 'tauri'],
+    ['@tauri-apps/plugin-process', 'tauri-plugin-process'],
+    ['@tauri-apps/plugin-updater', 'tauri-plugin-updater'],
+  ]
+
+  for (const [npmPkg, cargoCrate] of pairs) {
+    const npmVer = packageLock.packages?.[`node_modules/${npmPkg}`]?.version
+    assert.ok(npmVer, `Missing ${npmPkg} in package-lock.json`)
+    const cargoVer = cargoVersionOf(cargoCrate)
+    assert.equal(
+      majorMinor(npmVer),
+      majorMinor(cargoVer),
+      `Tauri version mismatch: ${npmPkg} (${npmVer}) vs ${cargoCrate} (${cargoVer}) must share major.minor`,
+    )
+  }
+
+  console.log('ok   - Tauri NPM and Rust crate major.minor versions match')
+}
