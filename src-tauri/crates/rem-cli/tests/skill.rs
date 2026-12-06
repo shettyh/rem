@@ -160,3 +160,156 @@ fn skill_show_and_project_install() {
         .join(".agents/skills/rem-socratic-study/SKILL.md")
         .exists());
 }
+
+#[test]
+fn skill_text_output_custom_paths_fallback_and_validation_errors() {
+    let home = TempDir::new().unwrap();
+
+    // Text output for list & uninstall with 0 detected agents
+    let list_text = run(rem_with_home(home.path()).args(["skill", "list"]));
+    assert!(list_text.status.success());
+    let list_stdout = String::from_utf8(list_text.stdout).unwrap();
+    assert!(list_stdout.contains("rem-card-capture\tnot-installed\t"));
+    assert!(list_stdout.contains("No local AI agent directories detected."));
+
+    let uninstall_empty = run(rem_with_home(home.path()).args(["skill", "uninstall"]));
+    assert!(uninstall_empty.status.success());
+    assert_eq!(
+        String::from_utf8(uninstall_empty.stdout).unwrap().trim(),
+        "No detected agent skill targets."
+    );
+
+    // Show JSON checks command, name, description, and bundled SKILL.md frontmatter
+    let show_json = run(rem_with_home(home.path()).args([
+        "skill",
+        "show",
+        "rem-card-capture",
+        "--output",
+        "json",
+    ]));
+    assert!(show_json.status.success());
+    let show_body = stdout_json(&show_json);
+    assert_eq!(show_body["command"], "skill.show");
+    assert_eq!(show_body["data"]["name"], "rem-card-capture");
+    assert!(!show_body["data"]["description"]
+        .as_str()
+        .unwrap()
+        .is_empty());
+    assert!(show_body["data"]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("---\nname: rem-card-capture\n"));
+
+    // No detected agents -> install falls back to canonical ~/.agents/skills (text output)
+    let fallback_install = run(rem_with_home(home.path()).args(["skill", "install"]));
+    assert!(fallback_install.status.success());
+    let fb_out = String::from_utf8(fallback_install.stdout).unwrap();
+    assert!(fb_out.contains("created"));
+    let installed_path = home.path().join(".agents/skills/rem-card-capture/SKILL.md");
+    assert!(installed_path.exists());
+
+    // Text mode list after install reports up-to-date skills and detected target path
+    let list_after = run(rem_with_home(home.path()).args(["skill", "list"]));
+    assert!(list_after.status.success());
+    let list_after_stdout = String::from_utf8(list_after.stdout).unwrap();
+    assert!(list_after_stdout.contains("rem-card-capture\tup-to-date\t"));
+    assert!(list_after_stdout.contains("rem-socratic-study\tup-to-date\t"));
+    assert!(list_after_stdout.contains(&format!(
+        "target\tagents\tShared (~/.agents)\t{}",
+        home.path().join(".agents/skills").display()
+    )));
+
+    // Tamper with installed skill -> dry-run reports wouldUpdate without modifying disk,
+    // then real install reports updated and restores bundled frontmatter
+    fs::write(&installed_path, "stale content").unwrap();
+
+    let dry_update = run(rem_with_home(home.path()).args([
+        "skill",
+        "install",
+        "--target",
+        "~/.agents/skills",
+        "--dry-run",
+    ]));
+    assert!(dry_update.status.success());
+    assert!(String::from_utf8(dry_update.stdout)
+        .unwrap()
+        .contains("wouldUpdate"));
+    assert_eq!(
+        fs::read_to_string(&installed_path).unwrap(),
+        "stale content"
+    );
+
+    let do_update =
+        run(rem_with_home(home.path()).args(["skill", "install", "--target", "~/.agents/skills"]));
+    assert!(do_update.status.success());
+    assert!(String::from_utf8(do_update.stdout)
+        .unwrap()
+        .contains("updated"));
+    assert!(fs::read_to_string(&installed_path)
+        .unwrap()
+        .starts_with("---\nname: rem-card-capture\n"));
+
+    // Uninstall dry-run preserves file; real uninstall removes it; second uninstall is notInstalled
+    let dry_rm = run(rem_with_home(home.path()).args([
+        "skill",
+        "uninstall",
+        "--target",
+        "~/.agents/skills",
+        "--dry-run",
+    ]));
+    assert!(dry_rm.status.success());
+    assert!(String::from_utf8(dry_rm.stdout)
+        .unwrap()
+        .contains("wouldRemove"));
+    assert!(installed_path.exists());
+
+    let rm_text = run(rem_with_home(home.path()).args([
+        "skill",
+        "uninstall",
+        "--target",
+        "~/.agents/skills",
+    ]));
+    assert!(rm_text.status.success());
+    assert!(String::from_utf8(rm_text.stdout)
+        .unwrap()
+        .contains("removed"));
+    assert!(!installed_path.exists());
+
+    let rm_again = run(rem_with_home(home.path()).args([
+        "skill",
+        "uninstall",
+        "--target",
+        "~/.agents/skills",
+    ]));
+    assert!(rm_again.status.success());
+    assert!(String::from_utf8(rm_again.stdout)
+        .unwrap()
+        .contains("notInstalled"));
+
+    // Validation errors: distinct messages for unknown agent target vs blank target
+    let bad_target = run(rem_with_home(home.path()).args([
+        "skill",
+        "install",
+        "--target",
+        "unknown-agent-xyz",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(bad_target.status.code(), Some(3));
+    let bad_body = stdout_json(&bad_target);
+    assert_eq!(bad_body["error"]["code"], "invalid_input");
+    assert!(bad_body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown agent target 'unknown-agent-xyz'"));
+
+    let empty_target = run(rem_with_home(home.path())
+        .args(["skill", "install", "--target", "   ", "--output", "json"]));
+    assert_eq!(empty_target.status.code(), Some(3));
+    let empty_body = stdout_json(&empty_target);
+    assert_eq!(empty_body["error"]["code"], "invalid_input");
+    assert!(empty_body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("target must not be empty"));
+}

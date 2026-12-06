@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DECK_SETTINGS, type Deck } from '../../domain/models'
+import { forAll, pick, randInt } from '../../test/prop'
 import {
   buildDeckTree,
   deckAncestorPaths,
@@ -11,6 +12,8 @@ import {
   normalizeDeckName,
   pruneCollapsedDeckPaths,
   summarizeDeckSubtree,
+  type DeckMetricsItem,
+  type DeckTreeNode,
 } from './deckTree'
 
 function makeDeck(id: string, name: string): Deck {
@@ -138,5 +141,148 @@ describe('deckTree', () => {
       ['Anatomy'],
     )
     expect([...pruned]).toEqual(['Anatomy2', 'CS'])
+  })
+
+  it('property: buildDeckTree preserves hierarchy, rolled-up counts, collapse visibility, and permutation invariance', () => {
+    const segments = ['CS', 'Math', 'Bio', 'Rust', 'Linear', 'Cells', 'Async']
+
+    interface CanonicalNode {
+      path: string
+      label: string
+      depth: number
+      deckId: string | null
+      due: number
+      newCount: number
+      total: number
+      studied: number
+      children: CanonicalNode[]
+    }
+
+    const canonicalize = (nodes: DeckTreeNode<DeckMetricsItem>[]): CanonicalNode[] =>
+      nodes
+        .map((n) => ({
+          path: n.path,
+          label: n.label,
+          depth: n.depth,
+          deckId: n.item?.deck.id ?? null,
+          due: n.due,
+          newCount: n.newCount,
+          total: n.total,
+          studied: n.studied,
+          children: canonicalize(n.children),
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path))
+
+    const assertTreeInvariants = (
+      node: DeckTreeNode<DeckMetricsItem>,
+      parent: DeckTreeNode<DeckMetricsItem> | null,
+    ) => {
+      if (parent === null) {
+        expect(node.depth).toBe(0)
+      } else {
+        expect(node.depth).toBe(parent.depth + 1)
+        expect(node.path.startsWith(`${parent.path}::`)).toBe(true)
+      }
+      if (node.item) {
+        expect(node.depth).toBe(node.item.deck.name.split('::').length - 1)
+      }
+
+      let expectedTotal = node.item?.total ?? 0
+      let expectedDue = node.item?.due ?? 0
+      let expectedNew = node.item?.newCount ?? 0
+      let expectedStudied = node.item?.studied ?? 0
+      for (const child of node.children) {
+        assertTreeInvariants(child, node)
+        expectedTotal += child.total
+        expectedDue += child.due
+        expectedNew += child.newCount
+        expectedStudied += child.studied
+      }
+      expect(node.total).toBe(expectedTotal)
+      expect(node.due).toBe(expectedDue)
+      expect(node.newCount).toBe(expectedNew)
+      expect(node.studied).toBe(expectedStudied)
+    }
+
+    forAll(100, 0xdec07eee, (rng) => {
+      const count = randInt(rng, 2, 12)
+      const items: DeckMetricsItem[] = Array.from({ length: count }, (_, i) => {
+        // Ensure at least one nested deck so hierarchy & collapse invariants are always exercised
+        const depth = i === 0 ? randInt(rng, 2, 3) : randInt(rng, 1, 3)
+        const name = Array.from({ length: depth }, () => pick(rng, segments)).join('::')
+        const total = randInt(rng, 0, 20)
+        const studied = randInt(rng, 0, total)
+        const due = randInt(rng, 0, total)
+        const newCount = randInt(rng, 0, total - studied)
+        return { deck: makeDeck(`d${i}`, name), due, newCount, total, studied }
+      })
+
+      const inputIds = new Set(items.map((it) => it.deck.id))
+      const tree = buildDeckTree(items)
+
+      // 1. Recursive hierarchy and rolled-up count invariants (rejects flat lists)
+      for (const root of tree) {
+        assertTreeInvariants(root, null)
+      }
+
+      const visible = flattenVisibleDeckTree(tree, new Set())
+      const realNodes = visible.filter((n) => n.item !== null)
+      expect(realNodes).toHaveLength(items.length)
+
+      // Sum of top-level root counts equals total across all input decks
+      expect(tree.reduce((sum, node) => sum + node.total, 0)).toBe(
+        items.reduce((sum, it) => sum + (it.total ?? 0), 0),
+      )
+      expect(tree.reduce((sum, node) => sum + node.due, 0)).toBe(
+        items.reduce((sum, it) => sum + it.due, 0),
+      )
+      expect(tree.reduce((sum, node) => sum + node.newCount, 0)).toBe(
+        items.reduce((sum, it) => sum + (it.newCount ?? 0), 0),
+      )
+      expect(tree.reduce((sum, node) => sum + node.studied, 0)).toBe(
+        items.reduce((sum, it) => sum + (it.studied ?? 0), 0),
+      )
+
+      // 2. Non-empty collapsedPaths hides every descendant of collapsed parents
+      const expandable = visible.filter((n) => n.children.length > 0)
+      expect(expandable.length).toBeGreaterThan(0)
+      const collapsedTarget = pick(rng, expandable)
+      const collapsedVisible = flattenVisibleDeckTree(tree, new Set([collapsedTarget.path]))
+      expect(collapsedVisible.length).toBeLessThan(visible.length)
+      expect(collapsedVisible.some((n) => n.path === collapsedTarget.path)).toBe(true)
+      for (const node of collapsedVisible) {
+        expect(node.path.startsWith(`${collapsedTarget.path}::`)).toBe(false)
+      }
+
+      // 3. summarizeDeckSubtree yields truly unique deckIds belonging to the input set
+      const seenAcrossRoots = new Set<string>()
+      for (const root of tree) {
+        const summary = summarizeDeckSubtree(root)
+        expect(summary.deckCount).toBe(summary.deckIds.length)
+        expect(new Set(summary.deckIds).size).toBe(summary.deckIds.length)
+        expect(summary.cardCount).toBe(root.total)
+        for (const id of summary.deckIds) {
+          expect(inputIds.has(id)).toBe(true)
+          expect(seenAcrossRoots.has(id)).toBe(false)
+          seenAcrossRoots.add(id)
+        }
+      }
+      expect(seenAcrossRoots.size).toBe(inputIds.size)
+
+      // 4. For unique deck names, shuffling input order yields identical hierarchy and rolled-up counts
+      const uniqueByName = new Map<string, DeckMetricsItem>()
+      for (const item of items) {
+        if (!uniqueByName.has(item.deck.name)) {
+          uniqueByName.set(item.deck.name, item)
+        }
+      }
+      const uniqueItems = [...uniqueByName.values()]
+      const shuffled = [...uniqueItems]
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = randInt(rng, 0, i)
+        ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+      }
+      expect(canonicalize(buildDeckTree(shuffled))).toEqual(canonicalize(buildDeckTree(uniqueItems)))
+    })
   })
 })
