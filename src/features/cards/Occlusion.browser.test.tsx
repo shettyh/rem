@@ -17,6 +17,11 @@ const TINY_PNG = new Uint8Array([
   0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ])
 
+// Real-sized 200x200 SVG image so pointer drags operate on real pixel geometry.
+const DIAGRAM_SVG = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#e5e7eb"/></svg>',
+)
+
 describe('Image Occlusion viewer & editor', () => {
   it('renders hide-all and hide-one masks accurately across unrevealed, revealed, and peek-all states', async () => {
     const storage = freshStorage()
@@ -152,44 +157,89 @@ describe('Image Occlusion viewer & editor', () => {
     await expect.poll(() => mask0.classList.contains('is-selected')).toBe(true)
     await screen.getByRole('button', { name: 'Delete' }).click()
     expect(screen.container.textContent).toContain('1 mask · 1 card')
+  })
 
-    const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  it('draws rect and ellipse masks with expected geometry and moves a mask via pointer drag', async () => {
+    const storage = freshStorage()
+    const asset = await storage.putAsset(DIAGRAM_SVG, 'image/svg+xml')
 
-    // Draw a new rectangle mask via pointer drag on the SVG canvas
-    await screen.getByRole('button', { name: 'Rect' }).click()
+    function Harness() {
+      const [header, setHeader] = useState('Diagram')
+      const [block, setBlock] = useState<OcclusionBlock>({
+        v: 1,
+        image: `asset:${asset.hash}`,
+        mode: 'hide-all',
+        masks: [],
+      })
+      return (
+        <StrictMode>
+          <StorageProvider storage={storage}>
+            <OcclusionEditor
+              header={header}
+              onHeaderChange={setHeader}
+              block={block}
+              onBlockChange={setBlock}
+              onReplaceImage={async () => {}}
+            />
+          </StorageProvider>
+        </StrictMode>
+      )
+    }
+
+    const screen = await render(<Harness />)
+    await expect.poll(() => screen.container.querySelector('img.io-img')?.getAttribute('src')).toMatch(/^blob:/)
+    await expect.poll(() => screen.container.querySelector('svg.io-svg')?.getAttribute('viewBox')).toBe('0 0 200 200')
+
+    const svg = screen.container.querySelector('svg.io-svg') as SVGSVGElement
+    await expect.poll(() => svg.getBoundingClientRect().width).toBeGreaterThanOrEqual(100)
     const rect = svg.getBoundingClientRect()
+
+    // Draw a rectangle mask from (0.15, 0.2) to (0.45, 0.5)
+    await screen.getByRole('button', { name: 'Rect' }).click()
     svg.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
         button: 0,
         pointerId: 1,
         clientX: rect.left + rect.width * 0.15,
-        clientY: rect.top + rect.height * 0.15,
+        clientY: rect.top + rect.height * 0.2,
       }),
     )
-    await nextFrame()
+    await expect.poll(() => screen.container.querySelector('rect.io-mask--draft')).not.toBeNull()
+
     svg.dispatchEvent(
       new PointerEvent('pointermove', {
         bubbles: true,
         button: 0,
         pointerId: 1,
         clientX: rect.left + rect.width * 0.45,
-        clientY: rect.top + rect.height * 0.4,
+        clientY: rect.top + rect.height * 0.5,
       }),
     )
-    await nextFrame()
+    await expect
+      .poll(() => Number(screen.container.querySelector('rect.io-mask--draft')?.getAttribute('width') ?? 0))
+      .toBeGreaterThan(0)
+
     svg.dispatchEvent(
       new PointerEvent('pointerup', {
         bubbles: true,
         button: 0,
         pointerId: 1,
         clientX: rect.left + rect.width * 0.45,
-        clientY: rect.top + rect.height * 0.4,
+        clientY: rect.top + rect.height * 0.5,
       }),
     )
-    await expect.poll(() => screen.container.textContent).toContain('2 masks · 2 cards')
+    await expect.poll(() => screen.container.querySelector('.io-mask--draft')).toBeNull()
+    await expect.poll(() => screen.container.textContent).toContain('1 mask · 1 card')
 
-    // Draw an ellipse mask too
+    const drawnRect = screen.container.querySelector('[data-editor-mask-index="0"] rect.io-mask') as SVGRectElement
+    expect(drawnRect).not.toBeNull()
+    expect(Number(drawnRect.getAttribute('x')) / 200).toBeCloseTo(0.15, 2)
+    expect(Number(drawnRect.getAttribute('y')) / 200).toBeCloseTo(0.2, 2)
+    expect(Number(drawnRect.getAttribute('width')) / 200).toBeCloseTo(0.3, 2)
+    expect(Number(drawnRect.getAttribute('height')) / 200).toBeCloseTo(0.3, 2)
+
+    // Draw an ellipse mask from (0.55, 0.15) to (0.85, 0.45)
     await screen.getByRole('button', { name: 'Ellipse' }).click()
     svg.dispatchEvent(
       new PointerEvent('pointerdown', {
@@ -200,7 +250,8 @@ describe('Image Occlusion viewer & editor', () => {
         clientY: rect.top + rect.height * 0.15,
       }),
     )
-    await nextFrame()
+    await expect.poll(() => screen.container.querySelector('ellipse.io-mask--draft')).not.toBeNull()
+
     svg.dispatchEvent(
       new PointerEvent('pointermove', {
         bubbles: true,
@@ -210,7 +261,10 @@ describe('Image Occlusion viewer & editor', () => {
         clientY: rect.top + rect.height * 0.45,
       }),
     )
-    await nextFrame()
+    await expect
+      .poll(() => Number(screen.container.querySelector('ellipse.io-mask--draft')?.getAttribute('rx') ?? 0))
+      .toBeGreaterThan(0)
+
     svg.dispatchEvent(
       new PointerEvent('pointerup', {
         bubbles: true,
@@ -220,61 +274,125 @@ describe('Image Occlusion viewer & editor', () => {
         clientY: rect.top + rect.height * 0.45,
       }),
     )
-    await expect.poll(() => screen.container.textContent).toContain('3 masks · 3 cards')
+    await expect.poll(() => screen.container.querySelector('.io-mask--draft')).toBeNull()
+    await expect.poll(() => screen.container.textContent).toContain('2 masks · 2 cards')
 
-    // Move a mask via drag in Select mode
+    const drawnEllipse = screen.container.querySelector(
+      '[data-editor-mask-index="1"] ellipse.io-mask',
+    ) as SVGEllipseElement
+    expect(drawnEllipse).not.toBeNull()
+    expect(Number(drawnEllipse.getAttribute('cx')) / 200).toBeCloseTo(0.7, 2)
+    expect(Number(drawnEllipse.getAttribute('cy')) / 200).toBeCloseTo(0.3, 2)
+    expect(Number(drawnEllipse.getAttribute('rx')) / 200).toBeCloseTo(0.15, 2)
+    expect(Number(drawnEllipse.getAttribute('ry')) / 200).toBeCloseTo(0.15, 2)
+
+    // Move the drawn rect mask by (+0.1, +0.15) in Select mode and verify its SVG coordinates change
     await screen.getByRole('button', { name: 'Select' }).click()
-    const drawnMask = screen.container.querySelector('[data-editor-mask-index="1"]') as Element
-    drawnMask.dispatchEvent(
+    const rectGroup = screen.container.querySelector('[data-editor-mask-index="0"]') as Element
+    const beforeX = Number(drawnRect.getAttribute('x'))
+    const beforeY = Number(drawnRect.getAttribute('y'))
+
+    rectGroup.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
         button: 0,
         pointerId: 3,
         clientX: rect.left + rect.width * 0.3,
-        clientY: rect.top + rect.height * 0.25,
+        clientY: rect.top + rect.height * 0.35,
       }),
     )
-    await nextFrame()
+    await expect.poll(() => rectGroup.classList.contains('is-selected')).toBe(true)
+
     svg.dispatchEvent(
       new PointerEvent('pointermove', {
         bubbles: true,
         button: 0,
         pointerId: 3,
-        clientX: rect.left + rect.width * 0.38,
-        clientY: rect.top + rect.height * 0.33,
+        clientX: rect.left + rect.width * 0.4,
+        clientY: rect.top + rect.height * 0.5,
       }),
     )
-    await nextFrame()
+    await expect.poll(() => Number(drawnRect.getAttribute('x'))).toBeCloseTo(beforeX + 20, 0)
+    await expect.poll(() => Number(drawnRect.getAttribute('y'))).toBeCloseTo(beforeY + 30, 0)
+
     svg.dispatchEvent(
       new PointerEvent('pointerup', {
         bubbles: true,
         button: 0,
         pointerId: 3,
-        clientX: rect.left + rect.width * 0.38,
-        clientY: rect.top + rect.height * 0.33,
+        clientX: rect.left + rect.width * 0.4,
+        clientY: rect.top + rect.height * 0.5,
       }),
     )
-    await expect.poll(() => drawnMask.classList.contains('is-selected')).toBe(true)
+    expect(Number(drawnRect.getAttribute('x'))).toBeCloseTo(beforeX + 20, 0)
+    expect(Number(drawnRect.getAttribute('y'))).toBeCloseTo(beforeY + 30, 0)
+  })
 
-    // Zoom in / zoom out / reset controls
+  it('updates stage transform on zoom controls and pan drag without mutating masks', async () => {
+    const storage = freshStorage()
+    const asset = await storage.putAsset(DIAGRAM_SVG, 'image/svg+xml')
+
+    function Harness() {
+      const [header, setHeader] = useState('Zoom & Pan')
+      const [block, setBlock] = useState<OcclusionBlock>({
+        v: 1,
+        image: `asset:${asset.hash}`,
+        mode: 'hide-all',
+        masks: [{ id: 1, type: 'rect', x: 0.1, y: 0.1, w: 0.25, h: 0.2 }],
+      })
+      return (
+        <StrictMode>
+          <StorageProvider storage={storage}>
+            <OcclusionEditor
+              header={header}
+              onHeaderChange={setHeader}
+              block={block}
+              onBlockChange={setBlock}
+              onReplaceImage={async () => {}}
+            />
+          </StorageProvider>
+        </StrictMode>
+      )
+    }
+
+    const screen = await render(<Harness />)
+    await expect.poll(() => screen.container.querySelector('svg.io-svg')?.getAttribute('viewBox')).toBe('0 0 200 200')
+
+    const stage = screen.container.querySelector('.io-stage') as HTMLElement
+    const svg = screen.container.querySelector('svg.io-svg') as SVGSVGElement
+    expect(stage.style.transform).toBe('translate(0px, 0px) scale(1)')
+
+    // Zoom in, reset, zoom out, reset
     await screen.getByRole('button', { name: 'Zoom in' }).click()
-    await screen.getByRole('button', { name: '125%' }).click()
-    await screen.getByRole('button', { name: 'Zoom out' }).click()
-    await screen.getByRole('button', { name: '75%' }).click()
+    await expect.poll(() => stage.style.transform).toBe('translate(0px, 0px) scale(1.25)')
 
-    // Pan tool drag updates pan state without mutating masks
+    await screen.getByRole('button', { name: '125%' }).click()
+    await expect.poll(() => stage.style.transform).toBe('translate(0px, 0px) scale(1)')
+
+    await screen.getByRole('button', { name: 'Zoom out' }).click()
+    await expect.poll(() => stage.style.transform).toBe('translate(0px, 0px) scale(0.75)')
+
+    await screen.getByRole('button', { name: '75%' }).click()
+    await expect.poll(() => stage.style.transform).toBe('translate(0px, 0px) scale(1)')
+
+    // Pan tool drag translates .io-stage without changing mask count
     await screen.getByRole('button', { name: 'Pan' }).click()
     svg.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 4, clientX: 50, clientY: 50 }),
     )
-    await nextFrame()
+    await expect
+      .poll(() => {
+        svg.dispatchEvent(
+          new PointerEvent('pointermove', { bubbles: true, button: 0, pointerId: 4, clientX: 90, clientY: 80 }),
+        )
+        return stage.style.transform
+      })
+      .toBe('translate(40px, 30px) scale(1)')
+
     svg.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, button: 0, pointerId: 4, clientX: 80, clientY: 70 }),
+      new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 4, clientX: 90, clientY: 80 }),
     )
-    await nextFrame()
-    svg.dispatchEvent(
-      new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 4, clientX: 80, clientY: 70 }),
-    )
-    expect(screen.container.textContent).toContain('3 masks · 3 cards')
+    expect(stage.style.transform).toBe('translate(40px, 30px) scale(1)')
+    expect(screen.container.textContent).toContain('1 mask · 1 card')
   })
 })

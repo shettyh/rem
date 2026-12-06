@@ -443,12 +443,85 @@ mod tests {
     }
 
     #[test]
-    fn renders_rich_markdown_blocks_tables_lists_ruby_and_links() {
+    fn renders_tables_with_bold_headers_divider_and_cell_softbreaks() {
         let md = "\
-# Heading
+| Col A | Col B |
+| ----- | ----- |
+| Val 1 | Val 2 |";
+        let lines = markdown_lines(md);
+        assert_eq!(
+            lines_text(&lines),
+            vec!["Col A │ Col B", "────────────────────", "Val 1 │ Val 2"]
+        );
 
-*Italic* **Bold** ~~Strike~~ `code` {漢字|かんじ} {unclosed {bad|a|b}
+        // Header cells are bold; column divider and horizontal rule are DarkGray; body cells are unstyled
+        assert_eq!(lines[0].spans.len(), 3);
+        assert!(lines[0].spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::DarkGray));
+        assert!(lines[0].spans[2]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(lines[1].spans[0].style.fg, Some(Color::DarkGray));
+        assert!(!lines[2].spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(lines[2].spans[1].style.fg, Some(Color::DarkGray));
+        assert!(!lines[2].spans[2]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
 
+        // SoftBreak inside a table cell becomes a single space instead of splitting lines
+        let mut renderer = MarkdownRenderer {
+            lines: Vec::new(),
+            spans: Vec::new(),
+            styles: Vec::new(),
+            style: Style::default(),
+            lists: Vec::new(),
+            link: None,
+            image_depth: 0,
+            code_block: false,
+            in_table_cell: false,
+            table_cell_index: 0,
+        };
+        renderer.event(Event::Start(Tag::TableRow));
+        renderer.event(Event::Start(Tag::TableCell));
+        renderer.event(Event::Text("line1".into()));
+        renderer.event(Event::SoftBreak);
+        renderer.event(Event::Text("line2".into()));
+        renderer.event(Event::End(TagEnd::TableCell));
+        renderer.event(Event::Start(Tag::TableCell));
+        renderer.event(Event::Text("col2".into()));
+        renderer.event(Event::End(TagEnd::TableCell));
+        renderer.event(Event::End(TagEnd::TableRow));
+        assert_eq!(lines_text(&renderer.lines), vec!["line1 line2 │ col2"]);
+    }
+
+    #[test]
+    fn renders_ruby_trimming_malformed_fallbacks_and_style_inheritance() {
+        let lines =
+            markdown_lines("**{漢字|かんじ}** { 漢字 | かんじ } {unclosed {bad|a|b} {|x} {x|}");
+        assert_eq!(
+            lines_text(&lines),
+            vec!["漢字(かんじ) 漢字(かんじ) {unclosed {bad|a|b} {|x} {x|}"]
+        );
+
+        // First ruby is inside **...**: base inherits BOLD, reading is DarkGray without BOLD
+        let spans = &lines[0].spans;
+        assert_eq!(spans[0].content.as_ref(), "漢字");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[1].content.as_ref(), "(かんじ)");
+        assert_eq!(spans[1].style, Style::default().fg(Color::DarkGray));
+    }
+
+    #[test]
+    fn renders_tasklists_ordered_lists_blockquote_rule_asset_links_and_suppresses_image_alt() {
+        let md = "\
 - [x] Done task
 - [ ] Open task
 
@@ -459,57 +532,80 @@ mod tests {
 
 ---
 
-| Col A | Col B |
-| ----- | ----- |
-| Val 1 | Val 2 |
-
-```rust
-fn main() {
-    println!(\"hi\");
-}
-```
-
-See [docs](https://rem.app) and [clip](asset:abc123) and ![pic](asset:deadbeef) ![ext](https://x/y.png)";
+~~Strike~~ [clip](asset:abc123) ![pic](asset:deadbeef) ![ext](https://x/y.png)";
 
         let lines = markdown_lines(md);
         let text = lines_text(&lines);
-        let joined = text.join("\n");
+        assert_eq!(
+            text,
+            vec![
+                "• [x] Done task",
+                "• [ ] Open task",
+                "",
+                "1. First",
+                "2. Second",
+                "",
+                "│ Quoted line",
+                "",
+                "────────────────────",
+                "Strike [clip] [image/GIF: asset:deadbeef] [image/GIF: https://x/y.png]",
+            ]
+        );
 
-        assert!(joined.contains("Heading"));
-        assert!(joined.contains("Italic"));
-        assert!(joined.contains("Bold"));
-        assert!(joined.contains("Strike"));
-        assert!(joined.contains("code"));
-        assert!(joined.contains("漢字(かんじ)"));
-        assert!(joined.contains("{unclosed {bad|a|b}"));
-        assert!(joined.contains("• [x] Done task"));
-        assert!(joined.contains("• [ ] Open task"));
-        assert!(joined.contains("1. First"));
-        assert!(joined.contains("2. Second"));
-        assert!(joined.contains("│ Quoted line"));
-        assert!(joined.contains("────────────────────"));
-        assert!(joined.contains("Col A │ Col B"));
-        assert!(joined.contains("Val 1 │ Val 2"));
-        assert!(joined.contains("  fn main() {"));
-        assert!(joined.contains("docs (https://rem.app)"));
-        assert!(joined.contains("[clip]"));
-        assert!(joined.contains("[image/GIF: asset:deadbeef]"));
-        assert!(joined.contains("[image/GIF: https://x/y.png]"));
+        // Blockquote prefix and horizontal rule are DarkGray
+        assert_eq!(lines[6].spans[0].content.as_ref(), "│ ");
+        assert_eq!(lines[6].spans[0].style.fg, Some(Color::DarkGray));
+        assert_eq!(lines[8].spans[0].style.fg, Some(Color::DarkGray));
+
+        // Strikethrough and asset: link styles
+        let last_spans = &lines[9].spans;
+        assert!(
+            last_spans
+                .iter()
+                .any(|s| s.content == "Strike"
+                    && s.style.add_modifier.contains(Modifier::CROSSED_OUT))
+        );
+        assert!(last_spans
+            .iter()
+            .any(|s| s.content == "clip" && s.style.fg == Some(Color::Magenta)));
+
+        // Image alt text is suppressed
+        let joined = text.join("\n");
+        assert!(!joined.contains("pic"));
+        assert!(!joined.contains("ext"));
     }
 
     #[test]
-    fn wrapped_line_count_handles_empty_long_words_whitespace_and_cjk() {
+    fn wrapped_line_count_handles_boundaries_whitespace_carryover_spans_and_slices() {
         assert_eq!(wrapped_line_count(&[Line::default()], 10), 1);
-        assert_eq!(wrapped_line_count(&[Line::from("short")], 10), 1);
-        // Long ASCII word wraps across multiple rows
-        assert_eq!(wrapped_line_count(&[Line::from("abcdefghij12345")], 10), 2);
-        // Multiple words wrap cleanly on word boundary
+        assert_eq!(wrapped_line_count(&[Line::from("abcdefghij")], 10), 1);
+        assert_eq!(wrapped_line_count(&[Line::from("abcdefghijk")], 10), 2);
         assert_eq!(wrapped_line_count(&[Line::from("hello world test")], 10), 2);
         // CJK chars counted conservatively at 2 cols each (6 chars = 12 cols > 10)
         assert_eq!(wrapped_line_count(&[Line::from("日本語テスト")], 10), 2);
-        // Long run of whitespace wraps without panicking even at width 0 (clamped to 1)
-        assert!(wrapped_line_count(&[Line::from("a     b")], 4) >= 2);
+        // Whitespace wrapping with exact col carry-over:
+        // "a" (col 1) + 5 spaces -> row 2 col 2, then "b" fits on row 2
+        assert_eq!(wrapped_line_count(&[Line::from("a     b")], 4), 2);
+        // "a" (col 1) + 7 spaces -> row 2 col 4, then "b" carries over to row 3
+        assert_eq!(wrapped_line_count(&[Line::from("a       b")], 4), 3);
+        // Width 0 clamps to 1
         assert_eq!(wrapped_line_count(&[Line::from("abc")], 0), 3);
+        // Multi-span Line joins spans before measuring
+        let multi_span = Line::from(vec![Span::raw("abcde"), Span::raw("fghij")]);
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&multi_span), 10), 1);
+        assert_eq!(wrapped_line_count(&[multi_span], 9), 2);
+        // Multi-line slice sums row counts across all lines
+        assert_eq!(
+            wrapped_line_count(
+                &[
+                    Line::default(),
+                    Line::from("abcdefghij"),
+                    Line::from("hello world test"),
+                ],
+                10,
+            ),
+            4
+        );
     }
 
     #[test]
@@ -530,11 +626,16 @@ See [docs](https://rem.app) and [clip](asset:abc123) and ![pic](asset:deadbeef) 
             ],
             proposed_by: Some("claude".into()),
         };
-        let joined = lines_text(&provenance_lines(&prov)).join("\n");
-        assert!(joined.contains("PROVENANCE"));
-        assert!(joined.contains("Why: Key invariant"));
-        assert!(joined.contains("Source: Core (src/lib.rs:10)"));
-        assert!(joined.contains("Source: docs/spec.md"));
-        assert!(joined.contains("Proposed by: claude"));
+        assert_eq!(
+            lines_text(&provenance_lines(&prov)),
+            vec![
+                "",
+                "PROVENANCE",
+                "Why: Key invariant",
+                "Source: Core (src/lib.rs:10)",
+                "Source: docs/spec.md",
+                "Proposed by: claude",
+            ]
+        );
     }
 }

@@ -47,7 +47,7 @@ struct Slot {
 /// Coalesced patterns (same entity within the same push batch, strictly preserving CRDT semantics,
 /// foreign-key ordering, FSRS review logs, leech effects, and `StudySession::undo_last_grade()`):
 /// - `DeckUpsert`: folds into the earliest `DeckUpsert` slot for that deck (keeping it before any
-///   `CardCreate` for that deck in the same batch) when `later.hlc >= earlier.hlc`.
+///   `CardCreate` for that deck in the same batch) when `later.hlc > earlier.hlc`.
 /// - `CardContentPatch`: drops superseded earlier `CardContentPatch` for the same card.
 /// - `CardSuspendPatch`: drops superseded earlier `CardSuspendPatch` for the same card.
 /// - Learning-step `CardReview` (`review_log_id == None && !leech_tag_added && !leech_suspended`):
@@ -69,7 +69,7 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
             SyncOp::DeckUpsert { id, hlc, .. } => {
                 if let Some(&prev_idx) = deck_upsert_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_mut() {
-                        if hlc.as_str() >= prev.payload.hlc() {
+                        if hlc.as_str() > prev.payload.hlc() {
                             // Update in place at `prev_idx` so the deck still precedes any
                             // `CardCreate` referencing this deck in the same batch.
                             prev.folded_op_ids.push(op_id.clone());
@@ -110,7 +110,7 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
                 let mut folded = Vec::new();
                 if let Some(&prev_idx) = card_content_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_ref() {
-                        if hlc.as_str() >= prev.payload.hlc() {
+                        if hlc.as_str() > prev.payload.hlc() {
                             let prev = slots[prev_idx].take().expect("checked above");
                             folded.extend(prev.folded_op_ids);
                         }
@@ -129,7 +129,7 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
                 let mut folded = Vec::new();
                 if let Some(&prev_idx) = card_suspend_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_ref() {
-                        if hlc.as_str() >= prev.payload.hlc() {
+                        if hlc.as_str() > prev.payload.hlc() {
                             let prev = slots[prev_idx].take().expect("checked above");
                             folded.extend(prev.folded_op_ids);
                         }
@@ -157,7 +157,7 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
                 let mut folded = Vec::new();
                 if let Some(prev_idx) = learning_review_idx.remove(&key) {
                     if let Some(prev) = slots[prev_idx].as_ref() {
-                        if hlc.as_str() >= prev.payload.hlc() {
+                        if hlc.as_str() > prev.payload.hlc() {
                             let prev = slots[prev_idx].take().expect("checked above");
                             folded.extend(prev.folded_op_ids);
                         }

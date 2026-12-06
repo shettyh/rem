@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { forAll, pick, randBool, randInt, randString } from '../../test/prop'
 import {
+  MIN_MASK_EXTENT,
   composeOcclusionDocument,
   extractOcclusionDocument,
   extractOcclusionIndices,
@@ -11,6 +12,8 @@ import {
   occlusionBadgeLabel,
   parseOcclusionBlocks,
   parseOcclusionJson,
+  sanitizeHeaderBeforeOcclusion,
+  sanitizeOcclusionMask,
   serializeOcclusionBlock,
   splitMarkdownOcclusion,
   stripOcclusionMarkup,
@@ -162,48 +165,116 @@ describe('image occlusion markdown helpers', () => {
     expect(parsedEdge!.masks[0].x + parsedEdge!.masks[0].w).toBeLessThanOrEqual(1)
   })
 
-  it('property: composed occlusion blocks always round-trip cleanly and fuzzed inputs never throw', () => {
+  it('property: occlusion blocks round-trip with full fidelity, fence-injected headers sanitize safely, and out-of-bounds masks clamp cleanly', () => {
     const alphabet = 'abc123\n\r`~{}[]":, \t#*'
+    const fenceOpeners = ['```', '```ts', '````', '~~~', '~~~~md']
+    const lineBreaks = ['\n', '\r', '\r\n']
+    const altOptions = ['Diagram', 'Heart Chambers', 'CPU Pipeline', undefined] as const
+
     forAll(150, 0x51a7c0de, (rng) => {
       const maskCount = randInt(rng, 1, 6)
       const masks = Array.from({ length: maskCount }, (_, idx) => {
-        const x = Math.round(rng() * 8000) / 10000
-        const y = Math.round(rng() * 8000) / 10000
-        const w = Math.max(0.02, Math.round(rng() * (1 - x) * 10000) / 10000)
-        const h = Math.max(0.02, Math.round(rng() * (1 - y) * 10000) / 10000)
+        const xi = randInt(rng, 0, 8000)
+        const yi = randInt(rng, 0, 8000)
+        const wi = randInt(rng, 200, 10000 - xi)
+        const hi = randInt(rng, 200, 10000 - yi)
         return {
           id: randInt(rng, 1, idx + 1),
           type: pick(rng, ['rect', 'ellipse'] as const),
-          x,
-          y,
-          w,
-          h,
+          x: xi / 10_000,
+          y: yi / 10_000,
+          w: wi / 10_000,
+          h: hi / 10_000,
         }
       })
       const block: OcclusionBlock = {
         v: 1,
         image: `asset:${HASH}`,
         mode: pick(rng, ['hide-all', 'hide-one'] as const),
-        alt: randBool(rng) ? 'Diagram' : undefined,
+        alt: pick(rng, altOptions),
         masks,
       }
-      const header = randBool(rng) ? randString(rng, alphabet, 0, 24) : ''
-      const footer = randBool(rng) ? randString(rng, alphabet, 0, 24) : ''
-      const doc = composeOcclusionDocument(header, block, footer)
 
+      // 1. Direct serializeOcclusionBlock -> parseOcclusionBlocks round-trip fidelity
+      const serialized = serializeOcclusionBlock(block)
+      const parsedSerialized = parseOcclusionBlocks(serialized)
+      expect(parsedSerialized).toHaveLength(1)
+      expect(parsedSerialized[0].block.image).toBe(block.image)
+      expect(parsedSerialized[0].block.alt).toBe(block.alt)
+      expect(parsedSerialized[0].block.mode).toBe(block.mode)
+      expect(parsedSerialized[0].block.masks).toEqual(masks)
+
+      // 2. Composed document round-trip, including explicit fence-injection headers
+      const headerKind = randInt(rng, 0, 2)
+      let header = ''
+      if (headerKind === 1) {
+        header = randString(rng, alphabet, 1, 24)
+      } else if (headerKind === 2) {
+        const opener = pick(rng, fenceOpeners)
+        const brk = pick(rng, lineBreaks)
+        const prefix = randBool(rng) ? `## Title${brk}` : ''
+        const body = randString(rng, 'abc123 \t', 0, 16)
+        header = `${prefix}${opener}${brk}${body}`
+      }
+      const footer = randBool(rng) ? randString(rng, alphabet, 0, 24) : ''
+
+      const doc = composeOcclusionDocument(header, block, footer)
       expect(hasImageOcclusion(doc)).toBe(true)
+
       const parsed = parseOcclusionBlocks(doc)
       expect(parsed).toHaveLength(1)
+      const expectedHeader = sanitizeHeaderBeforeOcclusion(header).trim()
+      const derivedAlt = expectedHeader
+        ? expectedHeader.split('\n')[0].replace(/^#+\s*/, '').trim()
+        : ''
+      const expectedAlt = derivedAlt || block.alt
+
+      expect(parsed[0].block.image).toBe(block.image)
+      expect(parsed[0].block.alt).toBe(expectedAlt)
       expect(parsed[0].block.mode).toBe(block.mode)
-      expect(parsed[0].block.masks).toHaveLength(masks.length)
-      for (const m of parsed[0].block.masks) {
+      expect(parsed[0].block.masks).toEqual(masks)
+
+      const extracted = extractOcclusionDocument(doc)
+      expect(extracted).not.toBeNull()
+      expect(extracted!.header).toBe(expectedHeader)
+      expect(extracted!.footer).toBe(footer.trim())
+      expect(extracted!.block).toEqual(parsed[0].block)
+
+      // 3. Out-of-bounds and unrounded mask coordinates clamp and round cleanly
+      const rawMask = {
+        id: randInt(rng, 1, 10),
+        type: pick(rng, ['rect', 'ellipse'] as const),
+        x: rng() * 2 - 0.5, // [-0.5, 1.5)
+        y: rng() * 2 - 0.5,
+        w: rng() * 1.7 - 0.2, // [-0.2, 1.5)
+        h: rng() * 1.7 - 0.2,
+      }
+      const sanitized = sanitizeOcclusionMask(rawMask)
+      if (rawMask.w < MIN_MASK_EXTENT || rawMask.h < MIN_MASK_EXTENT) {
+        expect(sanitized).toBeNull()
+      } else {
+        expect(sanitized).not.toBeNull()
+        const m = sanitized!
+        expect(m.id).toBe(rawMask.id)
+        expect(m.type).toBe(rawMask.type)
         expect(m.x).toBeGreaterThanOrEqual(0)
+        expect(m.x).toBeLessThanOrEqual(1 - MIN_MASK_EXTENT)
         expect(m.y).toBeGreaterThanOrEqual(0)
+        expect(m.y).toBeLessThanOrEqual(1 - MIN_MASK_EXTENT)
+        expect(m.w).toBeGreaterThanOrEqual(MIN_MASK_EXTENT)
+        expect(m.h).toBeGreaterThanOrEqual(MIN_MASK_EXTENT)
         expect(m.x + m.w).toBeLessThanOrEqual(1)
         expect(m.y + m.h).toBeLessThanOrEqual(1)
+        expect(Math.round(m.x * 10_000) / 10_000).toBe(m.x)
+        expect(Math.round(m.y * 10_000) / 10_000).toBe(m.y)
+        expect(Math.round(m.w * 10_000) / 10_000).toBe(m.w)
+        expect(Math.round(m.h * 10_000) / 10_000).toBe(m.h)
+        if (rawMask.x < 0) expect(m.x).toBe(0)
+        if (rawMask.y < 0) expect(m.y).toBe(0)
+        expect(sanitizeOcclusionMask(m)).toEqual(m)
       }
 
-      // Arbitrary fuzzed strings must never throw
+      // 4. Arbitrary fuzzed strings must never throw
       const noise = randString(rng, alphabet, 0, 64)
       expect(() => parseOcclusionJson(noise)).not.toThrow()
       expect(() => parseOcclusionBlocks(noise)).not.toThrow()

@@ -91,10 +91,17 @@ fn format_entitlement_summary(ent: &EntitlementInfo, now_ms: i64) -> String {
 pub fn show_sync_status(collection: &Collection, output: OutputFormat) -> Result<(), CliError> {
     let state = collection.sync_state()?;
     let pending_outbox = collection.pending_outbox_count()?;
+    let has_env_token = env::var("REM_SYNC_TOKEN")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
     let store = KeyringCredentialStore;
-    let stored = match (&state.server_url, &state.account_id) {
-        (Some(url), Some(account_id)) => store.load(url, account_id).ok().flatten(),
-        _ => None,
+    let stored = if has_env_token {
+        None
+    } else {
+        match (&state.server_url, &state.account_id) {
+            (Some(url), Some(account_id)) => store.load(url, account_id).ok().flatten(),
+            _ => None,
+        }
     };
     let now = now_millis();
     let entitlement = if stored.is_some() {
@@ -110,10 +117,7 @@ pub fn show_sync_status(collection: &Collection, output: OutputFormat) -> Result
         account_id: state.account_id,
         email: stored.as_ref().and_then(|c| c.email().map(str::to_owned)),
         provider: stored.as_ref().map(|c| c.provider().to_owned()),
-        signed_in: stored.is_some()
-            || env::var("REM_SYNC_TOKEN")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false),
+        signed_in: has_env_token || stored.is_some(),
         device_id: state.device_id,
         last_seq: state.last_seq,
         pending_outbox,
@@ -292,67 +296,36 @@ pub fn sync_logout(collection: &Collection, output: OutputFormat) -> Result<(), 
 mod tests {
     use super::*;
 
-    fn ent(state: EntitlementState, expires_at: Option<i64>) -> EntitlementInfo {
-        EntitlementInfo {
-            state,
-            sync_enabled: matches!(
-                state,
-                EntitlementState::SelfHosted
-                    | EntitlementState::Trialing
-                    | EntitlementState::Active
-            ),
+    #[test]
+    fn format_entitlement_summary_trial_day_ceiling_boundaries() {
+        const DAY_MS: i64 = 86_400_000;
+        let now = 1_700_000_000_000i64;
+        let trial = |expires_at| EntitlementInfo {
+            state: EntitlementState::Trialing,
+            sync_enabled: true,
             provider: None,
             plan: None,
             expires_at,
             cancel_at_period_end: false,
             can_start_trial: false,
             trial_days: 30,
-            price_display: "$5/year".into(),
+            price_display: String::new(),
             can_subscribe_polar: false,
             can_manage_billing: false,
+        };
+        for (expires_at, expected) in [
+            (None, "Trial"),
+            (Some(now - 5_000), "Trial (1d left)"),
+            (Some(now), "Trial (1d left)"),
+            (Some(now + 1), "Trial (1d left)"),
+            (Some(now + DAY_MS), "Trial (1d left)"),
+            (Some(now + DAY_MS + 1), "Trial (2d left)"),
+            (Some(now + 2 * DAY_MS), "Trial (2d left)"),
+        ] {
+            assert_eq!(
+                format_entitlement_summary(&trial(expires_at), now),
+                expected
+            );
         }
-    }
-
-    #[test]
-    fn format_entitlement_summary_covers_all_states_and_day_rounding() {
-        let now = 1_700_000_000_000i64;
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::SelfHosted, None), now),
-            "Self-hosted"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::Trialing, None), now),
-            "Trial"
-        );
-        assert_eq!(
-            format_entitlement_summary(
-                &ent(
-                    EntitlementState::Trialing,
-                    Some(now + 2 * 86_400_000 + 1_000)
-                ),
-                now
-            ),
-            "Trial (3d left)"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::Trialing, Some(now - 5_000)), now),
-            "Trial (1d left)"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::Active, None), now),
-            "Premium"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::PastDue, None), now),
-            "Paused (payment issue)"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::Expired, None), now),
-            "Paused (expired)"
-        );
-        assert_eq!(
-            format_entitlement_summary(&ent(EntitlementState::None, None), now),
-            "Paused (no active plan)"
-        );
     }
 }

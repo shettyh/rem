@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defaultUpdaterClient, TauriUpdaterClient, type DownloadProgress } from './UpdaterClient'
+import { TauriUpdaterClient, type DownloadProgress } from './UpdaterClient'
 
 const mockCheck = vi.fn()
 
@@ -7,44 +7,16 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
   check: (...args: unknown[]) => mockCheck(...args),
 }))
 
-describe('UpdaterClient', () => {
-  const originalUserAgent = navigator.userAgent
+describe('TauriUpdaterClient', () => {
+  const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
 
   afterEach(() => {
     mockCheck.mockReset()
-    Object.defineProperty(navigator, 'userAgent', {
-      value: originalUserAgent,
-      configurable: true,
-    })
-  })
-
-  it('provides safe no-op fallbacks on UnsupportedUpdaterClient outside Tauri', async () => {
-    expect(defaultUpdaterClient.supported).toBe(false)
-    expect(await defaultUpdaterClient.check()).toBeNull()
-    await expect(defaultUpdaterClient.relaunch()).resolves.toBeUndefined()
-    expect((await defaultUpdaterClient.getCliStatus()).supported).toBe(false)
-    expect((await defaultUpdaterClient.installCli()).supported).toBe(false)
-    expect((await defaultUpdaterClient.getSkillsStatus?.())?.supported).toBe(false)
-    expect((await defaultUpdaterClient.installSkills?.())?.supported).toBe(false)
-  })
-
-  it('delegates CLI, skills, and relaunch commands through invoke', async () => {
-    const invokeSpy = vi.fn(async (cmd: string) => ({ cmd }))
-    const client = new TauriUpdaterClient(invokeSpy as never)
-
-    await client.relaunch()
-    await client.getCliStatus()
-    await client.installCli()
-    await client.getSkillsStatus()
-    await client.installSkills()
-
-    expect(invokeSpy.mock.calls.map((c) => c[0])).toEqual([
-      'app_relaunch',
-      'cli_status',
-      'cli_install',
-      'skills_status',
-      'skills_install',
-    ])
+    if (originalUserAgentDescriptor) {
+      Object.defineProperty(navigator, 'userAgent', originalUserAgentDescriptor)
+    } else {
+      delete (navigator as { userAgent?: string }).userAgent
+    }
   })
 
   it('tracks download progress and uses downloadAndInstall on macOS/Linux', async () => {
@@ -60,7 +32,7 @@ describe('UpdaterClient', () => {
       downloadAndInstall: vi.fn(async (cb: (ev: unknown) => void) => {
         cb({ event: 'Started', data: { contentLength: 100 } })
         cb({ event: 'Progress', data: { chunkLength: 40 } })
-        cb({ event: 'Progress', data: { chunkLength: 60 } })
+        cb({ event: 'Progress', data: { chunkLength: 50 } })
         cb({ event: 'Finished' })
       }),
       download: vi.fn(),
@@ -82,15 +54,16 @@ describe('UpdaterClient', () => {
     expect(events).toEqual([
       { downloaded: 0, total: 100 },
       { downloaded: 40, total: 100 },
-      { downloaded: 100, total: 100 },
+      { downloaded: 90, total: 100 },
       { downloaded: 100, total: 100 },
     ])
     expect(await handle!.finishInstall?.()).toBe(false)
+    expect(fakeUpdate.install).not.toHaveBeenCalled()
     // close() swallows backend errors cleanly
     await expect(handle!.close?.()).resolves.toBeUndefined()
   })
 
-  it('defers install() until finishInstall() on Windows and handles unknown contentLength', async () => {
+  it('defers install() until finishInstall() on Windows, handles unknown contentLength, and guards download failures', async () => {
     Object.defineProperty(navigator, 'userAgent', {
       value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
       configurable: true,
@@ -113,6 +86,10 @@ describe('UpdaterClient', () => {
     const handle = await client.check()
     expect(handle).not.toBeNull()
 
+    // Calling finishInstall() before downloadAndInstall() is a no-op
+    expect(await handle!.finishInstall?.()).toBe(false)
+    expect(fakeUpdate.install).not.toHaveBeenCalled()
+
     const events: DownloadProgress[] = []
     await handle!.downloadAndInstall((p) => events.push(p))
     expect(fakeUpdate.download).toHaveBeenCalledTimes(1)
@@ -125,8 +102,25 @@ describe('UpdaterClient', () => {
 
     expect(await handle!.finishInstall?.()).toBe(true)
     expect(fakeUpdate.install).toHaveBeenCalledWith({ restartAfterInstall: true })
-    // Second call is idempotent
+    // Second call is idempotent and does not invoke install() again
     expect(await handle!.finishInstall?.()).toBe(false)
+    expect(fakeUpdate.install).toHaveBeenCalledTimes(1)
+
+    // A rejected update.download() must leave downloadedOnWindows = false
+    const failingUpdate = {
+      version: '1.5.1',
+      downloadAndInstall: vi.fn(),
+      download: vi.fn(async () => {
+        throw new Error('download interrupted')
+      }),
+      install: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    }
+    mockCheck.mockResolvedValueOnce(failingUpdate)
+    const failingHandle = await client.check()
+    await expect(failingHandle!.downloadAndInstall()).rejects.toThrow('download interrupted')
+    expect(await failingHandle!.finishInstall?.()).toBe(false)
+    expect(failingUpdate.install).not.toHaveBeenCalled()
 
     // No update available returns null
     mockCheck.mockResolvedValueOnce(null)

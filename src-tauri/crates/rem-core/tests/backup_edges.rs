@@ -1,7 +1,7 @@
 use rem_core::{
-    parse_backup_json, Collection, DeckPatch, DeckSettings, DraftDecision, FsrsState, Grade,
-    InsertionOrder, LeechAction, NewDraftInput, ProposalMetadata, ProposalMode, StudyRequest,
-    StudySession, MAX_VALID_TIMESTAMP_MS,
+    parse_backup_json, Collection, CollectionError, DeckPatch, DeckSettings, DraftDecision,
+    FsrsState, Grade, InsertionOrder, LeechAction, NewDraftInput, ProposalMetadata, ProposalMode,
+    StudyRequest, StudySession, MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
 };
 use tempfile::TempDir;
 
@@ -97,10 +97,11 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
         .unwrap();
     assert_eq!(cloze_cards.len(), 2);
 
+    // Grade Easy so the card immediately graduates through FSRS and records a persisted review log.
     let mut session =
         StudySession::start(&source, StudyRequest::deck(deck.id.clone()), 2_000).unwrap();
     session.reveal(2_000).unwrap();
-    session.grade(&source, Grade::Good, 2_000).unwrap();
+    session.grade(&source, Grade::Easy, 2_000).unwrap();
     source
         .update_card(
             &card.id,
@@ -114,10 +115,13 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
 
     let exported = source.export_backup_json(3_000).unwrap();
 
-    // Preview on a target that already has CS::Systems -> classified as replaced
+    // Preview on a target that already has CS::Systems -> classified as replaced; Unrelated stays untouched.
     let (_d2, target) = open_temp_collection();
     target.create_deck("CS::Systems", 500).unwrap();
-    target.create_deck("Unrelated", 500).unwrap();
+    let unrelated = target.create_deck("Unrelated", 500).unwrap();
+    let unrelated_card = target
+        .create_card(&unrelated.id, "Keep Q", "Keep A", vec!["keep".into()], 510)
+        .unwrap();
 
     let preview = target.preview_backup_json(&exported, 4_000).unwrap();
     assert_eq!(preview.added, Vec::<String>::new());
@@ -127,7 +131,7 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
     );
     assert_eq!(preview.total_cards, 3);
 
-    // Import replaces CS and CS::Systems and preserves reviews, provenance, settings, and suspension
+    // Import replaces CS and CS::Systems and preserves reviews, provenance, settings, and suspension.
     let result = target.import_backup_json(&exported, 4_000).unwrap();
     assert!(result.added.is_empty());
     assert_eq!(
@@ -138,14 +142,30 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
     let decks = target.list_decks().unwrap();
     let imported_deck = decks.iter().find(|d| d.name == "CS::Systems").unwrap();
     assert_eq!(imported_deck.color, "#e8638c");
+    assert_eq!(imported_deck.settings.new_per_day, 15);
+    assert_eq!(imported_deck.settings.max_reviews, 200);
+    assert_eq!(imported_deck.settings.learn_steps, "1m 5m");
     assert_eq!(
         imported_deck.settings.insertion_order,
         InsertionOrder::Random
     );
-    assert_eq!(imported_deck.settings.leech_action, LeechAction::Suspend);
+    assert_eq!(imported_deck.settings.relearn_steps, "10m");
     assert_eq!(imported_deck.settings.minimum_interval, 2);
-    assert!(imported_deck.settings.show_timer);
+    assert_eq!(imported_deck.settings.leech_threshold, 5);
+    assert_eq!(imported_deck.settings.leech_action, LeechAction::Suspend);
     assert!(!imported_deck.settings.bury_related);
+    assert!(imported_deck.settings.show_timer);
+    assert!((imported_deck.settings.desired_retention - 0.92).abs() < 1e-9);
+    assert_eq!(imported_deck.settings.maximum_interval, 3650);
+    assert_eq!(imported_deck.settings.fsrs_weights, None);
+
+    // Unrelated deck and its card remain intact after importing CS::Systems.
+    let kept_unrelated = decks.iter().find(|d| d.name == "Unrelated").unwrap();
+    assert_eq!(kept_unrelated.id, unrelated.id);
+    let kept_unrelated_cards = target.list_cards(&kept_unrelated.id).unwrap();
+    assert_eq!(kept_unrelated_cards.len(), 1);
+    assert_eq!(kept_unrelated_cards[0].id, unrelated_card.id);
+    assert_eq!(kept_unrelated_cards[0].front, "Keep Q");
 
     let imported_cards = target.list_cards(&imported_deck.id).unwrap();
     assert_eq!(imported_cards.len(), 3);
@@ -154,18 +174,45 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
         .find(|c| c.front.contains("ACID stand for"))
         .unwrap();
     assert!(acid_card.suspended);
+    assert_eq!(acid_card.tags, vec!["db".to_owned(), "systems".to_owned()]);
     assert_eq!(
         acid_card.provenance.rationale.as_deref(),
         Some("Core database property")
     );
     assert_eq!(acid_card.provenance.sources.len(), 1);
+    assert_eq!(acid_card.provenance.sources[0].locator, "ddia:ch7");
+    assert_eq!(
+        acid_card.provenance.sources[0].label.as_deref(),
+        Some("DDIA")
+    );
+    assert_eq!(acid_card.provenance.proposed_by.as_deref(), Some("cli"));
+
+    // Both cloze siblings round-trip and share the same sibling_group_id.
     let cloze_one = imported_cards
         .iter()
         .find(|c| c.cloze_index == Some(1))
         .unwrap();
+    let cloze_two = imported_cards
+        .iter()
+        .find(|c| c.cloze_index == Some(2))
+        .unwrap();
     assert!(cloze_one.sibling_group_id.is_some());
+    assert_eq!(cloze_one.sibling_group_id, cloze_two.sibling_group_id);
 
-    // Preview on a fresh collection classifies CS and CS::Systems as added
+    // Review logs and FSRS scheduling state round-trip onto the graded card.
+    let imported_logs = target.list_review_logs(&imported_deck.id).unwrap();
+    assert_eq!(imported_logs.len(), 1);
+    assert_eq!(imported_logs[0].grade, Grade::Easy);
+    assert_eq!(imported_logs[0].reviewed_at, 2_000);
+    let reviewed_card = imported_cards
+        .iter()
+        .find(|c| c.id == imported_logs[0].card_id)
+        .expect("review log must reference an imported card");
+    assert!(reviewed_card.scheduling.reps > 0);
+    assert!(reviewed_card.scheduling.stability > 0.0);
+    assert_eq!(reviewed_card.scheduling.last_review, Some(2_000));
+
+    // Preview on a fresh collection classifies CS and CS::Systems as added.
     let (_d3, fresh) = open_temp_collection();
     let fresh_preview = fresh.preview_backup_json(&exported, 4_000).unwrap();
     assert_eq!(
@@ -177,72 +224,105 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
 
 #[test]
 fn parse_backup_json_handles_legacy_sm2_omitted_format_and_lenient_fields() {
+    let valid_weights: Vec<f64> = fsrs::DEFAULT_PARAMETERS
+        .iter()
+        .map(|&w| (f64::from(w) * 10_000.0).round() / 10_000.0)
+        .collect();
+
     let raw = serde_json::json!({
         "version": 1,
-        "decks": [{
-            "name": "  Legacy :: Deck  ",
-            "createdAt": 1700000000000.4,
-            "color": "   ",
-            "settings": {
-                "newPerDay": 50000,
-                "maxReviews": 50000,
-                "learnSteps": " 1m 10m ",
-                "insertionOrder": "random",
-                "relearnSteps": " 10m ",
-                "minimumInterval": 999,
-                "leechThreshold": 0,
-                "leechAction": "suspend",
-                "buryRelated": false,
-                "showTimer": true,
-                "desiredRetention": 1.5,
-                "maximumInterval": 999999,
-                "fsrsWeights": [1.0, "bad"]
-            },
-            "cards": [{
-                "front": "Legacy Q",
-                "back": "Legacy A",
-                "createdAt": 1700000000000i64,
-                "updatedAt": 1700000000500.6,
-                "tags": ["legacy"],
-                "suspended": false,
-                "lastAgainAt": null,
-                "scheduling": {
-                    "due": 1700000001000i64,
-                    "repetitions": 3,
-                    "intervalDays": 12,
-                    "easeFactor": 2.5
+        "decks": [
+            {
+                "name": "  Legacy :: Deck  ",
+                "createdAt": 1700000000000.4,
+                "color": "   ",
+                "settings": {
+                    "newPerDay": 50000,
+                    "maxReviews": 50000,
+                    "learnSteps": " 1m 10m ",
+                    "insertionOrder": "random",
+                    "relearnSteps": " 10m ",
+                    "minimumInterval": 999,
+                    "leechThreshold": 0,
+                    "leechAction": "suspend",
+                    "buryRelated": false,
+                    "showTimer": true,
+                    "desiredRetention": 1.5,
+                    "maximumInterval": 999999,
+                    "fsrsWeights": [1.0, "bad"]
                 },
-                "reviews": [
-                    { "reviewedAt": 1700000000100i64, "grade": "again" },
-                    { "reviewedAt": 1700000000200i64, "grade": "hard" },
-                    { "reviewedAt": 1700000000300i64, "grade": "good" },
-                    { "reviewedAt": 1700000000400i64, "grade": "easy" }
-                ],
-                "sources": [
-                    "not-an-object",
-                    { "locator": "   " },
-                    { "locator": " ch1.md ", "label": "  " }
-                ],
-                "siblingGroupId": "  ",
-                "clozeIndex": 0
-            }]
-        }]
+                "cards": [{
+                    "front": "Legacy Q",
+                    "back": "Legacy A",
+                    "createdAt": 1700000000000i64,
+                    "updatedAt": 1700000000500.6,
+                    "tags": ["legacy"],
+                    "suspended": false,
+                    "lastAgainAt": null,
+                    "scheduling": {
+                        "due": 1700000001000i64,
+                        "repetitions": 3,
+                        "intervalDays": 12,
+                        "easeFactor": 2.5
+                    },
+                    "reviews": [
+                        { "reviewedAt": 1700000000100i64, "grade": "again" },
+                        { "reviewedAt": 1700000000200i64, "grade": "hard" },
+                        { "reviewedAt": 1700000000300i64, "grade": "good" },
+                        { "reviewedAt": 1700000000400i64, "grade": "easy" }
+                    ],
+                    "sources": [
+                        "not-an-object",
+                        { "locator": "   " },
+                        { "locator": " ch1.md ", "label": "  " }
+                    ],
+                    "siblingGroupId": "  ",
+                    "clozeIndex": 0
+                }]
+            },
+            {
+                "name": "ValidWeights",
+                "createdAt": 1700000000000i64,
+                "settings": {
+                    "fsrsWeights": valid_weights
+                },
+                "cards": []
+            },
+            {
+                "name": "WrongLengthWeights",
+                "createdAt": 1700000000000i64,
+                "settings": {
+                    "fsrsWeights": [0.4, 0.6, 1.2]
+                },
+                "cards": []
+            }
+        ]
     })
     .to_string();
 
     let parsed = parse_backup_json(&raw, 9_999).unwrap();
-    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed.len(), 3);
+
     let deck = &parsed[0];
     assert_eq!(deck.name, "Legacy::Deck");
+    assert_eq!(deck.created_at, 1_700_000_000_000);
     assert_eq!(deck.color, None);
     assert_eq!(deck.settings.new_per_day, 9_999);
     assert_eq!(deck.settings.max_reviews, 9_999);
+    assert_eq!(deck.settings.learn_steps, "1m 10m");
+    assert_eq!(deck.settings.insertion_order, InsertionOrder::Random);
+    assert_eq!(deck.settings.relearn_steps, "10m");
     assert_eq!(deck.settings.minimum_interval, 1); // out-of-range 999 ignored
     assert_eq!(deck.settings.leech_threshold, 8); // out-of-range 0 ignored
+    assert_eq!(deck.settings.leech_action, LeechAction::Suspend);
+    assert!(!deck.settings.bury_related);
+    assert!(deck.settings.show_timer);
     assert_eq!(deck.settings.desired_retention, 0.9); // out-of-range 1.5 ignored
-    assert_eq!(deck.settings.fsrs_weights, None); // invalid weights array ignored
+    assert_eq!(deck.settings.maximum_interval, MAX_MAXIMUM_INTERVAL_DAYS); // 999999 clamped
+    assert_eq!(deck.settings.fsrs_weights, None); // non-numeric element ignored
 
     let card = &deck.cards[0];
+    assert_eq!(card.updated_at, 1_700_000_000_501);
     assert_eq!(card.scheduling, FsrsState::initial(9_999));
     assert_eq!(card.reviews.len(), 4);
     assert_eq!(card.reviews[0].grade, Grade::Again);
@@ -254,6 +334,10 @@ fn parse_backup_json_handles_legacy_sm2_omitted_format_and_lenient_fields() {
     assert_eq!(card.provenance.sources[0].label, None);
     assert_eq!(card.sibling_group_id, None);
     assert_eq!(card.cloze_index, None);
+
+    // Valid FSRS weights are preserved; finite wrong-length weights are leniently ignored.
+    assert_eq!(parsed[1].settings.fsrs_weights, Some(valid_weights));
+    assert_eq!(parsed[2].settings.fsrs_weights, None);
 }
 
 #[test]
@@ -272,6 +356,31 @@ fn parse_backup_json_rejects_malformed_envelopes_duplicate_decks_and_bad_schedul
                 { "name": "CS::Rust", "createdAt": 1000, "cards": [] },
                 { "name": " CS :: Rust ", "createdAt": 2000, "cards": [] }
             ]
+        })
+        .to_string(),
+        // Blank card front
+        serde_json::json!({
+            "format": "rem-backup",
+            "version": 1,
+            "decks": [{
+                "name": "BlankFront",
+                "createdAt": 1000,
+                "cards": [{
+                    "front": "   ",
+                    "back": "A",
+                    "createdAt": 1000,
+                    "updatedAt": 1000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "due": 1000
+                    }
+                }]
+            }]
         })
         .to_string(),
         // Invalid FSRS state > 3
@@ -318,6 +427,31 @@ fn parse_backup_json_rejects_malformed_envelopes_duplicate_decks_and_bad_schedul
                         "reps": 0,
                         "lapses": 0,
                         "state": 0,
+                        "due": 1000
+                    }
+                }]
+            }]
+        })
+        .to_string(),
+        // f32 stability overflow (finite f64::MAX casts to f32::INFINITY)
+        serde_json::json!({
+            "format": "rem-backup",
+            "version": 1,
+            "decks": [{
+                "name": "OverflowStab",
+                "createdAt": 1000,
+                "cards": [{
+                    "front": "Q",
+                    "back": "A",
+                    "createdAt": 1000,
+                    "updatedAt": 1000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "stability": f64::MAX,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 2,
                         "due": 1000
                     }
                 }]
@@ -381,9 +515,10 @@ fn parse_backup_json_rejects_malformed_envelopes_duplicate_decks_and_bad_schedul
     ];
 
     for case in invalid_cases {
+        let err = parse_backup_json(&case, 1_000);
         assert!(
-            parse_backup_json(&case, 1_000).is_err(),
-            "expected malformed backup to be rejected: {case}"
+            matches!(err, Err(CollectionError::InvalidInput(_))),
+            "expected InvalidInput for malformed backup: {case}, got {err:?}"
         );
     }
 }
