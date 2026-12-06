@@ -889,6 +889,9 @@ mod tests {
         tmp.collection
             .update_deck(&deck.id, clear_patch, NOW + 30)
             .unwrap();
-        assert_eq!(tmp.collection.get_deck(&deck.id).unwrap().unwrap().icon, None);
+        assert_eq!(
+            tmp.collection.get_deck(&deck.id).unwrap().unwrap().icon,
+            None
+        );
     }
 }

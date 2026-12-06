@@ -1975,7 +1975,9 @@ mod tests {
         let japanese = client
             .create_deck("Languages::Japanese".into(), None, None, now + 1)
             .unwrap();
-        let rust = client.create_deck("Rust".into(), None, None, now + 2).unwrap();
+        let rust = client
+            .create_deck("Rust".into(), None, None, now + 2)
+            .unwrap();
 
         let make_reviewed_due = |deck_id: &str, front: &str, due_ms: i64, suspended: bool| {
             let card = client
@@ -2166,7 +2168,12 @@ mod tests {
 
         // Verify icon propagates to DeckDto, DeckSummaryDto, CardSearchHitDto, and DeckStatsDto.
         assert_eq!(
-            client.get_deck(deck.id.clone()).unwrap().unwrap().icon.as_deref(),
+            client
+                .get_deck(deck.id.clone())
+                .unwrap()
+                .unwrap()
+                .icon
+                .as_deref(),
             Some("👩‍⚕️")
         );
         let summary = client.get_today_summary(now + 10).unwrap();
@@ -2200,7 +2207,9 @@ mod tests {
                 deck.id.clone(),
                 None,
                 None,
-                Some(DeckIconPatchDto::Set { icon: "🇯🇵".into() }),
+                Some(DeckIconPatchDto::Set {
+                    icon: "🇯🇵".into()
+                }),
                 None,
                 now + 30,
             )

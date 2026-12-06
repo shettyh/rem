@@ -28,7 +28,10 @@ fn validate_deck_icon_handles_single_graphemes_zwj_flags_and_rejects_invalid_inp
     // Empty / whitespace-only rejected.
     for blank in ["", " ", "\t\n"] {
         assert!(
-            matches!(validate_deck_icon(blank), Err(CollectionError::InvalidInput(_))),
+            matches!(
+                validate_deck_icon(blank),
+                Err(CollectionError::InvalidInput(_))
+            ),
             "expected blank input {blank:?} to be rejected"
         );
     }
@@ -36,7 +39,10 @@ fn validate_deck_icon_handles_single_graphemes_zwj_flags_and_rejects_invalid_inp
     // Multi-grapheme inputs rejected.
     for multi in ["🦀🔥", "🇯🇵🇺🇸", "ab", "a b", "👩‍⚕️🦀"] {
         assert!(
-            matches!(validate_deck_icon(multi), Err(CollectionError::InvalidInput(_))),
+            matches!(
+                validate_deck_icon(multi),
+                Err(CollectionError::InvalidInput(_))
+            ),
             "expected multi-grapheme input {multi:?} to be rejected"
         );
     }
@@ -52,7 +58,10 @@ fn validate_deck_icon_handles_single_graphemes_zwj_flags_and_rejects_invalid_inp
         "a\u{009f}",
     ] {
         assert!(
-            matches!(validate_deck_icon(ctrl), Err(CollectionError::InvalidInput(_))),
+            matches!(
+                validate_deck_icon(ctrl),
+                Err(CollectionError::InvalidInput(_))
+            ),
             "expected control char input {ctrl:?} to be rejected"
         );
     }
@@ -145,7 +154,8 @@ fn deck_icon_create_update_leave_unchanged_clear_and_project_to_search_and_stats
     assert_eq!(cardio_stats.deck_icon.as_deref(), Some("👩‍⚕️"));
 
     // DeckPatch with icon: None (omitted) leaves icon unchanged.
-    let omit_patch: DeckPatch = serde_json::from_value(json!({ "name": "Medicine::Heart" })).unwrap();
+    let omit_patch: DeckPatch =
+        serde_json::from_value(json!({ "name": "Medicine::Heart" })).unwrap();
     assert_eq!(omit_patch.icon, None);
     col.update_deck(&created.deck.id, omit_patch, NOW + 20)
         .unwrap();
@@ -191,12 +201,18 @@ fn deck_icon_create_update_leave_unchanged_clear_and_project_to_search_and_stats
     // DeckPatch with explicit null (`Some(None)`) clears icon to NULL.
     let clear_patch: DeckPatch = serde_json::from_value(json!({ "icon": null })).unwrap();
     assert_eq!(clear_patch.icon, Some(None));
-    assert_eq!(serde_json::to_value(&clear_patch).unwrap()["icon"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(&clear_patch).unwrap()["icon"],
+        Value::Null
+    );
     col.update_deck(&created.deck.id, clear_patch, NOW + 40)
         .unwrap();
     let cleared = col.get_deck(&created.deck.id).unwrap().unwrap();
     assert_eq!(cleared.icon, None);
-    assert!(serde_json::to_value(&cleared).unwrap().get("icon").is_none());
+    assert!(serde_json::to_value(&cleared)
+        .unwrap()
+        .get("icon")
+        .is_none());
 }
 
 #[test]
@@ -239,7 +255,12 @@ fn schema_v9_to_v10_migration_adds_nullable_icon_idempotently() {
         )
         .unwrap();
     assert_eq!(
-        migrated.get_deck(&deck.id).unwrap().unwrap().icon.as_deref(),
+        migrated
+            .get_deck(&deck.id)
+            .unwrap()
+            .unwrap()
+            .icon
+            .as_deref(),
         Some("📚")
     );
     drop(migrated);
@@ -252,7 +273,12 @@ fn schema_v9_to_v10_migration_adds_nullable_icon_idempotently() {
     }
     let reopened = Collection::open(&path).unwrap();
     assert_eq!(
-        reopened.get_deck(&deck.id).unwrap().unwrap().icon.as_deref(),
+        reopened
+            .get_deck(&deck.id)
+            .unwrap()
+            .unwrap()
+            .icon
+            .as_deref(),
         Some("📚")
     );
     let conn = Connection::open(&path).unwrap();
@@ -457,7 +483,11 @@ fn sync_and_bootstrap_snapshot_round_trip_deck_icon_create_update_and_clear() {
     // Verify SQLite column is truly NULL.
     let conn = Connection::open(dev_b.path()).unwrap();
     let raw_icon: Option<String> = conn
-        .query_row("SELECT icon FROM decks WHERE id = ?1", params![deck.id], |row| row.get(0))
+        .query_row(
+            "SELECT icon FROM decks WHERE id = ?1",
+            params![deck.id],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(raw_icon, None);
 }
