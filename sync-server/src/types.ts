@@ -9,12 +9,32 @@ export interface Env {
   DB?: D1Database
   /** Optional dev/self-host bearer token (`Bearer <token>` or `Bearer <token>:<userId>`). */
   DEV_AUTH_TOKEN?: string
+  /** Explicit opt-in ("true") required to allow DEV_AUTH_TOKEN when REQUIRE_SUBSCRIPTION="true". */
+  ALLOW_DEV_AUTH_IN_PROD?: string
+  /** Explicit opt-in ("true") required to allow test-only env overrides (APPLE_ROOT_CA_DER_B64, POLAR_API_BASE, *_URL). */
+  ALLOW_UNSAFE_TEST_OVERRIDES?: string
   /** HS256 JWT signing secret for access tokens (`sub` = userId) and OAuth state. */
   JWT_SECRET?: string
+  /** Dedicated HMAC-SHA256 secret for non-PII trial_claims identity hashing (falls back to JWT_SECRET). */
+  TRIAL_HMAC_SECRET?: string
+  /** AES-256-GCM encryption key material for encrypting auth_identities.provider_refresh_token at rest. */
+  APPLE_TOKEN_ENCRYPTION_KEY?: string
   /** Maximum single asset upload size in bytes (default 10 MB). */
   MAX_ASSET_BYTES?: string
   /** Maximum total stored asset bytes per user (default 500 MB). */
   MAX_USER_QUOTA_BYTES?: string
+  /** Maximum cumulative Durable Object op/snapshot storage bytes per user. */
+  MAX_DO_STORAGE_BYTES?: string
+  /** Maximum accepted future HLC wall-clock drift in milliseconds. */
+  MAX_CLOCK_DRIFT_MS?: string
+  /** Maximum concurrent WebSocket connections per UserSyncDO. */
+  MAX_WS_CONNECTIONS?: string
+  /** Per-IP requests/min limit for public auth endpoints. */
+  RATE_LIMIT_AUTH_PER_MIN?: string
+  /** Per-IP requests/min limit for billing webhook endpoints. */
+  RATE_LIMIT_WEBHOOK_PER_MIN?: string
+  /** Per-user requests/min limit for authenticated sync and asset endpoints. */
+  RATE_LIMIT_SYNC_PER_MIN?: string
   /** Trigger background compaction once uncompacted ops reach this count (default 5000). */
   COMPACT_AFTER_OPS?: string
   /** Minimum trailing ops retained in DO SQLite when op pruning is enabled (default 2000). */
@@ -45,6 +65,8 @@ export interface Env {
   /** Apple StoreKit 2 / App Store Server Notifications v2 configuration (Slice 3). */
   APPLE_BUNDLE_ID?: string
   APPLE_PRODUCT_ID?: string
+  /** Numeric App Store app ID (`data.appAppleId`) validated on Production ASN v2 webhooks. */
+  APPLE_APP_ID?: string
   /** Allowed App Store environments: "Production", "Sandbox", or comma-separated "Production,Sandbox". */
   APPLE_ENVIRONMENT?: string
   /** Optional base64 DER root CA override for deterministic JWS unit tests (defaults strictly to pinned Apple Root CA - G3). */
