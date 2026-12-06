@@ -5,6 +5,7 @@ import { useStorageQuery } from '../../data/useStorageQuery'
 import type { Storage } from '../../data/Storage'
 import type { Deck, DeckSettings } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { DeckEmojiPicker } from '../../ui/DeckEmojiPicker'
 import { PageHeader } from '../../ui/PageHeader'
 import { Stepper } from '../../ui/Stepper'
 import { SegToggle } from '../../ui/SegToggle'
@@ -41,6 +42,7 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const navigate = useNavigate()
   const location = useLocation()
   const [name, setName] = useState(deck.name)
+  const [icon, setIcon] = useState<string | undefined>(deck.icon)
   const [nameError, setNameError] = useState<string | null>(null)
   const [settings, setSettings] = useState<DeckSettings>(deck.settings)
   const settingsRef = useRef<DeckSettings>(deck.settings)
@@ -65,6 +67,10 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const subtreeCardCount = subtreeInfo?.cardCount ?? 0
   const reviewHistories = buildReviewHistories(reviewLogs)
   const canOptimize = hasDelayedReview(reviewHistories)
+
+  useEffect(() => {
+    setIcon(deck.icon)
+  }, [deck.icon])
 
   useEffect(() => {
     if (location.hash === '#custom-study') {
@@ -160,23 +166,41 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
           <div className="ds-label">General</div>
           <div className="ds-card">
             <label className="ds-field-label" htmlFor="ds-name">Deck name</label>
-            <input
-              id="ds-name"
-              className="ds-name-input"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value)
-                setNameError(null)
-              }}
-              onBlur={async () => {
-                try {
-                  await storage.updateDeck(deck.id, { name })
+            <div className="ds-name-row">
+              <DeckEmojiPicker
+                value={icon}
+                size="sm"
+                onChange={async (nextIcon) => {
+                  const prev = icon
+                  setIcon(nextIcon ?? undefined)
+                  try {
+                    await storage.updateDeck(deck.id, { icon: nextIcon })
+                    setSaveError(null)
+                  } catch (err) {
+                    setIcon(prev)
+                    console.error('deck icon update failed', err)
+                    setSaveError(err instanceof Error ? err.message : 'Could not save deck icon.')
+                  }
+                }}
+              />
+              <input
+                id="ds-name"
+                className="ds-name-input"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
                   setNameError(null)
-                } catch (err) {
-                  setNameError(err instanceof Error ? err.message : 'Invalid deck name.')
-                }
-              }}
-            />
+                }}
+                onBlur={async () => {
+                  try {
+                    await storage.updateDeck(deck.id, { name })
+                    setNameError(null)
+                  } catch (err) {
+                    setNameError(err instanceof Error ? err.message : 'Invalid deck name.')
+                  }
+                }}
+              />
+            </div>
             {nameError && <div className="ds-row-sub ds-error" role="alert">{nameError}</div>}
             <div className="ds-rule" />
             <div className="ds-row">

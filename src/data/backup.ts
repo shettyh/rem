@@ -1,5 +1,6 @@
 import type { DeckSettings, DraftSource, FSRSState, Grade, ID, SchedulerKind, SchedulingState } from '../domain/models'
 import { DEFAULT_DECK_SETTINGS, initialFsrsState } from '../domain/models'
+import { normalizeOptionalDeckIcon } from '../domain/deckIcon'
 import { normalizeDeckName } from '../features/decks/deckTree'
 import type { Storage } from './Storage'
 
@@ -34,6 +35,7 @@ export interface DeckBackup {
   createdAt: number
   schedulerKind: SchedulerKind
   color?: string
+  icon?: string
   settings: DeckSettings
   cards: CardBackup[]
 }
@@ -68,6 +70,7 @@ export async function collectBackup(storage: Storage, deckIds: ID[]): Promise<De
       createdAt: deck.createdAt,
       schedulerKind: deck.schedulerKind,
       color: deck.color,
+      ...(deck.icon ? { icon: deck.icon } : {}),
       settings: deck.settings,
       cards: cards.map((c) => ({
         front: c.front,
@@ -229,11 +232,13 @@ function parseDeck(raw: unknown, now: number): DeckBackup {
   }
   const name = normalizeDeckName(raw.name)
   const color = typeof raw.color === 'string' && raw.color.trim() ? raw.color.trim() : undefined
+  const icon = normalizeOptionalDeckIcon(raw.icon)
   return {
     name,
     createdAt: raw.createdAt,
     schedulerKind: 'fsrs',
     color,
+    ...(icon !== undefined ? { icon } : {}),
     settings: parseDeckSettings(raw.settings),
     cards: raw.cards.map((c) => parseCard(c, now)),
   }

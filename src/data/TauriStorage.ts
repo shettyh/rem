@@ -16,7 +16,6 @@ import type {
   ProposalMetadata,
   ProposeDraftsResult,
   ReviewLog,
-  SchedulerKind,
   StartedStudy,
   StudyGradeOutcome,
   StudyRequest,
@@ -57,8 +56,12 @@ export class TauriStorage implements Storage {
     this.notify()
   }
 
-  async createDeck(name: string, _kind: SchedulerKind = 'fsrs'): Promise<Deck> {
-    const deck = await this.call<Deck>('storage_create_deck', { name, now: this.now() })
+  async createDeck(name: string, icon?: string): Promise<Deck> {
+    const deck = await this.call<Deck>('storage_create_deck', {
+      name,
+      icon: icon ?? null,
+      now: this.now(),
+    })
     this.notify()
     return deck
   }

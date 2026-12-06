@@ -57,6 +57,21 @@ describe('collectBackup', () => {
     const storage = fakeStorage([deckA], { a: [cardA] })
     expect(await collectBackup(storage, ['missing'])).toEqual([])
   })
+
+  it('preserves optional deck icon in backup export and drops invalid icon on import parse', async () => {
+    const iconDeck: Deck = { ...deckA, icon: '🇯🇵' }
+    const storage = fakeStorage([iconDeck], { a: [] })
+    const collected = await collectBackup(storage, ['a'])
+    expect(collected[0]?.icon).toBe('🇯🇵')
+
+    const json = serializeBackup(collected, NOW)
+    const parsed = parseBackup(json, NOW)
+    expect(parsed[0]?.icon).toBe('🇯🇵')
+
+    const tampered = JSON.parse(json)
+    tampered.decks[0].icon = 'not-an-emoji'
+    expect(parseBackup(JSON.stringify(tampered), NOW)[0]?.icon).toBeUndefined()
+  })
 })
 
 describe('serializeBackup', () => {

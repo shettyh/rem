@@ -395,3 +395,85 @@ test('closes replace confirmation modal and surfaces error if replacement import
   await expect.element(page.getByRole('heading', { name: 'Replace existing decks?' })).not.toBeInTheDocument()
   await expect.element(page.getByRole('alert')).toHaveTextContent('Corrupt archive payload')
 })
+
+test('creates a deck with an emoji picked via search and aligns icon rows in Today and Sidebar', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  await storage.createDeck('Plain Deck')
+  await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  const searchInput = page.getByRole('textbox', { name: 'Search emoji or paste one' })
+  await expect.element(searchInput).toBeVisible()
+  await searchInput.fill('crab')
+  await page.getByRole('button', { name: 'Crab' }).click()
+
+  // Trigger now shows the selected emoji and popover closes
+  await expect.element(searchInput).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: /Deck icon 🦀/ })).toBeVisible()
+
+  await page.getByLabelText('New deck name').fill('Rust')
+  await page.getByRole('button', { name: 'Add deck' }).click()
+
+  await expect.poll(async () => {
+    const decks = await storage.listDecks()
+    return decks.find((d) => d.name === 'Rust')?.icon
+  }).toBe('🦀')
+
+  // Trigger resets after submit
+  await expect.element(page.getByRole('button', { name: 'Choose deck icon' })).toBeVisible()
+
+  // Both Today and Sidebar render the emoji and keep labels aligned with emoji-less siblings
+  const todayList = document.querySelector<HTMLElement>('.deck-list')!
+  const todayRows = [...todayList.querySelectorAll<HTMLElement>('.deck-list-row')]
+  const rustToday = todayRows.find((r) => r.textContent?.includes('Rust'))!
+  const plainToday = todayRows.find((r) => r.textContent?.includes('Plain Deck'))!
+  expect(rustToday.querySelector('.deck-icon--emoji')?.textContent).toBe('🦀')
+  expect(plainToday.querySelector('.deck-icon svg')).toBeTruthy()
+  expect(
+    Math.abs(
+      rustToday.querySelector('.deck-list-name')!.getBoundingClientRect().left -
+        plainToday.querySelector('.deck-list-name')!.getBoundingClientRect().left,
+    ),
+  ).toBeLessThan(1)
+
+  const sidebar = document.querySelector<HTMLElement>('.side-decks')!
+  const sideRows = [...sidebar.querySelectorAll<HTMLElement>('.side-deck-row')]
+  const rustSide = sideRows.find((r) => r.textContent?.includes('Rust'))!
+  const plainSide = sideRows.find((r) => r.textContent?.includes('Plain Deck'))!
+  expect(rustSide.querySelector('.deck-icon--emoji')?.textContent).toBe('🦀')
+  expect(
+    Math.abs(
+      rustSide.querySelector('.nav-grow')!.getBoundingClientRect().left -
+        plainSide.querySelector('.nav-grow')!.getBoundingClientRect().left,
+    ),
+  ).toBeLessThan(1)
+})
+
+test('immediately selects a literal pasted or system-inserted emoji and records it in Recents', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  const searchInput = page.getByRole('textbox', { name: 'Search emoji or paste one' })
+  await searchInput.fill('👩‍⚕️')
+
+  await expect.element(searchInput).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: /Deck icon 👩‍⚕️/ })).toBeVisible()
+
+  // Reopen picker: Recents tab & section now appear, category tabs jump smoothly, and Escape closes it
+  await page.getByRole('button', { name: /Deck icon 👩‍⚕️/ }).click()
+  const recentsTab = page.getByRole('tab', { name: 'Recents' })
+  const languagesTab = page.getByRole('tab', { name: 'Languages & Places' })
+  await expect.element(recentsTab).toHaveAttribute('aria-selected', 'true')
+  await expect.element(page.getByRole('group', { name: 'Recents' })).toBeVisible()
+
+  await languagesTab.click()
+  await expect.element(languagesTab).toHaveAttribute('aria-selected', 'true')
+  const pickerBody = document.querySelector<HTMLElement>('.emoji-picker-body')!
+  expect(pickerBody.scrollTop).toBeGreaterThan(0)
+
+  await userEvent.keyboard('{Escape}')
+  await expect.element(page.getByRole('dialog', { name: 'Choose deck icon' })).not.toBeInTheDocument()
+})

@@ -278,3 +278,33 @@ test('toggling buryRelated and showTimer persists to deck settings via updateDec
   await timerSwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.showTimer).toBe(false)
 })
+
+test('picks and removes a deck emoji immediately in Deck Options', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Biology')
+  const updateSpy = vi.spyOn(storage, 'updateDeck')
+
+  await renderRoute({
+    storage,
+    path: '/decks/:deckId/options',
+    entry: `/decks/${deck.id}/options`,
+    element: <DeckSettingsPage />,
+  })
+
+  // Pick emoji via search
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('dna')
+  await page.getByRole('button', { name: 'DNA' }).click()
+
+  await expect.poll(async () => (await storage.getDeck(deck.id))?.icon).toBe('🧬')
+  expect(updateSpy).toHaveBeenCalledWith(deck.id, { icon: '🧬' })
+
+  // Remove emoji via footer Remove button
+  await page.getByRole('button', { name: /Deck icon 🧬/ }).click()
+  await page.getByRole('button', { name: 'Remove' }).click()
+
+  await expect.poll(async () => (await storage.getDeck(deck.id))?.icon).toBeUndefined()
+  expect(updateSpy).toHaveBeenCalledWith(deck.id, { icon: null })
+  await expect.element(page.getByRole('button', { name: 'Choose deck icon' })).toBeVisible()
+})

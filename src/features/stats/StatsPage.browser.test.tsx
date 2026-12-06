@@ -137,3 +137,33 @@ test('shows Upcoming workload even before any review history is recorded', async
   await expect.element(page.getByText('Upcoming workload')).toBeVisible()
   await expect.element(page.getByLabelText('Upcoming reviews')).toMatchTextContent('7')
 })
+
+test('renders DeckIcon emoji and neutral SVG fallback on By deck breakdown rows', async () => {
+  const storage = freshStorage()
+  const rust = await storage.createDeck('Rust', '🦀')
+  const plain = await storage.createDeck('Plain')
+
+  storage.setStats({
+    historyCount: 2,
+    totalReviews: 2,
+    recallRate: 1,
+    currentStreakDays: 1,
+    activeDays: 1,
+    grades: { again: 0, hard: 0, good: 2, easy: 0 },
+    daily: makeDaily(30, 2, 0),
+    byDeck: [
+      { deckId: rust.id, deckName: rust.name, deckColor: rust.color, deckIcon: '🦀', reviews: 1, recallRate: 1 },
+      { deckId: plain.id, deckName: plain.name, deckColor: plain.color, reviews: 1, recallRate: 1 },
+    ],
+    upcoming7d: [],
+  })
+
+  await renderRoute({ storage, entry: '/stats', path: '/stats', element: <StatsPage /> })
+  const rustRow = page.getByRole('button', { name: 'Rust deck stats' })
+  const plainRow = page.getByRole('button', { name: 'Plain deck stats' })
+  await expect.element(rustRow).toBeVisible()
+  await expect.element(plainRow).toBeVisible()
+
+  expect(rustRow.element().querySelector('.stats-deck-icon.deck-icon--emoji')?.textContent).toBe('🦀')
+  expect(plainRow.element().querySelector('.stats-deck-icon svg')).toBeTruthy()
+})
