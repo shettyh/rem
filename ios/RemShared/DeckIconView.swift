@@ -8,10 +8,13 @@ import SwiftUI
 public struct DeckIconView: View {
     public let icon: String?
     public var hasSubdecks: Bool = false
-    public var size: CGFloat = 15
-    public var slotWidth: CGFloat? = 20
+    public let size: CGFloat
+    public let slotWidth: CGFloat?
     public var fallbackColor: Color = RemSharedColor.muted
     public var symbolWeight: Font.Weight = .medium
+
+    @ScaledMetric private var scaledSize: CGFloat
+    @ScaledMetric private var scaledSlotWidth: CGFloat
 
     public init(
         icon: String?,
@@ -27,29 +30,39 @@ public struct DeckIconView: View {
         self.slotWidth = slotWidth
         self.fallbackColor = fallbackColor
         self.symbolWeight = symbolWeight
+        self._scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self._scaledSlotWidth = ScaledMetric(wrappedValue: slotWidth ?? 0, relativeTo: .body)
+    }
+
+    public static func normalizedIcon(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func hasCustomIcon(_ raw: String?) -> Bool {
+        normalizedIcon(raw) != nil
     }
 
     private var normalizedIcon: String? {
-        guard let raw = icon?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        return raw
+        Self.normalizedIcon(icon)
     }
 
     public var body: some View {
         Group {
             if let emoji = normalizedIcon {
                 Text(emoji)
-                    .font(.system(size: size))
+                    .font(.system(size: scaledSize))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             } else {
                 Image(systemName: hasSubdecks ? "folder" : "rectangle.stack")
-                    .font(.system(size: max(11, size * 0.82), weight: symbolWeight))
+                    .font(.system(size: max(11, scaledSize * 0.82), weight: symbolWeight))
                     .foregroundStyle(fallbackColor)
             }
         }
-        .frame(width: slotWidth, alignment: .center)
+        .frame(width: slotWidth != nil ? scaledSlotWidth : nil, alignment: .center)
         .accessibilityHidden(true)
     }
 }

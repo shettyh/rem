@@ -50,9 +50,27 @@ struct DeckOptionsSheet: View {
 
     @State private var fsrsStatus: DeckFsrsStatusDto?
     @State private var isLoaded: Bool = false
+    @State private var seededSnapshot: SeededFormState?
     @State private var isSaving: Bool = false
     @State private var isOptimizing: Bool = false
     @State private var showDeleteConfirm: Bool = false
+
+    private struct SeededFormState: Equatable {
+        var name: String
+        var icon: String?
+        var desiredRetentionPercent: Int
+        var newPerDay: Int
+        var maxReviews: Int
+        var learnSteps: String
+        var insertionOrder: InsertionOrderDto
+        var relearnSteps: String
+        var minimumInterval: Int
+        var leechThreshold: Int
+        var leechAction: LeechActionDto
+        var buryRelated: Bool
+        var showTimer: Bool
+        var maximumInterval: UInt32
+    }
 
     private var effectiveDeckName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -111,6 +129,7 @@ struct DeckOptionsSheet: View {
                     .fontWeight(.semibold)
                     .disabled(!canSave)
                     .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityIdentifier("deckOptions.saveButton")
                 }
             }
         }
@@ -412,35 +431,75 @@ struct DeckOptionsSheet: View {
         }
     }
 
-    private func seed(from deck: DeckDto) {
-        name = deck.name
-        icon = deck.icon
+    private func seed(from deck: DeckDto, preserveUserEdits: Bool = false) {
+        let fetchedState = SeededFormState(
+            name: deck.name,
+            icon: deck.icon,
+            desiredRetentionPercent: max(70, min(99, Int((deck.settings.desiredRetention * 100.0).rounded()))),
+            newPerDay: Int(deck.settings.newPerDay),
+            maxReviews: Int(deck.settings.maxReviews),
+            learnSteps: deck.settings.learnSteps,
+            insertionOrder: deck.settings.insertionOrder,
+            relearnSteps: deck.settings.relearnSteps,
+            minimumInterval: max(1, min(365, Int(deck.settings.minimumInterval))),
+            leechThreshold: max(1, min(99, Int(deck.settings.leechThreshold))),
+            leechAction: deck.settings.leechAction,
+            buryRelated: deck.settings.buryRelated,
+            showTimer: deck.settings.showTimer,
+            maximumInterval: max(1, deck.settings.maximumInterval)
+        )
+
         initialIcon = deck.icon
-        desiredRetentionPercent = max(70, min(99, Int((deck.settings.desiredRetention * 100.0).rounded())))
-        newPerDay = Int(deck.settings.newPerDay)
-        maxReviews = Int(deck.settings.maxReviews)
-        learnSteps = deck.settings.learnSteps
-        insertionOrder = deck.settings.insertionOrder
-        relearnSteps = deck.settings.relearnSteps
-        minimumInterval = max(1, min(365, Int(deck.settings.minimumInterval)))
-        leechThreshold = max(1, min(99, Int(deck.settings.leechThreshold)))
-        leechAction = deck.settings.leechAction
-        buryRelated = deck.settings.buryRelated
-        showTimer = deck.settings.showTimer
-        maximumInterval = max(1, deck.settings.maximumInterval)
+
+        if preserveUserEdits, let previous = seededSnapshot {
+            // Preserve any field the user already modified while the async fetch was in flight.
+            if name == previous.name { name = fetchedState.name }
+            if icon == previous.icon { icon = fetchedState.icon }
+            if desiredRetentionPercent == previous.desiredRetentionPercent {
+                desiredRetentionPercent = fetchedState.desiredRetentionPercent
+            }
+            if newPerDay == previous.newPerDay { newPerDay = fetchedState.newPerDay }
+            if maxReviews == previous.maxReviews { maxReviews = fetchedState.maxReviews }
+            if learnSteps == previous.learnSteps { learnSteps = fetchedState.learnSteps }
+            if insertionOrder == previous.insertionOrder { insertionOrder = fetchedState.insertionOrder }
+            if relearnSteps == previous.relearnSteps { relearnSteps = fetchedState.relearnSteps }
+            if minimumInterval == previous.minimumInterval { minimumInterval = fetchedState.minimumInterval }
+            if leechThreshold == previous.leechThreshold { leechThreshold = fetchedState.leechThreshold }
+            if leechAction == previous.leechAction { leechAction = fetchedState.leechAction }
+            if buryRelated == previous.buryRelated { buryRelated = fetchedState.buryRelated }
+            if showTimer == previous.showTimer { showTimer = fetchedState.showTimer }
+            if maximumInterval == previous.maximumInterval { maximumInterval = fetchedState.maximumInterval }
+        } else {
+            name = fetchedState.name
+            icon = fetchedState.icon
+            desiredRetentionPercent = fetchedState.desiredRetentionPercent
+            newPerDay = fetchedState.newPerDay
+            maxReviews = fetchedState.maxReviews
+            learnSteps = fetchedState.learnSteps
+            insertionOrder = fetchedState.insertionOrder
+            relearnSteps = fetchedState.relearnSteps
+            minimumInterval = fetchedState.minimumInterval
+            leechThreshold = fetchedState.leechThreshold
+            leechAction = fetchedState.leechAction
+            buryRelated = fetchedState.buryRelated
+            showTimer = fetchedState.showTimer
+            maximumInterval = fetchedState.maximumInterval
+        }
+
+        seededSnapshot = fetchedState
         isLoaded = true
     }
 
     private func loadDeck() async {
         if let cached = appState.decks.first(where: { $0.id == deckId }) {
-            seed(from: cached)
+            seed(from: cached, preserveUserEdits: false)
         }
         do {
             async let deckTask = appState.store.getDeck(id: deckId)
             async let fsrsTask = appState.store.getDeckFsrsStatus(deckId: deckId)
             let (fetchedDeck, status) = try await (deckTask, fsrsTask)
             if let fetchedDeck {
-                seed(from: fetchedDeck)
+                seed(from: fetchedDeck, preserveUserEdits: isLoaded)
             }
             fsrsStatus = status
         } catch {

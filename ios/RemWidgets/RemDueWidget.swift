@@ -352,7 +352,7 @@ struct RemDueWidgetView: View {
                                     slotWidth: 16,
                                     fallbackColor: RemSharedColor.muted
                                 )
-                                .widgetAccentable(deck.icon == nil)
+                                .widgetAccentable(!DeckIconView.hasCustomIcon(deck.icon))
                                 Text(RemAppGroup.formatDeckDisplayPath(deck.name))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(RemSharedColor.text)
@@ -838,7 +838,7 @@ struct RemDueWidgetView: View {
                     slotWidth: 18,
                     fallbackColor: RemSharedColor.muted
                 )
-                .widgetAccentable(deck.icon == nil)
+                .widgetAccentable(!DeckIconView.hasCustomIcon(deck.icon))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(RemAppGroup.formatDeckDisplayPath(deck.name))

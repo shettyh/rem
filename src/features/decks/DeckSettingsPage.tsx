@@ -43,6 +43,9 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const location = useLocation()
   const [name, setName] = useState(deck.name)
   const [icon, setIcon] = useState<string | undefined>(deck.icon)
+  const iconSaveSeqRef = useRef(0)
+  const iconInFlightRef = useRef(0)
+  const persistedIconRef = useRef<string | undefined>(deck.icon)
   const [nameError, setNameError] = useState<string | null>(null)
   const [settings, setSettings] = useState<DeckSettings>(deck.settings)
   const settingsRef = useRef<DeckSettings>(deck.settings)
@@ -69,7 +72,10 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const canOptimize = hasDelayedReview(reviewHistories)
 
   useEffect(() => {
-    setIcon(deck.icon)
+    persistedIconRef.current = deck.icon
+    if (iconInFlightRef.current === 0) {
+      setIcon(deck.icon)
+    }
   }, [deck.icon])
 
   useEffect(() => {
@@ -83,6 +89,28 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
     const preset = customStudyPreset(mode)
     setCustomMode(mode)
     setCustomAmount(preset.defaultAmount)
+  }
+
+  async function handleIconChange(nextIcon: string | null) {
+    const seq = ++iconSaveSeqRef.current
+    iconInFlightRef.current += 1
+    const optimistic = nextIcon ?? undefined
+    setIcon(optimistic)
+    try {
+      await storage.updateDeck(deck.id, { icon: nextIcon })
+      if (iconSaveSeqRef.current === seq) {
+        persistedIconRef.current = optimistic
+        setSaveError(null)
+      }
+    } catch (err) {
+      console.error('deck icon update failed', err)
+      if (iconSaveSeqRef.current === seq) {
+        setIcon(persistedIconRef.current)
+        setSaveError(err instanceof Error ? err.message : 'Could not save deck icon.')
+      }
+    } finally {
+      iconInFlightRef.current = Math.max(0, iconInFlightRef.current - 1)
+    }
   }
 
   async function persistSettings(next: DeckSettings) {
@@ -170,17 +198,8 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
               <DeckEmojiPicker
                 value={icon}
                 size="sm"
-                onChange={async (nextIcon) => {
-                  const prev = icon
-                  setIcon(nextIcon ?? undefined)
-                  try {
-                    await storage.updateDeck(deck.id, { icon: nextIcon })
-                    setSaveError(null)
-                  } catch (err) {
-                    setIcon(prev)
-                    console.error('deck icon update failed', err)
-                    setSaveError(err instanceof Error ? err.message : 'Could not save deck icon.')
-                  }
+                onChange={(nextIcon) => {
+                  void handleIconChange(nextIcon)
                 }}
               />
               <input

@@ -34,10 +34,11 @@ function renderAt(storage: Storage, path: string) {
 describe('CardEditorPage', () => {
   it('creates a card and navigates back to the deck', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('D')
+    const deck = await storage.createDeck('D', '🦀')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     await expect.element(screen.getByText('D', { exact: true })).toBeVisible()
+    expect(screen.container.querySelector('.header-deck-chip .deck-icon--emoji')?.textContent).toBe('🦀')
     const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
     front.focus()
     await userEvent.type(front, 'Capital of France')

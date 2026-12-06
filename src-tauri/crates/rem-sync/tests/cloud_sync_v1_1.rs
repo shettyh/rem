@@ -55,7 +55,7 @@ fn post_sync_gzips_large_bodies_and_transparently_gunzips_bootstrap_and_sync_res
                 id: "boot-deck".into(),
                 name: "Bootstrapped Over Gzip".into(),
                 color: "#7e6cff".into(),
-                icon: Some("📦".into()),
+                icon: Some(Some("📦".into())),
                 settings: rem_core::DeckSettings::default(),
                 created_at: 1_000,
                 hlc: rem_core::Hlc::new(1_000, 0, "srv00001")

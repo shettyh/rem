@@ -4499,7 +4499,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "unicode-segmentation",
  "uuid",
  "zip",
 ]
@@ -4542,6 +4541,7 @@ version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-segmentation",
  "wasm-bindgen",
 ]
 

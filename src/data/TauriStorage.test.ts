@@ -76,12 +76,16 @@ describe('TauriStorage', () => {
     const storage = new TauriStorage(fake.invoke, () => 456)
 
     expect(await storage.createDeck('Rust', '🦀')).toEqual(iconDeck)
+    expect(await storage.createDeck('Plain Blank', '   ')).toEqual(iconDeck)
+    expect(await storage.createDeck('Plain Empty', '')).toEqual(iconDeck)
     await storage.updateDeck('d1', { icon: '🧬' })
     await storage.updateDeck('d1', { icon: null })
     await storage.updateDeck('d1', { name: 'Systems' })
 
     expect(fake.calls).toEqual([
       ['storage_create_deck', { name: 'Rust', icon: '🦀', now: 456 }],
+      ['storage_create_deck', { name: 'Plain Blank', icon: null, now: 456 }],
+      ['storage_create_deck', { name: 'Plain Empty', icon: null, now: 456 }],
       ['storage_update_deck', { id: 'd1', patch: { icon: '🧬' }, now: 456 }],
       ['storage_update_deck', { id: 'd1', patch: { icon: null }, now: 456 }],
       ['storage_update_deck', { id: 'd1', patch: { name: 'Systems' }, now: 456 }],

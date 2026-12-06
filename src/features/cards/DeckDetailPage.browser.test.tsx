@@ -313,4 +313,16 @@ test('renders deck emoji in the header when set and on subdeck rows', async () =
   await expect.element(page.getByLabelText('Subdecks list').getByText('Kanji')).toBeVisible()
   expect(document.querySelector('.page-header .header-deck-emoji')?.textContent).toBe('🇯🇵')
   expect(document.querySelector('.subdecks-rows .deck-icon--emoji')?.textContent).toBe('🌸')
+
+  // Inline + Subdeck form supports picking an emoji for the new subdeck
+  await page.getByRole('button', { name: '+ Subdeck' }).click()
+  await page.getByRole('button', { name: 'Choose subdeck icon' }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('crab')
+  await page.getByRole('button', { name: 'Crab' }).click()
+  await page.getByPlaceholder('Subdeck inside Japanese…').fill('Vocab')
+  await page.getByRole('button', { name: 'Create' }).click()
+
+  await expect
+    .poll(async () => (await storage.listDecks()).find((d) => d.name === 'Japanese::Vocab')?.icon)
+    .toBe('🦀')
 })

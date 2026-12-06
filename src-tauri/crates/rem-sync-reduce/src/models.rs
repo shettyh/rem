@@ -301,6 +301,18 @@ pub enum TombstoneKind {
     Card,
 }
 
+/// Deserialize a JSON field into a tri-state `Option<Option<T>>`:
+/// - field omitted (`#[serde(default)]`) -> `None`
+/// - field present as `null` -> `Some(None)`
+/// - field present as value `v` -> `Some(Some(v))`
+pub fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// The 8 commutative sync operations exchanged between `rem-core` and the cloud sync server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -313,8 +325,12 @@ pub enum SyncOp {
         id: Id,
         name: String,
         color: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        icon: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        icon: Option<Option<String>>,
         settings: DeckSettings,
         created_at: i64,
         hlc: String,

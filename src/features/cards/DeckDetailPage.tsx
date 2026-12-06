@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import { MS_PER_DAY, type Card } from '../../domain/models'
+import { DeckEmojiPicker } from '../../ui/DeckEmojiPicker'
 import { DeckIcon } from '../../ui/DeckIcon'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
@@ -259,6 +260,7 @@ export function DeckDetailPage() {
   const [tagFilter, setTagFilter] = useState('')
   const [addingSubdeck, setAddingSubdeck] = useState(false)
   const [subdeckName, setSubdeckName] = useState('')
+  const [subdeckIcon, setSubdeckIcon] = useState<string | null>(null)
   const [subdeckError, setSubdeckError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -267,6 +269,7 @@ export function DeckDetailPage() {
     setTagFilter('')
     setAddingSubdeck(false)
     setSubdeckName('')
+    setSubdeckIcon(null)
     setSubdeckError(null)
   }, [deckId])
 
@@ -410,8 +413,9 @@ export function DeckDetailPage() {
     const childLeaf = subdeckName.trim()
     if (!childLeaf || !deck) return
     try {
-      await storage.createDeck(`${deck.name}::${childLeaf}`)
+      await storage.createDeck(`${deck.name}::${childLeaf}`, subdeckIcon ?? undefined)
       setSubdeckName('')
+      setSubdeckIcon(null)
       setSubdeckError(null)
       setAddingSubdeck(false)
     } catch (err) {
@@ -598,6 +602,17 @@ export function DeckDetailPage() {
             {addingSubdeck && (
               <div className="subdeck-add-wrap">
                 <form className="subdeck-add-form" onSubmit={(e) => void createSubdeck(e)}>
+                  <DeckEmojiPicker
+                    value={subdeckIcon ?? undefined}
+                    size="sm"
+                    ariaLabel={
+                      subdeckIcon ? `Subdeck icon ${subdeckIcon} — change` : 'Choose subdeck icon'
+                    }
+                    onChange={(nextIcon) => {
+                      setSubdeckIcon(nextIcon)
+                      setSubdeckError(null)
+                    }}
+                  />
                   <input
                     className="text-input"
                     placeholder={`Subdeck inside ${leafLabel}…`}
@@ -617,6 +632,7 @@ export function DeckDetailPage() {
                     onClick={() => {
                       setAddingSubdeck(false)
                       setSubdeckName('')
+                      setSubdeckIcon(null)
                       setSubdeckError(null)
                     }}
                   >

@@ -211,7 +211,7 @@ function makeMockSyncClient(
 
 test('presents local storage first and keeps per-deck export behind choose decks', async () => {
   const storage = freshStorage()
-  await storage.createDeck('TypeScript')
+  await storage.createDeck('TypeScript', '🦀')
   await storage.createDeck('Spanish')
   renderSettings(storage)
 
@@ -224,6 +224,8 @@ test('presents local storage first and keeps per-deck export behind choose decks
   await page.getByRole('button', { name: 'Choose decks' }).click()
   const exportBtn = page.getByRole('button', { name: 'Export selected' })
   await expect.element(exportBtn).toBeDisabled()
+  expect(document.querySelector('.settings-deck-picker .deck-icon--emoji')?.textContent).toBe('🦀')
+  expect(document.querySelector('.settings-deck-picker .deck-icon svg')).toBeTruthy()
   await page.getByLabelText('Select all decks').click()
   await expect.element(exportBtn).toBeEnabled()
 })

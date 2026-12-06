@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
-use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
 use crate::asset_store::{asset_refs, put_assets_in_tx, sha256_hex};
@@ -38,34 +37,14 @@ pub fn validate_deck_color(raw: &str) -> Result<String, CollectionError> {
     }
 }
 
+pub use rem_sync_reduce::MAX_DECK_ICON_BYTES;
+
 /// Validate and normalize an optional single-emoji deck icon.
 ///
-/// Trims surrounding whitespace and rejects empty strings, control characters,
-/// inputs longer than 32 UTF-8 bytes, or inputs containing more than one Unicode
-/// extended grapheme cluster (allowing ZWJ sequences like `👩‍⚕️` and flags like `🇯🇵`).
+/// Delegates to [`rem_sync_reduce::validate_deck_icon`] so `rem-core` and the WASM sync
+/// reducer share the exact same validation contract.
 pub fn validate_deck_icon(raw: &str) -> Result<String, CollectionError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(CollectionError::InvalidInput(
-            "deck icon must not be blank".into(),
-        ));
-    }
-    if trimmed.len() > 32 {
-        return Err(CollectionError::InvalidInput(
-            "deck icon must be at most 32 bytes".into(),
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(CollectionError::InvalidInput(
-            "deck icon must not contain control characters".into(),
-        ));
-    }
-    if trimmed.graphemes(true).count() != 1 {
-        return Err(CollectionError::InvalidInput(
-            "deck icon must be a single grapheme cluster".into(),
-        ));
-    }
-    Ok(trimmed.to_owned())
+    rem_sync_reduce::validate_deck_icon(raw).map_err(Into::into)
 }
 
 pub(crate) const DECK_COLUMNS: &str =
@@ -204,7 +183,7 @@ impl Collection {
                     id: deck.id.clone(),
                     name: deck.name.clone(),
                     color: deck.color.clone(),
-                    icon: deck.icon.clone(),
+                    icon: Some(deck.icon.clone()),
                     settings: deck.settings.clone(),
                     created_at: deck.created_at,
                     hlc,
@@ -327,7 +306,7 @@ impl Collection {
                         id: updated.id,
                         name: updated.name,
                         color: updated.color,
-                        icon: updated.icon,
+                        icon: Some(updated.icon),
                         settings: updated.settings,
                         created_at: updated.created_at,
                         hlc,
@@ -1813,7 +1792,7 @@ pub(crate) fn ensure_ancestor_decks_in_tx(
                     id: deck.id.clone(),
                     name: deck.name.clone(),
                     color: deck.color.clone(),
-                    icon: None,
+                    icon: Some(None),
                     settings: deck.settings.clone(),
                     created_at: deck.created_at,
                     hlc,

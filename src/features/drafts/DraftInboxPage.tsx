@@ -4,6 +4,7 @@ import { useStorageQuery } from '../../data/useStorageQuery'
 import type { CardDraft, DraftResolution } from '../../domain/models'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
+import { formatDeckPath } from '../decks/deckTree'
 import { EditorToolbar } from '../cards/EditorToolbar'
 import { MarkdownView } from '../cards/MarkdownView'
 import { loadAssetUrl } from '../cards/assetUrl'
@@ -321,9 +322,14 @@ export function DraftInboxPage() {
                       deckId: event.target.value,
                     }))}
                   >
-                    {data.decks.map((deck) => (
-                      <option key={deck.id} value={deck.id}>{deck.name}</option>
-                    ))}
+                    {data.decks.map((deck) => {
+                      const label = formatDeckPath(deck.name)
+                      return (
+                        <option key={deck.id} value={deck.id}>
+                          {deck.icon ? `${deck.icon} ${label}` : label}
+                        </option>
+                      )
+                    })}
                   </select>
                 </label>
                 <label>

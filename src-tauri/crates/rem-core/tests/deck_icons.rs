@@ -1,7 +1,10 @@
+use std::fs;
+use std::path::Path;
+
 use rem_core::{
     validate_deck_icon, Collection, CollectionError, DeckBackup, DeckPatch, DeckSettings,
-    EnsureDeckOutcome, Grade, RemoteSyncOp, ReviewCommit, SchedulerKind, SnapshotReducer, SyncOp,
-    CURRENT_SCHEMA_VERSION,
+    EnsureDeckOutcome, Grade, Hlc, RemoteSyncOp, ReviewCommit, SchedulerKind, SnapshotReducer,
+    SyncOp, CURRENT_SCHEMA_VERSION, MAX_DECK_ICON_BYTES,
 };
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -17,13 +20,36 @@ fn open_temp_collection() -> (tempfile::TempDir, Collection) {
 
 #[test]
 fn validate_deck_icon_handles_single_graphemes_zwj_flags_and_rejects_invalid_inputs() {
-    // Valid single grapheme clusters (including whitespace trimming, ZWJ sequences, flags, VS16).
-    assert_eq!(validate_deck_icon("🦀").unwrap(), "🦀");
-    assert_eq!(validate_deck_icon("  🦀  ").unwrap(), "🦀");
-    assert_eq!(validate_deck_icon("👩‍⚕️").unwrap(), "👩‍⚕️");
-    assert_eq!(validate_deck_icon("🇯🇵").unwrap(), "🇯🇵");
-    assert_eq!(validate_deck_icon("👨‍👩‍👧‍👦").unwrap(), "👨‍👩‍👧‍👦");
-    assert_eq!(validate_deck_icon("❤️").unwrap(), "❤️");
+    assert_eq!(MAX_DECK_ICON_BYTES, 64);
+
+    // Valid single grapheme clusters (including whitespace trimming, ZWJ sequences, skin tones,
+    // flags, subdivision flags, keycaps, and VS16 text-emoji).
+    for valid in [
+        "🦀",
+        "  🦀  ",
+        "👩‍⚕️",
+        "🇯🇵",
+        "👨‍👩‍👧‍👦",
+        "❤️",
+        "©️",
+        "®️",
+        "™️",
+        "✏️",
+        "☀️",
+        "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+        "👩🏽‍❤️‍💋‍👨🏾", // 35 UTF-8 bytes
+        "👨🏽‍👩🏽‍👧🏽‍👦🏽", // 41 UTF-8 bytes
+        "☝🏽",
+        "1️⃣",
+        "#️⃣",
+        "*️⃣",
+    ] {
+        assert_eq!(
+            validate_deck_icon(valid).unwrap(),
+            valid.trim(),
+            "expected valid emoji {valid:?} to pass"
+        );
+    }
 
     // Empty / whitespace-only rejected.
     for blank in ["", " ", "\t\n"] {
@@ -47,32 +73,113 @@ fn validate_deck_icon_handles_single_graphemes_zwj_flags_and_rejects_invalid_inp
         );
     }
 
-    // Control characters rejected (including C0 and non-whitespace C1 control chars).
-    for ctrl in [
+    // Plain ASCII, bare text-default emoji without VS16, PUA, and Zalgo rejected.
+    let zalgo = format!("a{}", "\u{0301}".repeat(5));
+    for non_emoji in [
+        "a",
+        "1",
+        "<",
+        "#",
+        "*",
+        "©",
+        "®",
+        "™",
+        "✏",
+        "☀",
+        "❤",
+        "\u{E000}",
+        "\u{F8FF}",
+        "🦀\u{0301}",
+        "🦀\u{20E3}",
+        "🦀\u{FF9E}",
+        "🦀\u{0E33}",
+        "🏴\u{E007F}",
+        "🏴\u{E0067}\u{E007F}\u{E007F}",
+        "🏴\u{200D}🦀\u{E007F}",
+        zalgo.as_str(),
+    ] {
+        assert!(
+            matches!(
+                validate_deck_icon(non_emoji),
+                Err(CollectionError::InvalidInput(_))
+            ),
+            "expected non-emoji input {non_emoji:?} to be rejected"
+        );
+    }
+
+    // Control characters (C0, DEL, C1 including NEL even adjacent to emoji) and BiDi/Cf/BOM rejected.
+    for bad in [
         "\u{0000}",
         "\u{0007}",
         "\u{001b}",
         "\u{007f}",
         "\u{0085}",
-        "a\u{0000}",
-        "a\u{009f}",
+        "🦀\u{0085}",
+        "\u{0085}🦀",
+        "🦀\u{0000}",
+        "🦀\u{009f}",
+        "\u{200B}",
+        "🦀\u{200B}",
+        "\u{200C}",
+        "\u{FEFF}",
+        "\u{FEFF}🦀",
+        "\u{00AD}",
+        "\u{034F}",
+        "\u{2060}",
+        "\u{3164}",
+        "\u{200E}",
+        "\u{200F}",
+        "🦀\u{202E}",
+        "\u{2066}",
+        "\u{061C}",
+        "\u{FE0F}",
+        "\u{200D}",
+        "🦀\u{200D}",
+        "🏽",
     ] {
         assert!(
             matches!(
-                validate_deck_icon(ctrl),
+                validate_deck_icon(bad),
                 Err(CollectionError::InvalidInput(_))
             ),
-            "expected control char input {ctrl:?} to be rejected"
+            "expected control/invisible/BiDi input {bad:?} to be rejected"
         );
     }
 
-    // Single grapheme exceeding 32 UTF-8 bytes rejected (base 'a' + 20 combining acute accents = 41 bytes).
-    let oversized = format!("a{}", "\u{0301}".repeat(20));
-    assert!(oversized.len() > 32);
+    // Single ZWJ grapheme exceeding 64 UTF-8 bytes rejected (4 + 9 * 7 = 67 bytes).
+    let oversized = format!("👩{}", "\u{200D}👩".repeat(9));
+    assert!(oversized.len() > MAX_DECK_ICON_BYTES);
     assert!(matches!(
         validate_deck_icon(&oversized),
         Err(CollectionError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn validate_deck_icon_accepts_all_152_emojis_from_desktop_catalog() {
+    let catalog_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src/ui/emojiCatalog.ts");
+    let source = fs::read_to_string(&catalog_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", catalog_path.display()));
+    let mut emojis = Vec::new();
+    for line in source.lines() {
+        if let Some(after) = line.split("emoji: '").nth(1) {
+            if let Some(emoji) = after.split('\'').next() {
+                emojis.push(emoji.to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        emojis.len(),
+        152,
+        "expected 152 emojis in emojiCatalog.ts, found {}",
+        emojis.len()
+    );
+    for emoji in &emojis {
+        let validated = validate_deck_icon(emoji)
+            .unwrap_or_else(|e| panic!("catalog emoji {emoji:?} failed validation: {e}"));
+        assert_eq!(&validated, emoji);
+    }
 }
 
 #[test]
@@ -464,8 +571,14 @@ fn sync_and_bootstrap_snapshot_round_trip_deck_icon_create_update_and_clear() {
     assert_eq!(ops_stage2.len(), 1);
     assert!(matches!(
         &ops_stage2[0].payload,
-        SyncOp::DeckUpsert { icon: None, .. }
+        SyncOp::DeckUpsert {
+            icon: Some(None),
+            ..
+        }
     ));
+    // Verify explicit `"icon": null` on the wire so v10 clears are distinguishable from v9 omissions.
+    let clear_wire = serde_json::to_value(&ops_stage2[0].payload).unwrap();
+    assert_eq!(clear_wire.get("icon"), Some(&Value::Null));
 
     dev_b
         .apply_remote_ops(&ops_stage2, &[], seq_base + ops_stage2.len() as u64)
@@ -490,4 +603,104 @@ fn sync_and_bootstrap_snapshot_round_trip_deck_icon_create_update_and_clear() {
         )
         .unwrap();
     assert_eq!(raw_icon, None);
+}
+
+#[test]
+fn legacy_v9_deck_upsert_omitting_icon_preserves_existing_v10_icon_while_explicit_null_clears_it() {
+    let (_dir_a, dev_a) = open_temp_collection();
+    let (_dir_b, dev_b) = open_temp_collection();
+
+    dev_a
+        .enable_cloud_sync("https://sync.example.com", "acct-1", NOW)
+        .unwrap();
+    dev_b
+        .enable_cloud_sync("https://sync.example.com", "acct-1", NOW)
+        .unwrap();
+
+    let deck = dev_a
+        .create_deck_with_options("Rust", Some("#2fa86b"), Some("🦀"), NOW + 10)
+        .unwrap()
+        .deck;
+    let dev_a_id = dev_a.sync_state().unwrap().device_id;
+    let initial_ops: Vec<RemoteSyncOp> = dev_a
+        .pending_outbox_ops(10)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(i, op)| RemoteSyncOp {
+            seq: (i + 1) as u64,
+            op_id: op.op_id,
+            device_id: dev_a_id.clone(),
+            payload: op.payload,
+        })
+        .collect();
+    dev_b
+        .apply_remote_ops(&initial_ops, &[], initial_ops.len() as u64)
+        .unwrap();
+    assert_eq!(
+        dev_b.get_deck(&deck.id).unwrap().unwrap().icon.as_deref(),
+        Some("🦀")
+    );
+
+    // Simulate a legacy v9 client renaming the deck and omitting `"icon"` on the wire.
+    let legacy_hlc = Hlc::new((NOW + 100) as u64, 0, "legacy09")
+        .unwrap()
+        .to_string();
+    let legacy_op: SyncOp = serde_json::from_value(json!({
+        "type": "deckUpsert",
+        "id": deck.id,
+        "name": "Rust Systems",
+        "color": "#7e6cff",
+        "settings": DeckSettings::default(),
+        "createdAt": deck.created_at,
+        "hlc": legacy_hlc,
+    }))
+    .unwrap();
+    assert!(matches!(legacy_op, SyncOp::DeckUpsert { icon: None, .. }));
+
+    let legacy_remote = RemoteSyncOp {
+        seq: 10,
+        op_id: "op-legacy-rename".into(),
+        device_id: "legacy09".into(),
+        payload: legacy_op,
+    };
+    dev_b.apply_remote_ops(&[legacy_remote], &[], 10).unwrap();
+
+    // Name & color updated, existing v10 icon PRESERVED!
+    let after_legacy = dev_b.get_deck(&deck.id).unwrap().unwrap();
+    assert_eq!(after_legacy.name, "Rust Systems");
+    assert_eq!(after_legacy.color, "#7e6cff");
+    assert_eq!(after_legacy.icon.as_deref(), Some("🦀"));
+
+    // Now a v10 client sends explicit `"icon": null` -> clears the icon to None.
+    let clear_hlc = Hlc::new((NOW + 200) as u64, 0, "modern10")
+        .unwrap()
+        .to_string();
+    let clear_op: SyncOp = serde_json::from_value(json!({
+        "type": "deckUpsert",
+        "id": deck.id,
+        "name": "Rust Systems",
+        "color": "#7e6cff",
+        "icon": null,
+        "settings": DeckSettings::default(),
+        "createdAt": deck.created_at,
+        "hlc": clear_hlc,
+    }))
+    .unwrap();
+    assert!(matches!(
+        clear_op,
+        SyncOp::DeckUpsert {
+            icon: Some(None),
+            ..
+        }
+    ));
+
+    let clear_remote = RemoteSyncOp {
+        seq: 11,
+        op_id: "op-v10-clear".into(),
+        device_id: "modern10".into(),
+        payload: clear_op,
+    };
+    dev_b.apply_remote_ops(&[clear_remote], &[], 11).unwrap();
+    assert_eq!(dev_b.get_deck(&deck.id).unwrap().unwrap().icon, None);
 }

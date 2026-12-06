@@ -130,7 +130,7 @@ interface CompactedSnapshot {
   schemaVersion: number
   snapshotSeq: number
   maxHlc: string
-  decks: Array<{ id: string; name: string }>
+  decks: Array<{ id: string; name: string; icon?: string }>
   cards: Array<{ id: string; deckId: string; front: string; back: string; tags: string[] }>
   reviewLogs: Array<[string, string, string, number, string]>
   tombstones: Array<{ id: string; kind: string; deletedAt: number; hlc: string }>
@@ -628,5 +628,96 @@ describe('Slice 5: Grace-period R2 orphan asset GC', () => {
 
     // Zero zombie snapshot left behind in R2 after concurrent deleteAllData().
     expect(await TEST_ENV.ASSETS.get(`users/${user}/snapshots/1.json.gz`)).toBeNull()
+  })
+
+  it('compacts deckUpsert icons: trims valid emojis, preserves icons on legacy v9 omit, clears on explicit null, and sanitizes invalid values', async () => {
+    const user = 'deck-icon-compaction-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const t0 = 1_700_000_000_000
+
+    const deckOp = (
+      id: string,
+      name: string,
+      ms: number,
+      iconOption: { mode: 'omit' } | { mode: 'set'; value: string | null },
+      dev = 'aaaaaaaa',
+    ) => {
+      const base = makeDeckUpsertOp(id, name, ms, dev)
+      if (iconOption.mode === 'set') {
+        return {
+          ...base,
+          payload: { ...base.payload, icon: iconOption.value },
+        }
+      }
+      return base
+    }
+
+    // 1. Set 35-byte skin-toned ZWJ icon (with surrounding whitespace), then legacy v9 omit rename.
+    // Also include decks with oversized, BiDi, and plain ASCII icons to verify sanitization.
+    const push1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [
+          deckOp('d-preserve', 'Initial', t0, { mode: 'set', value: '  👩🏽‍❤️‍💋‍👨🏾  ' }),
+          deckOp('d-preserve', 'Renamed By Legacy V9', t0 + 1, { mode: 'omit' }, 'legacy09'),
+          deckOp('d-oversized', 'Oversized', t0 + 2, { mode: 'set', value: '🦀'.repeat(2_000) }),
+          deckOp('d-bidi', 'BiDi', t0 + 3, { mode: 'set', value: '🦀\u202E' }),
+          deckOp('d-ascii', 'Ascii', t0 + 4, { mode: 'set', value: 'a' }),
+        ],
+      }),
+    })
+    expect(push1.status).toBe(200)
+
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, ENABLE_OP_PRUNING: 'false' }
+      const res = await instance.runCompaction(t0 + 1000)
+      expect(res.compacted).toBe(true)
+      expect(res.snapshotSeq).toBe(5)
+    })
+
+    const boot1 = await SELF.fetch('https://sync.example.com/v1/bootstrap', {
+      headers: authHeader(user),
+    })
+    expect(boot1.status).toBe(200)
+    const snap1 = await gunzipJson<CompactedSnapshot>(new Uint8Array(await boot1.arrayBuffer()))
+    const byId1 = new Map(snap1.decks.map((d) => [d.id, d]))
+    expect(byId1.get('d-preserve')).toMatchObject({
+      name: 'Renamed By Legacy V9',
+      icon: '👩🏽‍❤️‍💋‍👨🏾',
+    })
+    expect(byId1.get('d-oversized')?.icon).toBeUndefined()
+    expect(byId1.get('d-bidi')?.icon).toBeUndefined()
+    expect(byId1.get('d-ascii')?.icon).toBeUndefined()
+
+    // 2. Explicit `"icon": null` from v10 client clears the preserved icon across incremental compaction.
+    const push2 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 5,
+        ops: [deckOp('d-preserve', 'Renamed By Legacy V9', t0 + 10, { mode: 'set', value: null })],
+      }),
+    })
+    expect(push2.status).toBe(200)
+
+    await runInDurableObject(stub, async (instance) => {
+      const res = await instance.runCompaction(t0 + 2000)
+      expect(res.compacted).toBe(true)
+      expect(res.snapshotSeq).toBe(6)
+    })
+
+    const boot2 = await SELF.fetch('https://sync.example.com/v1/bootstrap', {
+      headers: authHeader(user),
+    })
+    expect(boot2.status).toBe(200)
+    const snap2 = await gunzipJson<CompactedSnapshot>(new Uint8Array(await boot2.arrayBuffer()))
+    const cleared = snap2.decks.find((d) => d.id === 'd-preserve')
+    expect(cleared?.name).toBe('Renamed By Legacy V9')
+    expect(cleared?.icon).toBeUndefined()
   })
 })

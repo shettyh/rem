@@ -71,6 +71,7 @@ struct NewDeckSheet: View {
                     Text("Import decks, cloze cards, LaTeX, media, and review history from Anki, or restore a rem JSON backup.")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("newDeck.form")
             .navigationTitle("New Deck")
             .navigationBarTitleDisplayMode(.inline)

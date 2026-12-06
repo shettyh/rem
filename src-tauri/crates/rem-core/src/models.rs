@@ -1,5 +1,6 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
+use rem_sync_reduce::deserialize_double_option;
 pub use rem_sync_reduce::{
     CardProvenance, DeckSettings, DraftSource, FsrsCardState, FsrsState, Grade, Id, InsertionOrder,
     LeechAction, SchedulerKind, SchedulingState, TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS,
@@ -19,14 +20,6 @@ pub fn validate_deck_settings(settings: &DeckSettings) -> Result<(), CollectionE
         })?;
     }
     Ok(())
-}
-
-fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

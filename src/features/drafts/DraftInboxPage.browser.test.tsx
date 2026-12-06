@@ -21,7 +21,7 @@ async function propose(storage: ReturnType<typeof freshStorage>, deckId: string,
 test('front-first triage reveals, edits, and accepts a draft into the selected deck', async () => {
   const storage = freshStorage()
   const suggested = await storage.createDeck('Suggested')
-  const acceptedInto = await storage.createDeck('Accepted')
+  const acceptedInto = await storage.createDeck('Accepted', '🦀')
   await propose(storage, suggested.id, 'Original question')
 
   await renderRoute({ storage, entry: '/drafts', path: '/drafts', element: <DraftInboxPage /> })
@@ -36,7 +36,9 @@ test('front-first triage reveals, edits, and accepts a draft into the selected d
   await expect.element(page.getByText('A durable invariant.')).toBeVisible()
   await expect.element(page.getByText('src/core.rs:10-20')).toBeVisible()
 
-  await page.getByLabelText('Target deck').selectOptions(acceptedInto.id)
+  const deckSelect = page.getByLabelText('Target deck')
+  expect(deckSelect.element().querySelector(`option[value="${acceptedInto.id}"]`)?.textContent).toBe('🦀 Accepted')
+  await deckSelect.selectOptions(acceptedInto.id)
   await page.getByRole('textbox', { name: 'Tags' }).fill('approved, concurrency')
   const front = page.getByLabelText('Draft front')
   await front.fill('Edited question')

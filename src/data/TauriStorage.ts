@@ -22,6 +22,7 @@ import type {
   StudyView,
   TodaySummary,
 } from '../domain/models'
+import { trimDeckIconWhitespace } from '../domain/deckIcon'
 import type { DeckBackup } from './backup'
 import type {
   CardPatch,
@@ -57,9 +58,11 @@ export class TauriStorage implements Storage {
   }
 
   async createDeck(name: string, icon?: string): Promise<Deck> {
+    const normalizedIcon =
+      icon !== undefined && trimDeckIconWhitespace(icon).length > 0 ? icon : null
     const deck = await this.call<Deck>('storage_create_deck', {
       name,
-      icon: icon ?? null,
+      icon: normalizedIcon,
       now: this.now(),
     })
     this.notify()

@@ -24,6 +24,9 @@ fn handle_create_deck(
     icon: Option<&str>,
     now: i64,
 ) -> Result<Deck, String> {
+    // Normalize blank/whitespace-only icons to `None` at the IPC boundary (matching `rem-ffi`),
+    // while preserving C1 NEL (`U+0085`) so `validate_deck_icon` rejects control characters.
+    let icon = icon.filter(|value| value.chars().any(|c| !c.is_whitespace() || c == '\u{0085}'));
     collection
         .create_deck_with_options(name, None, icon, now)
         .map(|result| result.deck)
@@ -828,6 +831,24 @@ mod tests {
         let plain = handle_create_deck(&tmp.collection, "Plain", None, NOW + 1).unwrap();
         assert_eq!(plain.icon, None);
         assert!(serde_json::to_value(&plain).unwrap().get("icon").is_none());
+
+        // Blank / whitespace-only icon normalizes to None at IPC boundary (matching rem-ffi),
+        // while invalid non-emoji / BiDi / C1 NEL icons are still rejected.
+        let empty_icon =
+            handle_create_deck(&tmp.collection, "EmptyIcon", Some(""), NOW + 1).unwrap();
+        assert_eq!(empty_icon.icon, None);
+        let ws_icon =
+            handle_create_deck(&tmp.collection, "WhitespaceIcon", Some("   \t "), NOW + 1).unwrap();
+        assert_eq!(ws_icon.icon, None);
+        for invalid in ["a", "🦀🔥", "🦀\u{202E}", "\u{0085}", "🦀\u{0085}"] {
+            assert!(
+                handle_create_deck(&tmp.collection, "Bad", Some(invalid), NOW + 1).is_err(),
+                "expected invalid icon {invalid:?} to fail"
+            );
+        }
+        // 35-byte skin-toned ZWJ sequence is accepted.
+        let zwj = handle_create_deck(&tmp.collection, "Zwj", Some("👩🏽‍❤️‍💋‍👨🏾"), NOW + 1).unwrap();
+        assert_eq!(zwj.icon.as_deref(), Some("👩🏽‍❤️‍💋‍👨🏾"));
 
         // Add a card & review so search, today summary, and stats all project `icon` / `deckIcon`.
         let card = tmp

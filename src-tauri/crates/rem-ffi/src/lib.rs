@@ -94,8 +94,7 @@ impl RemClient {
             .filter(|value| !value.is_empty());
         let icon = icon
             .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
+            .filter(|value| value.chars().any(|c| !c.is_whitespace() || c == '\u{0085}'));
         let created = self
             .collection
             .create_deck_with_options(&name, color, icon, now_ms)?;
@@ -2128,17 +2127,28 @@ mod tests {
         let (_dir, client) = open_test_client();
         let now = 1_764_700_000_000_i64;
 
-        // Reject invalid multi-grapheme icon on create.
-        assert!(matches!(
-            client.create_deck("Bad".into(), None, Some("🦀🔥".into()), now),
-            Err(RemFfiError::InvalidInput { .. })
-        ));
+        // Reject invalid multi-grapheme, plain ASCII, BiDi, and C1 NEL icons on create.
+        for invalid in ["🦀🔥", "a", "1", "🦀\u{202E}", "\u{0085}", "🦀\u{0085}"] {
+            assert!(
+                matches!(
+                    client.create_deck("Bad".into(), None, Some(invalid.into()), now),
+                    Err(RemFfiError::InvalidInput { .. })
+                ),
+                "expected invalid icon {invalid:?} to fail"
+            );
+        }
 
         // Blank whitespace icon on create behaves as unset (None).
         let blank_icon = client
             .create_deck("Plain".into(), None, Some("   ".into()), now)
             .unwrap();
         assert_eq!(blank_icon.icon, None);
+
+        // 35-byte skin-toned ZWJ sequence is accepted.
+        let kiss_deck = client
+            .create_deck("Romance".into(), None, Some("👩🏽‍❤️‍💋‍👨🏾".into()), now)
+            .unwrap();
+        assert_eq!(kiss_deck.icon.as_deref(), Some("👩🏽‍❤️‍💋‍👨🏾"));
 
         // Create with ZWJ emoji icon.
         let deck = client

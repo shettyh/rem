@@ -477,3 +477,125 @@ test('immediately selects a literal pasted or system-inserted emoji and records 
   await userEvent.keyboard('{Escape}')
   await expect.element(page.getByRole('dialog', { name: 'Choose deck icon' })).not.toBeInTheDocument()
 })
+
+test('Smileys & People tab stays selected and clearing search resets active tab and scroll position', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  const smileysTab = page.getByRole('tab', { name: 'Smileys & People' })
+  const objectsTab = page.getByRole('tab', { name: 'Objects & Study' })
+
+  await smileysTab.click()
+  // Allow any async scroll event and programmatic scroll timer to settle.
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  await expect.element(smileysTab).toHaveAttribute('aria-selected', 'true')
+
+  // Scrolling to bottom manually also keeps Smileys & People selected.
+  const pickerBody = document.querySelector<HTMLElement>('.emoji-picker-body')!
+  pickerBody.scrollTop = pickerBody.scrollHeight
+  pickerBody.dispatchEvent(new Event('scroll'))
+  await expect.element(smileysTab).toHaveAttribute('aria-selected', 'true')
+
+  // Searching then clearing resets active tab back to the first tab and scrollTop to 0.
+  const searchInput = page.getByRole('textbox', { name: 'Search emoji or paste one' })
+  await searchInput.fill('crab')
+  await expect.element(page.getByRole('button', { name: 'Crab' })).toBeVisible()
+  await searchInput.fill('')
+
+  await expect.element(objectsTab).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => document.querySelector<HTMLElement>('.emoji-picker-body')?.scrollTop).toBe(0)
+})
+
+test('picker supports roving tabIndex, Tab trapping, section-aware arrow navigation, IME composition, and text selection', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Choose deck icon' })
+  await expect.element(dialog).toBeVisible()
+
+  const searchInput = page.getByRole('textbox', { name: 'Search emoji or paste one' })
+  const searchEl = searchInput.element() as HTMLInputElement
+  expect(getComputedStyle(searchEl).userSelect).toBe('text')
+
+  // Only one grid cell is tabbable (roving tabIndex)
+  const tabbableCells = dialog.element().querySelectorAll('button.emoji-picker-cell[tabindex="0"]')
+  expect(tabbableCells).toHaveLength(1)
+
+  // IME composition does not auto-select a provisional emoji mid-composition
+  searchEl.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+  await userEvent.fill(searchInput, '🦀')
+  await expect.element(dialog).toBeVisible()
+  searchEl.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '🦀' }))
+  await expect.element(dialog).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: /Deck icon 🦀/ })).toBeVisible()
+
+  // Reopen with a selected value so Remove button is also present; test Tab trap order
+  await page.getByRole('button', { name: /Deck icon 🦀/ }).click()
+  const reopenedDialog = page.getByRole('dialog', { name: 'Choose deck icon' })
+  await expect.element(reopenedDialog).toBeVisible()
+  const reopenedSearch = page.getByRole('textbox', { name: 'Search emoji or paste one' }).element() as HTMLInputElement
+  reopenedSearch.focus()
+  await userEvent.keyboard('{Tab}')
+  expect((document.activeElement as HTMLElement)?.getAttribute('role')).toBe('tab')
+  await userEvent.keyboard('{Tab}')
+  expect((document.activeElement as HTMLElement)?.classList.contains('emoji-picker-cell')).toBe(true)
+  await userEvent.keyboard('{Tab}')
+  expect((document.activeElement as HTMLElement)?.textContent).toBe('Remove')
+  // Tab wraps back inside dialog to search input
+  await userEvent.keyboard('{Tab}')
+  expect(document.activeElement).toBe(reopenedSearch)
+
+  // Section-aware ArrowDown across partial last row of Objects & Study (36 items -> last row has 4 items, cols 0..3)
+  const objectsButtons = Array.from(
+    reopenedDialog
+      .element()
+      .querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Objects & Study"] button.emoji-picker-cell'),
+  )
+  const animalsButtons = Array.from(
+    reopenedDialog
+      .element()
+      .querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Animals & Nature"] button.emoji-picker-cell'),
+  )
+  // Item 34 is row 4, col 2 (0-indexed) in Objects & Study
+  objectsButtons[34].focus()
+  await userEvent.keyboard('{ArrowDown}')
+  // Should land on row 0, col 2 of Animals & Nature (not col 6!)
+  expect(document.activeElement).toBe(animalsButtons[2])
+  // ArrowUp returns to row 4, col 2 of Objects & Study
+  await userEvent.keyboard('{ArrowUp}')
+  expect(document.activeElement).toBe(objectsButtons[34])
+})
+
+test('emoji picker portals to document.body and paints above sticky page-header without clipping', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  await page.viewport(900, 440)
+  const storage = freshStorage()
+  for (let i = 1; i <= 5; i++) {
+    await storage.createDeck(`Deck ${i}`)
+  }
+  await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+
+  const trigger = page.getByRole('button', { name: 'Choose deck icon' })
+  await trigger.element().scrollIntoView({ block: 'center' })
+  await trigger.click()
+
+  const popover = document.querySelector<HTMLElement>('.emoji-picker-popover')!
+  expect(popover).toBeTruthy()
+  // Portaled directly under document.body (outside .today-inner's transform stacking context)
+  expect(popover.parentElement).toBe(document.body)
+  expect(popover.closest('.today-inner')).toBeNull()
+
+  const rect = popover.getBoundingClientRect()
+  expect(rect.top).toBeGreaterThanOrEqual(0)
+  expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight)
+  expect(rect.left).toBeGreaterThanOrEqual(0)
+  expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
+
+  // Verify the top of the popover is clickable above .page-header (not covered by header)
+  const hitEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12)
+  expect(popover.contains(hitEl)).toBe(true)
+})

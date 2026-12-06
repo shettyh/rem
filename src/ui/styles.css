@@ -2484,12 +2484,6 @@ select.text-input,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.search-result-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
 .search-deck-icon {
   width: 16px;
   height: 16px;
@@ -2913,11 +2907,8 @@ select.text-input,
   font-size: 13px;
   color: var(--faint);
 }
-.review-deck-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
+.review-deck-icon {
+  color: var(--muted);
 }
 .review-deck-name {
   overflow: hidden;
@@ -3392,7 +3383,17 @@ select.text-input,
 .check input {
   width: 16px;
   height: 16px;
+  flex: none;
   accent-color: var(--accent);
+}
+.settings-deck-icon {
+  color: var(--muted);
+}
+.settings-deck-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .field-label {
   display: block;
@@ -3570,10 +3571,11 @@ select.text-input,
 
 /* Deck chip in the header, beside the New/Edit card title. */
 .header-deck-chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   max-width: 260px;
   overflow: hidden;
-  text-overflow: ellipsis;
   padding: 2px 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -3583,6 +3585,14 @@ select.text-input,
   font-weight: 500;
   line-height: 1.45;
   white-space: nowrap;
+}
+.header-deck-chip-icon {
+  color: var(--muted);
+}
+.header-deck-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* Sticky formatting toolbar, pinned just under the page header. */
 .md-toolbar-bar {
@@ -4317,12 +4327,11 @@ select.text-input,
   stroke-linejoin: round;
 }
 .emoji-picker-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
+  position: fixed;
   z-index: 40;
   width: 304px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
   background: var(--popover-material);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   backdrop-filter: blur(24px) saturate(180%);
@@ -4334,14 +4343,6 @@ select.text-input,
   flex-direction: column;
   user-select: none;
   -webkit-user-select: none;
-}
-.emoji-picker-popover.is-upward {
-  top: auto;
-  bottom: calc(100% + 6px);
-}
-.emoji-picker-popover.is-right {
-  left: auto;
-  right: 0;
 }
 .emoji-picker-search-bar {
   position: sticky;
@@ -4383,6 +4384,8 @@ select.text-input,
   font-size: 13px;
   line-height: 1.3;
   padding: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .emoji-picker-search-input:focus,
 .emoji-picker-search-input:focus-visible {

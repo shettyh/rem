@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::assets::asset_refs;
+use crate::deck_icon::validate_deck_icon;
 use crate::deck_name::normalize_deck_name;
 use crate::hlc::Hlc;
 use crate::models::{
@@ -187,8 +188,12 @@ impl SnapshotReducer {
                 .entry(rlt.id.clone())
                 .or_insert(rlt);
         }
-        for deck in snapshot.decks {
+        for mut deck in snapshot.decks {
             if !reducer.tombstones.contains_key(&deck.id) {
+                deck.icon = deck
+                    .icon
+                    .as_deref()
+                    .and_then(|raw| validate_deck_icon(raw).ok());
                 reducer.decks.insert(deck.id.clone(), deck);
             }
         }
@@ -266,6 +271,9 @@ impl SnapshotReducer {
                 }
                 let normalized_name =
                     normalize_deck_name(name).unwrap_or_else(|_| name.trim().to_owned());
+                let next_icon = icon
+                    .as_ref()
+                    .map(|inner| inner.as_deref().and_then(|raw| validate_deck_icon(raw).ok()));
                 match self.decks.get_mut(id) {
                     None => {
                         let updated_at = (*created_at).max(wall_ms);
@@ -275,7 +283,7 @@ impl SnapshotReducer {
                                 id: id.clone(),
                                 name: normalized_name,
                                 color: color.clone(),
-                                icon: icon.clone(),
+                                icon: next_icon.flatten(),
                                 settings: settings.clone(),
                                 created_at: *created_at,
                                 updated_at,
@@ -287,7 +295,9 @@ impl SnapshotReducer {
                     Some(existing) if hlc.as_str() > existing.hlc.as_str() => {
                         existing.name = normalized_name;
                         existing.color = color.clone();
-                        existing.icon = icon.clone();
+                        if let Some(sanitized_icon) = next_icon {
+                            existing.icon = sanitized_icon;
+                        }
                         existing.settings = settings.clone();
                         existing.updated_at = existing.updated_at.max(wall_ms);
                         existing.hlc = hlc.clone();
@@ -665,7 +675,7 @@ mod tests {
                     id: "d1".into(),
                     name: " CS :: Rust ".into(),
                     color: "#7e6cff".into(),
-                    icon: Some("🦀".into()),
+                    icon: Some(Some("🦀".into())),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(1000, 0, "dev00001"),
@@ -677,7 +687,7 @@ mod tests {
                     id: "d2".into(),
                     name: "Temporary".into(),
                     color: "#e8638c".into(),
-                    icon: None,
+                    icon: Some(None),
                     settings: DeckSettings::default(),
                     created_at: 1001,
                     hlc: hlc(1001, 0, "dev00001"),
@@ -869,11 +879,11 @@ mod tests {
     }
 
     #[test]
-    fn deck_icon_propagates_updates_clears_and_deserializes_legacy_ops() {
+    fn deck_icon_propagates_preserves_legacy_omits_clears_and_sanitizes_invalid_values() {
         let mut reducer = SnapshotReducer::new();
 
-        // Legacy DeckUpsert JSON without `icon` deserializes cleanly.
-        let legacy_chunk = serde_json::json!([{
+        // Legacy v9 DeckUpsert JSON without `icon` deserializes to `icon: None` and creates deck with no icon.
+        let legacy_create = serde_json::json!([{
             "seq": 1,
             "payload": {
                 "type": "deckUpsert",
@@ -886,13 +896,13 @@ mod tests {
             }
         }])
         .to_string();
-        assert_eq!(reducer.push_ops_chunk_json(&legacy_chunk).unwrap(), 1);
+        assert_eq!(reducer.push_ops_chunk_json(&legacy_create).unwrap(), 1);
         let snap1 = reducer.to_snapshot();
         assert_eq!(snap1.decks[0].icon, None);
         let serialized_deck = serde_json::to_value(&snap1.decks[0]).unwrap();
         assert!(serialized_deck.get("icon").is_none());
 
-        // Newer op sets a multi-codepoint emoji icon.
+        // Newer v10 op sets a multi-codepoint emoji icon (with whitespace trimmed by sanitizer).
         reducer
             .apply_op(
                 Some(2),
@@ -900,7 +910,7 @@ mod tests {
                     id: "d1".into(),
                     name: "Japanese".into(),
                     color: "#7e6cff".into(),
-                    icon: Some("🇯🇵".into()),
+                    icon: Some(Some("  🇯🇵  ".into())),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(2000, 0, "dev00001"),
@@ -909,15 +919,35 @@ mod tests {
             .unwrap();
         assert_eq!(reducer.to_snapshot().decks[0].icon.as_deref(), Some("🇯🇵"));
 
+        // Newer legacy v9 op omitting `"icon"` MUST update name/color while PRESERVING existing v10 icon!
+        let legacy_rename = serde_json::json!([{
+            "seq": 3,
+            "payload": {
+                "type": "deckUpsert",
+                "id": "d1",
+                "name": "Japanese N5",
+                "color": "#2fa86b",
+                "settings": DeckSettings::default(),
+                "createdAt": 1000,
+                "hlc": hlc(2500, 0, "dev00002")
+            }
+        }])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&legacy_rename).unwrap(), 1);
+        let after_legacy = reducer.to_snapshot();
+        assert_eq!(after_legacy.decks[0].name, "Japanese N5");
+        assert_eq!(after_legacy.decks[0].color, "#2fa86b");
+        assert_eq!(after_legacy.decks[0].icon.as_deref(), Some("🇯🇵"));
+
         // Stale op cannot overwrite newer icon.
         reducer
             .apply_op(
-                Some(3),
+                Some(4),
                 &SyncOp::DeckUpsert {
                     id: "d1".into(),
                     name: "Japanese".into(),
                     color: "#7e6cff".into(),
-                    icon: Some("🦀".into()),
+                    icon: Some(Some("🦀".into())),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(1500, 0, "dev00002"),
@@ -926,21 +956,121 @@ mod tests {
             .unwrap();
         assert_eq!(reducer.to_snapshot().decks[0].icon.as_deref(), Some("🇯🇵"));
 
-        // Newer op with `icon: None` clears it back to None.
+        // Newer v10 op with explicit `"icon": null` (`Some(None)`) clears it back to None.
+        let explicit_clear = serde_json::json!([{
+            "seq": 5,
+            "payload": {
+                "type": "deckUpsert",
+                "id": "d1",
+                "name": "Japanese N5",
+                "color": "#2fa86b",
+                "icon": null,
+                "settings": DeckSettings::default(),
+                "createdAt": 1000,
+                "hlc": hlc(3000, 0, "dev00001")
+            }
+        }])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&explicit_clear).unwrap(), 1);
+        assert_eq!(reducer.to_snapshot().decks[0].icon, None);
+
+        // Untrusted oversized / BiDi / ASCII icons in apply_op are sanitized to None.
+        let bloated = "🦀".repeat(50_000);
         reducer
             .apply_op(
-                Some(4),
+                Some(6),
                 &SyncOp::DeckUpsert {
                     id: "d1".into(),
-                    name: "Japanese".into(),
-                    color: "#7e6cff".into(),
-                    icon: None,
+                    name: "Japanese N5".into(),
+                    color: "#2fa86b".into(),
+                    icon: Some(Some(bloated)),
                     settings: DeckSettings::default(),
                     created_at: 1000,
-                    hlc: hlc(3000, 0, "dev00001"),
+                    hlc: hlc(4000, 0, "dev00001"),
                 },
             )
             .unwrap();
         assert_eq!(reducer.to_snapshot().decks[0].icon, None);
+
+        reducer
+            .apply_op(
+                Some(7),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Japanese N5".into(),
+                    color: "#2fa86b".into(),
+                    icon: Some(Some("🦀\u{202E}".into())),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(5000, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        assert_eq!(reducer.to_snapshot().decks[0].icon, None);
+
+        // 35-byte RGI skin-toned ZWJ sequence is accepted.
+        reducer
+            .apply_op(
+                Some(8),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Japanese N5".into(),
+                    color: "#2fa86b".into(),
+                    icon: Some(Some("👩🏽‍❤️‍💋‍👨🏾".into())),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(6000, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            reducer.to_snapshot().decks[0].icon.as_deref(),
+            Some("👩🏽‍❤️‍💋‍👨🏾")
+        );
+    }
+
+    #[test]
+    fn from_snapshot_sanitizes_invalid_and_oversized_deck_icons() {
+        let mut snap = CompactedSnapshot::default();
+        snap.decks.push(SnapshotDeck {
+            id: "d-bad-size".into(),
+            name: "Bloated".into(),
+            color: "#7e6cff".into(),
+            icon: Some("a".repeat(200_000)),
+            settings: DeckSettings::default(),
+            created_at: 1000,
+            updated_at: 1000,
+            hlc: hlc(1000, 0, "dev00001"),
+        });
+        snap.decks.push(SnapshotDeck {
+            id: "d-bad-bidi".into(),
+            name: "BiDi".into(),
+            color: "#7e6cff".into(),
+            icon: Some("🦀\u{202E}".into()),
+            settings: DeckSettings::default(),
+            created_at: 1001,
+            updated_at: 1001,
+            hlc: hlc(1001, 0, "dev00001"),
+        });
+        snap.decks.push(SnapshotDeck {
+            id: "d-good".into(),
+            name: "Trimmed".into(),
+            color: "#7e6cff".into(),
+            icon: Some("  🦀  ".into()),
+            settings: DeckSettings::default(),
+            created_at: 1002,
+            updated_at: 1002,
+            hlc: hlc(1002, 0, "dev00001"),
+        });
+
+        let sanitized = SnapshotReducer::from_snapshot(snap).unwrap().finish();
+        let by_id: HashMap<&str, Option<&str>> = sanitized
+            .decks
+            .iter()
+            .map(|d| (d.id.as_str(), d.icon.as_deref()))
+            .collect();
+        assert_eq!(by_id.get("d-bad-size"), Some(&None));
+        assert_eq!(by_id.get("d-bad-bidi"), Some(&None));
+        assert_eq!(by_id.get("d-good"), Some(&Some("🦀")));
     }
 }

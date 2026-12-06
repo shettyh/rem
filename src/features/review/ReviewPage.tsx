@@ -8,9 +8,9 @@ import {
   getStoredCardTextSize,
   type CardTextSize,
 } from '../../ui/cardTextSize'
+import { DeckIcon } from '../../ui/DeckIcon'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
-import { resolveDeckColor } from '../../ui/deckColor'
 import { formatShortcut } from '../../ui/platform'
 import { SegToggle } from '../../ui/SegToggle'
 import { formatDeckPath } from '../decks/deckTree'
@@ -76,7 +76,6 @@ export function ReviewPage() {
   )
   const activeDeck = deck ?? currentCardDeck
   const deckName = deckId ? formatDeckPath(deck?.name ?? 'Deck') : 'All decks'
-  const activeDeckDotColor = activeDeck ? resolveDeckColor(activeDeck.color, activeDeck.id) : null
   const customTitle = customMode ? customStudyPreset(customMode).title : null
   const backTo = customMode && deckId ? `/decks/${deckId}/options` : deckId ? `/decks/${deckId}` : '/'
   const backLabel = customMode ? 'Back to options' : deckId ? 'Back to deck' : 'Back to Today'
@@ -372,7 +371,12 @@ export function ReviewPage() {
   const terminalTitle = (
     <>
       <span className="header-title-text">{isPreview ? 'Preview' : 'Review'}</span>
-      <span className="review-deck">{contextLabel}</span>
+      <span className="review-deck" title={contextLabel}>
+        {activeDeck && (
+          <DeckIcon icon={activeDeck.icon} size={14} className="review-deck-icon" />
+        )}
+        <span className="review-deck-name">{contextLabel}</span>
+      </span>
     </>
   )
   const terminalAction = <Link to={backTo} className="btn btn-toolbar">Close</Link>
@@ -505,12 +509,8 @@ export function ReviewPage() {
         {position} / {total}
       </span>
       <span className="review-deck" title={contextLabel}>
-        {activeDeckDotColor && (
-          <span
-            className="review-deck-dot"
-            style={{ backgroundColor: activeDeckDotColor }}
-            aria-hidden="true"
-          />
+        {activeDeck && (
+          <DeckIcon icon={activeDeck.icon} size={14} className="review-deck-icon" />
         )}
         <span className="review-deck-name">{contextLabel}</span>
       </span>

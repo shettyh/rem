@@ -75,7 +75,7 @@ pub use stats::{
     CollectionStats, DailyActivity, DailyCount, DeckStatsEntry, DeckTodaySummary, ForecastDay,
     GradeCounts, TodaySummary,
 };
-pub use store::{validate_deck_color, validate_deck_icon, CardBatchOutcome};
+pub use store::{validate_deck_color, validate_deck_icon, CardBatchOutcome, MAX_DECK_ICON_BYTES};
 pub use study::{
     compute_study_next_states, CustomStudyMode, CustomStudyRequest, StudyGradeOutcome,
     StudyNextStates, StudyRequest, StudySession, StudyView,

@@ -6870,35 +6870,135 @@ final class RemAppTests: XCTestCase {
     // MARK: - Deck Emoji Icons
 
     func testDeckIconInputSingleGraphemeValidationExtractionAndPatching() {
-        // Single-grapheme validation: basic emoji, ZWJ family, regional flag, skin tone, variation selector.
+        XCTAssertEqual(DeckIconInput.maxUtf8Bytes, 64)
+
+        // Single-grapheme validation: basic emoji, ZWJ family, 35-byte skin-toned Kiss ZWJ,
+        // subdivision flag, regional flag, skin tone, keycaps, and VS16 symbols.
         XCTAssertTrue(DeckIconInput.isValidIcon("🦀"))
         XCTAssertTrue(DeckIconInput.isValidIcon("  📚  "))
+        XCTAssertTrue(DeckIconInput.isValidIcon("\u{000B}🦀\u{000C}"))
         XCTAssertTrue(DeckIconInput.isValidIcon("👨‍👩‍👧‍👦"))
+        let kissSkinTones = "👩🏽‍❤️‍💋‍👨🏾"
+        XCTAssertEqual(kissSkinTones.utf8.count, 35)
+        XCTAssertTrue(DeckIconInput.isValidIcon(kissSkinTones))
+        let familySkinTones = "👨🏽‍👩🏽‍👧🏽‍👦🏽"
+        XCTAssertEqual(familySkinTones.utf8.count, 41)
+        XCTAssertTrue(DeckIconInput.isValidIcon(familySkinTones))
+        XCTAssertTrue(DeckIconInput.isValidIcon("☝🏽"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("🏴󠁧󠁢󠁥󠁮󠁧󠁿"))
         XCTAssertTrue(DeckIconInput.isValidIcon("🇯🇵"))
         XCTAssertTrue(DeckIconInput.isValidIcon("👍🏽"))
         XCTAssertTrue(DeckIconInput.isValidIcon("❤️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("©️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("®️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("✏️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("☀️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("1️⃣"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("#️⃣"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("0\u{20E3}"))
 
-        // Rejected: empty/whitespace, multi-grapheme, control characters, > 32 UTF-8 bytes.
+        // Verify every curated quick-pick and all 152 desktop catalog emojis pass.
+        for item in DeckEmojiQuickPickItem.curated {
+            XCTAssertTrue(DeckIconInput.isValidIcon(item.emoji), "Curated emoji \(item.emoji) must be valid")
+        }
+        let allCatalogEmojis = [
+            "📚", "📖", "📓", "📝", "✏️", "🖋️", "🧠", "💡", "🔬", "🧬", "⚗️", "🧪", "🔭", "📐", "🧮", "💻", "🖥️", "⌨️",
+            "⚙️", "🔧", "🩺", "💊", "🦴", "⚖️", "🏛️", "🎨", "🎵", "🎹", "🎸", "🎬", "📷", "🎙️", "📊", "📈", "🔑", "🧩",
+            "🦀", "🐍", "🐳", "🦊", "🦉", "🐝", "🦋", "🐙", "🐢", "🐬", "🦅", "🦁", "🐻", "🐱", "🐶", "🐸", "🌱", "🌿",
+            "🌳", "🌲", "🌸", "🌻", "🍄", "🌍", "🌎", "🌏", "🌙", "☀️", "⭐", "🔥", "🌊", "🏔️",
+            "🇯🇵", "🇪🇸", "🇫🇷", "🇩🇪", "🇮🇹", "🇰🇷", "🇨🇳", "🇹🇼", "🇧🇷", "🇵🇹", "🇬🇧", "🇺🇸", "🇮🇳", "🇷🇺", "🇸🇦", "🇬🇷",
+            "🇹🇷", "🇳🇱", "🇸🇪", "🇵🇱", "🇻🇳", "🇹🇭", "🇲🇽", "🗺️", "🧭", "✈️", "🚀", "⛩️", "🗼", "🗽", "🏰", "🌐",
+            "⚡", "✨", "🎯", "🏆", "💎", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "⚛️", "♾️", "☯️", "♻️", "✅",
+            "🔖", "🏷️", "📌", "🚩", "🔴", "🟠", "🟡", "🟢", "🔵", "🟣",
+            "😀", "😊", "😎", "🤔", "🤓", "🧐", "🥳", "🤯", "😴", "👩‍💻", "👨‍🔬", "👩‍⚕️", "👩‍🏫", "🎓", "✍️", "💪",
+            "🧘", "🏃", "👀", "🗣️", "👏", "👍", "🙌", "🤝",
+        ]
+        XCTAssertEqual(allCatalogEmojis.count, 152)
+        for emoji in allCatalogEmojis {
+            XCTAssertTrue(DeckIconInput.isValidIcon(emoji), "Catalog emoji \(emoji) must pass DeckIconInput.isValidIcon")
+        }
+
+        // Rejected: empty/whitespace, plain ASCII, bare text symbols, multi-grapheme, controls,
+        // BiDi/invisible/format scalars, Zalgo, PUA, tag smuggling, and > 64 UTF-8 bytes.
         XCTAssertFalse(DeckIconInput.isValidIcon(""))
         XCTAssertFalse(DeckIconInput.isValidIcon("   \n\t "))
+        XCTAssertFalse(DeckIconInput.isValidIcon("a"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("b"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("1"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("?"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("<"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("©"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("®"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("™"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("1\u{FE0F}"))
         XCTAssertFalse(DeckIconInput.isValidIcon("🦀📚"))
         XCTAssertFalse(DeckIconInput.isValidIcon("ab"))
         XCTAssertFalse(DeckIconInput.isValidIcon("\u{0000}"))
         XCTAssertFalse(DeckIconInput.isValidIcon("\u{001B}"))
-        let oversizedGrapheme = "a" + String(repeating: "\u{0301}", count: 20)
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0085}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0085}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0085}🦀"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏽"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{FE0E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200D}\u{200D}🔥"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200B}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200C}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200D}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{202E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{2066}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{FEFF}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{00AD}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{034F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{3164}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{FE0F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{E000}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("a\u{0301}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0301}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200B}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{202E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200D}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{E0041}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{E0067}\u{E007F}\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{200D}🦀\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{20E3}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{FF9E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0E33}"))
+        let oversizedGrapheme = "a" + String(repeating: "\u{0301}", count: 35)
         XCTAssertEqual(oversizedGrapheme.count, 1)
         XCTAssertGreaterThan(oversizedGrapheme.utf8.count, DeckIconInput.maxUtf8Bytes)
         XCTAssertFalse(DeckIconInput.isValidIcon(oversizedGrapheme))
+        let oversizedEmoji = Array(repeating: "👩", count: 12).joined(separator: "\u{200D}")
+        XCTAssertEqual(oversizedEmoji.count, 1)
+        XCTAssertGreaterThan(oversizedEmoji.utf8.count, DeckIconInput.maxUtf8Bytes)
+        XCTAssertFalse(DeckIconInput.isValidIcon(oversizedEmoji))
 
-        // Extraction picks the latest valid grapheme cluster and ignores whitespace/control/oversized entries.
+        // Extraction picks the latest valid emoji grapheme cluster and ignores plain ASCII / invalid text.
         XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀"), "🦀")
         XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "  🚀  "), "🚀")
         XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🔥📚"), "📚")
         XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀👨‍👩‍👧‍👦 "), "👨‍👩‍👧‍👦")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: kissSkinTones), kissSkinTones)
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "crab🦀"), "🦀")
         XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🇯🇵\(oversizedGrapheme)"), "🇯🇵")
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "crab"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "rocket"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "a"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "123"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "©®"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "\u{200B}\u{202E}\u{FEFF}"))
         XCTAssertNil(DeckIconInput.extractSingleIcon(from: "   \n"))
         XCTAssertNil(DeckIconInput.extractSingleIcon(from: "\u{0007}"))
         XCTAssertNil(DeckIconInput.extractSingleIcon(from: oversizedGrapheme))
+
+        // Shared DeckIconView normalization (also used by widget accenting).
+        XCTAssertFalse(DeckIconView.hasCustomIcon(nil))
+        XCTAssertFalse(DeckIconView.hasCustomIcon(""))
+        XCTAssertFalse(DeckIconView.hasCustomIcon("   \n\t "))
+        XCTAssertTrue(DeckIconView.hasCustomIcon("🦀"))
+        XCTAssertEqual(DeckIconView.normalizedIcon("  🔬 "), "🔬")
 
         // Patch calculation: unchanged -> nil, set/change -> .set, cleared -> .clear.
         XCTAssertNil(DeckIconInput.iconPatch(initial: nil, current: nil))
@@ -6908,6 +7008,120 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "📚"), .set(icon: "📚"))
         XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: nil), .clear)
         XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "  "), .clear)
+    }
+
+    @MainActor
+    func testEmojiKeyboardFieldCoordinatorInputImeDeleteReturnAndFocusFailure() async {
+        final class StubTextField: UITextField {
+            var stubHasMarkedText = false
+            var allowFirstResponder = true
+
+            override var markedTextRange: UITextRange? {
+                if stubHasMarkedText {
+                    return textRange(from: beginningOfDocument, to: endOfDocument)
+                }
+                return nil
+            }
+
+            override var canBecomeFirstResponder: Bool {
+                allowFirstResponder
+            }
+        }
+
+        var icon: String? = nil
+        var isFocused = true
+        var returnCount = 0
+        var focusFailedCount = 0
+        var browseRequestedCount = 0
+
+        let fieldView = EmojiKeyboardField(
+            icon: Binding(get: { icon }, set: { icon = $0 }),
+            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
+            onReturn: { returnCount += 1 },
+            onFocusFailed: { focusFailedCount += 1 },
+            onRequestFallbackPicker: { browseRequestedCount += 1 }
+        )
+        let coordinator = fieldView.makeCoordinator()
+        let stubField = StubTextField(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        coordinator.textField = stubField
+
+        // 1. Accessory toolbar dynamically toggles Remove button based on icon presence.
+        let toolbar = coordinator.makeAccessoryToolbar(hasIcon: false)
+        XCTAssertEqual(toolbar.items?.count, 3)
+        XCTAssertFalse(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? true)
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarDoneButton" } ?? false)
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarBrowseButton" } ?? false)
+
+        // 2. Valid emoji updates icon, clears buffer, and shows Remove button.
+        stubField.text = "🔬"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "")
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? false)
+
+        // 3. Plain ASCII text never overwrites icon.
+        stubField.text = "crab"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "")
+
+        // 4. IME composition (`markedTextRange != nil`) defers extraction and guards deleteBackward.
+        stubField.stubHasMarkedText = true
+        stubField.text = "🚀"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "🚀")
+
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertEqual(icon, "🔬", "deleteBackward must not clear icon during active IME composition")
+
+        // 5. Non-empty uncommitted buffer guards deleteBackward.
+        stubField.stubHasMarkedText = false
+        stubField.text = "x"
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertEqual(icon, "🔬", "deleteBackward must not clear icon when text buffer is non-empty")
+
+        // 6. Empty field with no marked text clears icon on deleteBackward.
+        stubField.text = ""
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertNil(icon)
+        XCTAssertFalse(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? true)
+
+        // 7. Toolbar Remove / Done / Browse actions work cleanly.
+        stubField.text = "👩🏽‍❤️‍💋‍👨🏾"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "👩🏽‍❤️‍💋‍👨🏾")
+        coordinator.handleRemoveTapped()
+        XCTAssertNil(icon)
+
+        coordinator.handleDoneTapped()
+        XCTAssertFalse(isFocused)
+
+        isFocused = true
+        coordinator.handleBrowseTapped()
+        XCTAssertFalse(isFocused)
+        XCTAssertEqual(browseRequestedCount, 1)
+
+        // 8. Return key resigns, resets isFocused, and invokes onReturn.
+        isFocused = true
+        XCTAssertFalse(coordinator.textFieldShouldReturn(stubField))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(isFocused)
+        XCTAssertEqual(returnCount, 1)
+
+        // 9. becomeFirstResponder() failure resets isFocused and triggers onFocusFailed.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.addSubview(stubField)
+        defer {
+            stubField.removeFromSuperview()
+            window.isHidden = true
+        }
+        stubField.allowFirstResponder = false
+        isFocused = true
+        coordinator.focusIfNeeded(stubField)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(isFocused, "Failed becomeFirstResponder() must reset isFocused so state never wedges true")
+        XCTAssertEqual(focusFailedCount, 1)
     }
 
     @MainActor

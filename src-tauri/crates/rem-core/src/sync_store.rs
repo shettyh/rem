@@ -900,8 +900,10 @@ fn apply_one_remote_op(
                 .optional()?;
             let normalized_name = crate::deck_tree::normalize_deck_name(name)
                 .unwrap_or_else(|_| name.trim().to_owned());
+            let update_icon = icon.is_some();
             let sanitized_icon = icon
-                .as_deref()
+                .as_ref()
+                .and_then(|inner| inner.as_deref())
                 .and_then(|raw| crate::validate_deck_icon(raw).ok());
             let settings_json = serde_json::to_string(settings)?;
             match existing_hlc {
@@ -929,15 +931,16 @@ fn apply_one_remote_op(
                         "UPDATE decks SET
                             name = ?2,
                             color = ?3,
-                            icon = ?4,
-                            settings_json = ?5,
-                            updated_at = MAX(updated_at, ?6),
-                            hlc = ?7
+                            icon = CASE WHEN ?4 THEN ?5 ELSE icon END,
+                            settings_json = ?6,
+                            updated_at = MAX(updated_at, ?7),
+                            hlc = ?8
                          WHERE id = ?1",
                         params![
                             id,
                             normalized_name,
                             color,
+                            update_icon,
                             sanitized_icon,
                             settings_json,
                             wall_ms,
@@ -1355,7 +1358,7 @@ fn enqueue_bootstrap_for_collection(
             id: deck.id,
             name: deck.name,
             color: deck.color,
-            icon: deck.icon,
+            icon: Some(deck.icon),
             settings: deck.settings,
             created_at: deck.created_at,
             hlc,

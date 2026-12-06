@@ -25,7 +25,7 @@ import type {
   TodaySummary,
 } from '../domain/models'
 import { DEFAULT_DECK_SETTINGS, FSRS_STATE, MS_PER_DAY, initialFsrsState } from '../domain/models'
-import { validateDeckIcon } from '../domain/deckIcon'
+import { trimDeckIconWhitespace, validateDeckIcon } from '../domain/deckIcon'
 import type { CardPatch, DeckPatch, ImportResult, Storage } from '../data/Storage'
 import { planImport, type DeckBackup } from '../data/backup'
 import { extractSiblingCardIndices } from '../features/cards/occlusion'
@@ -157,7 +157,10 @@ export class MemoryStorage implements Storage {
   async createDeck(name: string, icon?: string): Promise<Deck> {
     const now = Date.now()
     const normalized = normalizeDeckName(name)
-    const validatedIcon = icon !== undefined ? validateDeckIcon(icon) : undefined
+    const validatedIcon =
+      icon !== undefined && trimDeckIconWhitespace(icon).length > 0
+        ? validateDeckIcon(icon)
+        : undefined
     this.ensureAncestorDecks(normalized, 'fsrs', now, now)
     const id = this.nextId('deck')
     const deck: Deck = {

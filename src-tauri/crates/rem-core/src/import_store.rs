@@ -153,7 +153,7 @@ impl Collection {
                         id: deck_id.clone(),
                         name: backup.name,
                         color,
-                        icon: backup.icon,
+                        icon: Some(backup.icon),
                         settings: backup.settings,
                         created_at: backup.created_at,
                         hlc: deck_hlc,
