@@ -17,6 +17,7 @@ function escapeHtml(raw: string): string {
 function serializeJsString(raw: string): string {
   return JSON.stringify(raw)
     .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029')
 }
@@ -134,7 +135,7 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
         }
 
         function getCanonicalRedirectUri() {
-          const path = location.pathname.replace(/\\/+$/, '') || '/premium'
+          const path = location.pathname.replace(/\\/{2,}/g, '/').replace(/\\/+$/, '') || '/premium'
           return location.origin + (path === '/cloud' ? '/cloud' : '/premium')
         }
 
@@ -303,13 +304,14 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
             pkce = JSON.parse(sessionStorage.getItem(PKCE_KEY) || 'null')
           } catch {
             pkce = null
+            sessionStorage.removeItem(PKCE_KEY)
           }
-          sessionStorage.removeItem(PKCE_KEY)
 
           if (err) {
             if (!pkce || typeof pkce.state !== 'string' || pkce.state !== state) {
               return false
             }
+            sessionStorage.removeItem(PKCE_KEY)
             const message = Object.prototype.hasOwnProperty.call(ALLOWED_OAUTH_ERRORS, err)
               ? ALLOWED_OAUTH_ERRORS[err]
               : 'Sign-in could not be completed. Please try again.'
@@ -317,10 +319,11 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
             return false
           }
 
-          if (!pkce || !pkce.verifier || pkce.state !== state) {
+          if (!pkce || !pkce.verifier || typeof pkce.state !== 'string' || pkce.state !== state) {
             setFeedback('Sign-in session mismatch. Please try signing in again.', 'error')
             return false
           }
+          sessionStorage.removeItem(PKCE_KEY)
 
           const resp = await fetch('/v1/auth/exchange', {
             method: 'POST',
@@ -435,7 +438,11 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
           const oauthError = initialParams.get('error')
           const billingSuccess = initialParams.get('billing') === 'success'
           if (oauthCode || oauthState || oauthError || billingSuccess) {
-            history.replaceState({}, '', location.pathname)
+            try {
+              history.replaceState({}, '', getCanonicalRedirectUri())
+            } catch {
+              // Ignore History API errors in restricted browsing contexts.
+            }
           }
 
           try {
@@ -714,6 +721,10 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody:
         color: var(--muted);
         font-size: 14px;
         line-height: 1.65;
+      }
+
+      .card-desc-flush {
+        margin-top: 0;
       }
 
       .stack {
@@ -1078,7 +1089,7 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody:
               <span class="badge is-neutral" id="status-badge">Loading…</span>
             </div>
 
-            <p class="card-desc" id="status-detail" style="margin-top: 0"></p>
+            <p class="card-desc card-desc-flush" id="status-detail"></p>
 
             <button type="button" class="btn hidden" id="btn-start-trial">
               Start ${trialDays}-day free trial
@@ -1185,12 +1196,20 @@ export async function renderCloudPage(env?: Env): Promise<Response> {
   const trialDays = env ? getTrialDays(env) : 30
   const priceDisplay = env ? getPriceDisplay(env) : '$5/year'
   const scriptBody = buildCloudPageScript(trialDays, priceDisplay)
-  const scriptHash = await sha256Base64(scriptBody)
+  const html = buildCloudPageHtml(trialDays, priceDisplay, scriptBody)
+  const styleOpen = '<style>'
+  const styleStart = html.indexOf(styleOpen) + styleOpen.length
+  const styleEnd = html.indexOf('</style>', styleStart)
+  const styleBody = html.slice(styleStart, styleEnd)
+  const [scriptHash, styleHash] = await Promise.all([
+    sha256Base64(scriptBody),
+    sha256Base64(styleBody),
+  ])
   const csp =
-    `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash}'; ` +
+    `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; ` +
     `connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`
 
-  const response = new Response(buildCloudPageHtml(trialDays, priceDisplay, scriptBody), {
+  const response = new Response(html, {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',

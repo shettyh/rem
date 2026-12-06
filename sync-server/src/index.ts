@@ -8,6 +8,7 @@ import {
   checkRateLimit,
   getClientIp,
   noStoreJson,
+  peekRateLimit,
   readJsonWithCap,
   readReaderWithCap,
   readStreamWithCap,
@@ -41,11 +42,13 @@ const MAX_MISSING_HASHES = 500
 const MAX_MISSING_ASSETS_BODY_BYTES = 64 * 1024
 const MAX_SYNC_WIRE_BYTES = 4 * 1024 * 1024
 const MAX_SYNC_DECOMPRESSED_BYTES = 8 * 1024 * 1024
+const GZIP_WRITE_CHUNK_BYTES = 16 * 1024
 const MAX_DEVICE_ID_LENGTH = 64
 const MAX_ASSET_MIME_LENGTH = 128
 const DEFAULT_RATE_LIMIT_AUTH_PER_MIN = 60
 const DEFAULT_RATE_LIMIT_WEBHOOK_PER_MIN = 120
 const DEFAULT_RATE_LIMIT_SYNC_PER_MIN = 300
+const DEFAULT_RATE_LIMIT_BILLING_PER_MIN = 30
 const RATE_LIMIT_WINDOW_SECONDS = 60
 const TEXT_DECODER = new TextDecoder()
 
@@ -55,6 +58,10 @@ const ALLOWED_ASSET_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
   'image/bmp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+  'image/tiff',
   'audio/mpeg',
   'audio/mp4',
   'audio/ogg',
@@ -63,7 +70,16 @@ const ALLOWED_ASSET_MIME_TYPES = new Set([
   'audio/aac',
   'audio/flac',
   'audio/aiff',
+  'audio/opus',
 ])
+
+const ASSET_MIME_ALIASES: Readonly<Record<string, string>> = {
+  'audio/x-m4a': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-wav': 'audio/wav',
+  'audio/x-aiff': 'audio/aiff',
+}
 
 export function sanitizeAssetContentType(raw: string | null | undefined): string {
   if (!raw) return 'application/octet-stream'
@@ -71,7 +87,10 @@ export function sanitizeAssetContentType(raw: string | null | undefined): string
   if (mediaType.length === 0 || mediaType.length > MAX_ASSET_MIME_LENGTH) {
     return 'application/octet-stream'
   }
-  return ALLOWED_ASSET_MIME_TYPES.has(mediaType) ? mediaType : 'application/octet-stream'
+  const canonical = Object.prototype.hasOwnProperty.call(ASSET_MIME_ALIASES, mediaType)
+    ? ASSET_MIME_ALIASES[mediaType]
+    : mediaType
+  return ALLOWED_ASSET_MIME_TYPES.has(canonical) ? canonical : 'application/octet-stream'
 }
 
 type ReadBodyResult =
@@ -123,6 +142,7 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
 
   if (encodings.length === 0) {
     if (Number.isFinite(declaredLen) && declaredLen > MAX_SYNC_WIRE_BYTES) {
+      await request.body?.cancel().catch(() => {})
       return { status: 'too_large' }
     }
     if (!request.body) {
@@ -135,10 +155,12 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
   }
 
   if (encodings.length !== 1 || (encodings[0] !== 'gzip' && encodings[0] !== 'x-gzip')) {
+    await request.body?.cancel().catch(() => {})
     return { status: 'unsupported_encoding' }
   }
 
   if (Number.isFinite(declaredLen) && declaredLen > MAX_SYNC_WIRE_BYTES) {
+    await request.body?.cancel().catch(() => {})
     return { status: 'too_large' }
   }
   if (!request.body) {
@@ -161,7 +183,7 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
       }
       if (!value || value.byteLength === 0) continue
       prefixBytes += value.byteLength
-      if (prefixBytes > MAX_SYNC_WIRE_BYTES) {
+      if (prefixBytes > MAX_SYNC_DECOMPRESSED_BYTES) {
         await bodyReader.cancel().catch(() => {})
         try {
           bodyReader.releaseLock()
@@ -197,24 +219,15 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
       bodyReader.closed.catch(() => {})
       return { status: 'ok', text: TEXT_DECODER.decode(prefix) }
     }
-    const read = await readReaderResult(bodyReader, MAX_SYNC_WIRE_BYTES, [prefix], prefix.byteLength)
+    const read = await readReaderResult(
+      bodyReader,
+      MAX_SYNC_DECOMPRESSED_BYTES,
+      [prefix],
+      prefix.byteLength,
+    )
     if (read.status === 'too_large') return read
     if (read.status === 'error') return { status: 'ok', text: '' }
     return { status: 'ok', text: TEXT_DECODER.decode(read.bytes) }
-  }
-
-  if (
-    (Number.isFinite(declaredLen) && declaredLen > MAX_SYNC_WIRE_BYTES) ||
-    prefix.byteLength > MAX_SYNC_WIRE_BYTES
-  ) {
-    await bodyReader.cancel().catch(() => {})
-    try {
-      bodyReader.releaseLock()
-    } catch {
-      // ignore
-    }
-    bodyReader.closed.catch(() => {})
-    return { status: 'too_large' }
   }
 
   let compressedBytes: Uint8Array
@@ -225,6 +238,9 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
       // ignore
     }
     bodyReader.closed.catch(() => {})
+    if (prefix.byteLength > MAX_SYNC_WIRE_BYTES) {
+      return { status: 'too_large' }
+    }
     compressedBytes = prefix
   } else {
     const compressedRead = await readReaderResult(
@@ -262,7 +278,15 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
   let stopWriting = false
   const writePromise = (async (): Promise<unknown> => {
     try {
-      await writer.write(compressedBytes)
+      for (let offset = 0; offset < compressedBytes.byteLength; offset += GZIP_WRITE_CHUNK_BYTES) {
+        if (stopWriting) break
+        await writer.ready
+        if (stopWriting) break
+        const end = Math.min(offset + GZIP_WRITE_CHUNK_BYTES, compressedBytes.byteLength)
+        const writeOp = writer.write(compressedBytes.subarray(offset, end))
+        writer.ready.catch(() => {})
+        await writeOp
+      }
       if (!stopWriting) {
         await writer.close()
       }
@@ -270,11 +294,14 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
     } catch (err) {
       return err
     } finally {
+      writer.ready.catch(() => {})
+      writer.closed.catch(() => {})
       try {
         writer.releaseLock()
       } catch {
         // ignore
       }
+      writer.ready.catch(() => {})
       writer.closed.catch(() => {})
     }
   })()
@@ -286,9 +313,15 @@ async function readSyncRequestText(request: Request): Promise<ReadBodyResult> {
     await writePromise
     return { status: 'too_large' }
   }
+  if (decompressed.status === 'error') {
+    stopWriting = true
+    await writer.abort().catch(() => {})
+    await writePromise
+    return { status: 'invalid_gzip' }
+  }
 
   const writeErr = await writePromise
-  if (decompressed.status === 'error' || writeErr !== null) {
+  if (writeErr !== null) {
     return { status: 'invalid_gzip' }
   }
 
@@ -323,10 +356,14 @@ function shouldNoStoreResponse(pathname: string): boolean {
   return pathname.startsWith('/v1/') || pathname === '/premium' || pathname === '/cloud'
 }
 
+function methodNotAllowedResponse(allow: string): Response {
+  return noStoreJson({ error: 'method_not_allowed' }, 405, { Allow: allow })
+}
+
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback
   const parsed = Number.parseInt(raw, 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
 function assetR2Key(userId: string, hash: string): string {
@@ -406,13 +443,22 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
     return stripBodyForHead(request.method, renderSupportPage())
   }
 
-  // Public auth routes
-  if (isGetOrHead && pathname === '/v1/auth/providers') {
-    const authLimit = parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MIN, DEFAULT_RATE_LIMIT_AUTH_PER_MIN)
+  if (!pathname.startsWith('/v1/')) {
+    return jsonResponse({ error: 'not_found' }, 404)
+  }
+
+  const clientIp = getClientIp(request)
+  const authLimit = parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MIN, DEFAULT_RATE_LIMIT_AUTH_PER_MIN)
+
+  // Public auth routes (never fall through to authenticateRequest / auth-fail:ip:*)
+  if (pathname === '/v1/auth/providers') {
+    if (!isGetOrHead) {
+      return methodNotAllowedResponse('GET, HEAD')
+    }
     const providersLimit = Math.max(authLimit * 5, 300)
     const rl = await checkRateLimit(
       env.DB,
-      `auth-providers:ip:${getClientIp(request)}`,
+      `auth-providers:ip:${clientIp}`,
       providersLimit,
       RATE_LIMIT_WINDOW_SECONDS,
     )
@@ -423,44 +469,56 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
   }
 
   if (pathname.startsWith('/v1/auth/')) {
-    const authLimit = parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MIN, DEFAULT_RATE_LIMIT_AUTH_PER_MIN)
     const rl = await checkRateLimit(
       env.DB,
-      `auth:ip:${getClientIp(request)}`,
+      `auth:ip:${clientIp}`,
       authLimit,
       RATE_LIMIT_WINDOW_SECONDS,
+      undefined,
+      { failClosed: true },
     )
     if (!rl.allowed) {
       return rateLimitExceededResponse(rl.retryAfterSec)
     }
+
+    const oauthStartMatch = /^\/v1\/auth\/([a-z]+)\/start$/.exec(pathname)
+    if (oauthStartMatch) {
+      if (request.method !== 'GET') return methodNotAllowedResponse('GET')
+      return handleOAuthStart(request, env, oauthStartMatch[1])
+    }
+
+    const oauthCallbackMatch = /^\/v1\/auth\/([a-z]+)\/callback$/.exec(pathname)
+    if (oauthCallbackMatch) {
+      if (request.method !== 'GET' && request.method !== 'POST') {
+        return methodNotAllowedResponse('GET, POST')
+      }
+      return handleOAuthCallback(request, env, oauthCallbackMatch[1])
+    }
+
+    if (pathname === '/v1/auth/exchange') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleTokenExchange(request, env)
+    }
+
+    if (pathname === '/v1/auth/apple/native') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleAppleNativeAuth(request, env)
+    }
+
+    if (pathname === '/v1/auth/refresh') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleTokenRefresh(request, env)
+    }
+
+    if (pathname === '/v1/auth/logout') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleLogout(request, env)
+    }
+
+    return jsonResponse({ error: 'not_found' }, 404)
   }
 
-  const oauthStartMatch = /^\/v1\/auth\/([a-z]+)\/start$/.exec(pathname)
-  if (oauthStartMatch && request.method === 'GET') {
-    return handleOAuthStart(request, env, oauthStartMatch[1])
-  }
-
-  const oauthCallbackMatch = /^\/v1\/auth\/([a-z]+)\/callback$/.exec(pathname)
-  if (oauthCallbackMatch && (request.method === 'GET' || request.method === 'POST')) {
-    return handleOAuthCallback(request, env, oauthCallbackMatch[1])
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/auth/exchange') {
-    return handleTokenExchange(request, env)
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/auth/apple/native') {
-    return handleAppleNativeAuth(request, env)
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/auth/refresh') {
-    return handleTokenRefresh(request, env)
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/auth/logout') {
-    return handleLogout(request, env)
-  }
-
+  // Public webhook routes (never fall through to authenticateRequest / auth-fail:ip:*)
   if (pathname.startsWith('/v1/webhooks/')) {
     const webhookLimit = parsePositiveInt(
       env.RATE_LIMIT_WEBHOOK_PER_MIN,
@@ -468,24 +526,31 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
     )
     const rl = await checkRateLimit(
       env.DB,
-      `webhook:ip:${getClientIp(request)}`,
+      `webhook:ip:${clientIp}`,
       webhookLimit,
       RATE_LIMIT_WINDOW_SECONDS,
     )
     if (!rl.allowed) {
       return rateLimitExceededResponse(rl.retryAfterSec)
     }
+
+    if (pathname === '/v1/webhooks/polar') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handlePolarWebhook(request, env)
+    }
+
+    if (pathname === '/v1/webhooks/apple') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleAppleWebhook(request, env)
+    }
+
+    return jsonResponse({ error: 'not_found' }, 404)
   }
 
-  if (request.method === 'POST' && pathname === '/v1/webhooks/polar') {
-    return handlePolarWebhook(request, env)
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/webhooks/apple') {
-    return handleAppleWebhook(request, env)
-  }
-
-  if (request.method === 'POST' && pathname === '/v1/waitlist') {
+  if (pathname === '/v1/waitlist') {
+    if (request.method !== 'POST') {
+      return methodNotAllowedResponse('POST')
+    }
     return jsonResponse(
       {
         error: 'waitlist_retired',
@@ -497,23 +562,19 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
     )
   }
 
-  // Authenticated routes
+  // Authenticated routes: peek auth-fail:ip:* BEFORE verifying tokens or querying D1 users
+  // so throttled IPs cannot brute-force credentials or burn extra D1 writes.
+  const failBucketKey = `auth-fail:ip:${clientIp}`
+  const failPeek = await peekRateLimit(env.DB, failBucketKey, authLimit, RATE_LIMIT_WINDOW_SECONDS)
+  if (!failPeek.allowed) {
+    return rateLimitExceededResponse(failPeek.retryAfterSec)
+  }
+
   const auth = await authenticateRequest(request, env)
   if (!auth) {
-    if (pathname.startsWith('/v1/')) {
-      const authLimit = parsePositiveInt(
-        env.RATE_LIMIT_AUTH_PER_MIN,
-        DEFAULT_RATE_LIMIT_AUTH_PER_MIN,
-      )
-      const rl = await checkRateLimit(
-        env.DB,
-        `auth-fail:ip:${getClientIp(request)}`,
-        authLimit,
-        RATE_LIMIT_WINDOW_SECONDS,
-      )
-      if (!rl.allowed) {
-        return rateLimitExceededResponse(rl.retryAfterSec)
-      }
+    const rl = await checkRateLimit(env.DB, failBucketKey, authLimit, RATE_LIMIT_WINDOW_SECONDS)
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
     }
     return jsonResponse({ error: 'unauthorized' }, 401)
   }
@@ -521,36 +582,23 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
   if (auth.authMethod === 'jwt') {
     const exists = await verifyJwtAccountExists(env, auth.userId, auth.familyId)
     if (!exists) {
-      if (pathname.startsWith('/v1/')) {
-        const authLimit = parsePositiveInt(
-          env.RATE_LIMIT_AUTH_PER_MIN,
-          DEFAULT_RATE_LIMIT_AUTH_PER_MIN,
-        )
-        const rl = await checkRateLimit(
-          env.DB,
-          `auth-fail:ip:${getClientIp(request)}`,
-          authLimit,
-          RATE_LIMIT_WINDOW_SECONDS,
-        )
-        if (!rl.allowed) {
-          return rateLimitExceededResponse(rl.retryAfterSec)
-        }
+      const rl = await checkRateLimit(env.DB, failBucketKey, authLimit, RATE_LIMIT_WINDOW_SECONDS)
+      if (!rl.allowed) {
+        return rateLimitExceededResponse(rl.retryAfterSec)
       }
       return jsonResponse({ error: 'account_not_found' }, 401)
     }
   }
 
-  if (pathname.startsWith('/v1/')) {
-    const syncLimit = parsePositiveInt(env.RATE_LIMIT_SYNC_PER_MIN, DEFAULT_RATE_LIMIT_SYNC_PER_MIN)
-    const rl = await checkRateLimit(
-      env.DB,
-      `sync:user:${auth.userId}`,
-      syncLimit,
-      RATE_LIMIT_WINDOW_SECONDS,
-    )
-    if (!rl.allowed) {
-      return rateLimitExceededResponse(rl.retryAfterSec)
-    }
+  const syncLimit = parsePositiveInt(env.RATE_LIMIT_SYNC_PER_MIN, DEFAULT_RATE_LIMIT_SYNC_PER_MIN)
+  const syncRl = await checkRateLimit(
+    env.DB,
+    `sync:user:${auth.userId}`,
+    syncLimit,
+    RATE_LIMIT_WINDOW_SECONDS,
+  )
+  if (!syncRl.allowed) {
+    return rateLimitExceededResponse(syncRl.retryAfterSec)
   }
 
   if (pathname === '/v1/account') {
@@ -574,6 +622,22 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
       } catch (err) {
         return storageErrorResponse('DELETE /v1/account', err)
       }
+    }
+  }
+
+  if (pathname === '/v1/trial/start' || pathname.startsWith('/v1/billing/')) {
+    const billingLimit = parsePositiveInt(
+      env.RATE_LIMIT_BILLING_PER_MIN,
+      DEFAULT_RATE_LIMIT_BILLING_PER_MIN,
+    )
+    const billingRl = await checkRateLimit(
+      env.DB,
+      `billing:user:${auth.userId}`,
+      billingLimit,
+      RATE_LIMIT_WINDOW_SECONDS,
+    )
+    if (!billingRl.allowed) {
+      return rateLimitExceededResponse(billingRl.retryAfterSec)
     }
   }
 
@@ -625,8 +689,15 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
     }
     try {
       const wsHeaders = new Headers(request.headers)
+      wsHeaders.delete('Authorization')
+      wsHeaders.delete('Cookie')
       wsHeaders.set('X-Rem-Device-Id', deviceId)
       wsHeaders.set('X-Rem-User-Id', auth.userId)
+      if (auth.familyId) {
+        wsHeaders.set('X-Rem-Family-Id', auth.familyId)
+      } else {
+        wsHeaders.delete('X-Rem-Family-Id')
+      }
       const wsRequest = new Request('https://user-sync.internal/ws', {
         method: 'GET',
         headers: wsHeaders,
@@ -803,6 +874,11 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
       if (precheck.status === 'quota_exceeded') {
         return jsonResponse({ error: 'quota_exceeded' }, 413)
       }
+      const extStub = stub as unknown as {
+        releaseAssetReservation?: (hash: string) => Promise<void>
+        deleteUnrecordedAsset?: (userId: string, hash: string) => Promise<void>
+        touchAsset?: (hash: string) => Promise<void>
+      }
       const r2Key = assetR2Key(auth.userId, hash)
       if (precheck.status === 'already_present') {
         // Heal DO-vs-R2 drift: if DO thinks the asset exists but R2 is missing it, restore the R2 object.
@@ -813,6 +889,21 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
               await env.ASSETS.put(r2Key, bytes, {
                 httpMetadata: { contentType: mime },
               })
+              if (auth.authMethod === 'jwt') {
+                const stillExists = await verifyJwtAccountExists(env, auth.userId, auth.familyId)
+                if (!stillExists) {
+                  await env.ASSETS.delete(r2Key).catch((deleteErr) => {
+                    console.error(
+                      '[sync-server] PUT /v1/assets R2 heal deleted-account cleanup failed:',
+                      deleteErr,
+                    )
+                  })
+                  return jsonResponse({ error: 'account_not_found' }, 401)
+                }
+              }
+              if (typeof extStub.touchAsset === 'function') {
+                await extStub.touchAsset(hash)
+              }
             }
           } catch (err) {
             return storageErrorResponse('PUT /v1/assets R2 heal', err)
@@ -826,7 +917,28 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
           httpMetadata: { contentType: mime },
         })
       } catch (err) {
+        if (typeof extStub.releaseAssetReservation === 'function') {
+          await extStub.releaseAssetReservation(hash).catch((relErr) => {
+            console.error('[sync-server] PUT /v1/assets releaseAssetReservation failed:', relErr)
+          })
+        }
         return storageErrorResponse('PUT /v1/assets R2 put', err)
+      }
+
+      if (auth.authMethod === 'jwt') {
+        const stillExists = await verifyJwtAccountExists(env, auth.userId, auth.familyId)
+        if (!stillExists) {
+          await env.ASSETS.delete(r2Key).catch((deleteErr) => {
+            console.error(
+              '[sync-server] PUT /v1/assets deleted-account R2 cleanup failed:',
+              deleteErr,
+            )
+          })
+          if (typeof extStub.releaseAssetReservation === 'function') {
+            await extStub.releaseAssetReservation(hash).catch(() => {})
+          }
+          return jsonResponse({ error: 'account_not_found' }, 401)
+        }
       }
 
       let recorded
@@ -839,7 +951,11 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
       }
       if (recorded.status === 'quota_exceeded') {
         try {
-          await env.ASSETS.delete(r2Key)
+          if (typeof extStub.deleteUnrecordedAsset === 'function') {
+            await extStub.deleteUnrecordedAsset(auth.userId, hash)
+          } else {
+            await env.ASSETS.delete(r2Key)
+          }
         } catch (deleteErr) {
           console.error('[sync-server] PUT /v1/assets quota rollback R2 delete failed:', deleteErr)
         }

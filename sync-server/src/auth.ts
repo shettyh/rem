@@ -4,7 +4,7 @@ import type { Env } from './types'
 const USER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 const MAX_FAMILY_ID_LENGTH = 128
 const TEXT_ENCODER = new TextEncoder()
-const TEXT_DECODER = new TextDecoder()
+const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
 
 export interface AuthContext {
   userId: string
@@ -34,8 +34,9 @@ export async function authenticateRequest(
   if (!match) return null
   const token = match[1]
 
-  if (env.JWT_SECRET && token.split('.').length === 3) {
-    const payload = await verifyHs256Jwt(token, env.JWT_SECRET)
+  const jwtSecret = env.JWT_SECRET?.trim()
+  if (jwtSecret && token.split('.').length === 3) {
+    const payload = await verifyHs256Jwt(token, jwtSecret)
     if (
       payload &&
       typeof payload.sub === 'string' &&
@@ -100,17 +101,19 @@ export async function verifyJwtAccountExists(
 
 async function verifyDevToken(token: string, env: Env): Promise<string | null> {
   if (!isDevAuthEnabled(env)) return null
-  const expectedSecret = env.DEV_AUTH_TOKEN!
-  const colonIdx = token.indexOf(':')
-  if (colonIdx === -1) {
-    return (await timingSafeHmacEqual(token, expectedSecret)) ? 'dev-user' : null
+  const expectedSecret = env.DEV_AUTH_TOKEN?.trim()
+  if (!expectedSecret) return null
+  if (await timingSafeHmacEqual(token, expectedSecret)) {
+    return 'dev-user'
   }
+  const colonIdx = token.lastIndexOf(':')
+  if (colonIdx <= 0) return null
   const secretPart = token.slice(0, colonIdx)
   const userIdPart = token.slice(colonIdx + 1)
   if (!(await timingSafeHmacEqual(secretPart, expectedSecret))) return null
   if (!isValidUserId(userIdPart)) return null
-  // Prevent dev_token from impersonating real OAuth accounts (`usr_*`).
-  if (userIdPart.startsWith('usr_')) return null
+  // Prevent dev_token from impersonating real OAuth accounts (`usr_*`, case-insensitive).
+  if (userIdPart.toLowerCase().startsWith('usr_')) return null
   return userIdPart
 }
 
@@ -118,11 +121,15 @@ export async function signHs256Jwt(
   payload: Record<string, unknown>,
   secret: string,
 ): Promise<string> {
+  const trimmedSecret = secret.trim()
+  if (!trimmedSecret) {
+    throw new Error('missing JWT signing secret')
+  }
   const headerB64 = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
   const payloadB64 = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify(payload)))
   const key = await crypto.subtle.importKey(
     'raw',
-    TEXT_ENCODER.encode(secret),
+    TEXT_ENCODER.encode(trimmedSecret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
@@ -136,6 +143,8 @@ export async function verifyHs256Jwt(
   token: string,
   secret: string,
 ): Promise<Record<string, unknown> | null> {
+  const trimmedSecret = secret.trim()
+  if (!trimmedSecret) return null
   const parts = token.split('.')
   if (parts.length !== 3) return null
   const [headerB64, payloadB64, signatureB64] = parts
@@ -166,7 +175,7 @@ export async function verifyHs256Jwt(
 
   const key = await crypto.subtle.importKey(
     'raw',
-    TEXT_ENCODER.encode(secret),
+    TEXT_ENCODER.encode(trimmedSecret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['verify'],
@@ -178,6 +187,11 @@ export async function verifyHs256Jwt(
   if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null
   const nowSec = Math.floor(Date.now() / 1000)
   if (payload.exp <= nowSec) return null
+  if (payload.nbf !== undefined) {
+    if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > nowSec) {
+      return null
+    }
+  }
 
   return payload
 }
@@ -212,6 +226,9 @@ export function decodeBase64Url(input: string): Uint8Array {
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i)
+  }
+  if (encodeBase64Url(bytes) !== input) {
+    throw new Error('non-canonical base64url encoding')
   }
   return bytes
 }

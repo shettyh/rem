@@ -11,16 +11,21 @@ import {
   verifyHs256Jwt,
   verifyJwtAccountExists,
 } from './auth'
-import { getUpgradeUrl, isSubscriptionRequired } from './entitlements'
+import {
+  computeEmailTrialClaimHmac,
+  computeTrialClaimHmac,
+  getUpgradeUrl,
+  isSubscriptionRequired,
+} from './entitlements'
 import {
   BodyTooLargeError,
   InvalidContentTypeError,
-  isSafeHttpsUrl,
   noStoreJson,
   readFormParamsWithCap,
   readJsonWithCap,
+  readResponseJsonWithCap,
 } from './http'
-import { getPolarApiBase } from './polar'
+import { revokePolarSubscriptionById } from './polar'
 import type {
   AppleNativeAuthRequest,
   AuthProvidersResponse,
@@ -47,9 +52,17 @@ const JWKS_MIN_TTL_SEC = 60
 const JWKS_MAX_TTL_SEC = 3600
 const JWKS_DEFAULT_TTL_SEC = 300
 const JWKS_UNKNOWN_KID_COOLDOWN_MS = 30 * 1000
+const OUTBOUND_FETCH_TIMEOUT_MS = 10_000
+const MAX_OAUTH_RESPONSE_BYTES = 256 * 1024
+
+const PENDING_DELETION_BATCH_SIZE = 25
+const MAX_PENDING_DELETION_ATTEMPTS = 10
+const BASE_DELETION_RETRY_DELAY_MS = 60 * 1000
+const MAX_DELETION_RETRY_DELAY_MS = 24 * 60 * 60 * 1000
 
 const OAUTH_STATE_COOKIE_NAME = 'rem_oauth_state'
-const ENC_TOKEN_PREFIX = 'enc:v1:'
+const ENC_TOKEN_PREFIX_V1 = 'enc:v1:'
+const ENC_TOKEN_PREFIX_V2 = 'enc:v2:'
 
 const ALLOWED_IDP_ERRORS = new Set([
   'access_denied',
@@ -74,7 +87,14 @@ const DEFAULT_APPLE_REVOKE_URL = 'https://appleid.apple.com/auth/revoke'
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/
 const TEXT_ENCODER = new TextEncoder()
-const TEXT_DECODER = new TextDecoder()
+const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
+
+type EmailVerificationState = 'verified' | 'explicitly_unverified' | 'omitted'
+
+interface StoredAppleRefreshToken {
+  providerSub: string
+  token: string
+}
 
 interface JwkKey extends JsonWebKey {
   kid?: string
@@ -89,15 +109,26 @@ interface JwksCacheEntry {
 }
 
 const jwksCache = new Map<string, JwksCacheEntry>()
+const jwksInFlight = new Map<string, Promise<{ keys: JwkKey[]; ttlSec: number }>>()
 
 export function resetJwksCache(): void {
   jwksCache.clear()
+  jwksInFlight.clear()
+}
+
+function getJwtSecret(env: Env): string {
+  return env.JWT_SECRET?.trim() ?? ''
+}
+
+function isSchemaMissingError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '')
+  return message.includes('no such table') || message.includes('no such column')
 }
 
 export function isGoogleConfigured(env: Env): boolean {
   return Boolean(
     env.DB &&
-      env.JWT_SECRET &&
+      getJwtSecret(env) &&
       env.GOOGLE_CLIENT_ID &&
       env.GOOGLE_CLIENT_SECRET,
   )
@@ -106,7 +137,7 @@ export function isGoogleConfigured(env: Env): boolean {
 export function isAppleConfigured(env: Env): boolean {
   return Boolean(
     env.DB &&
-      env.JWT_SECRET &&
+      getJwtSecret(env) &&
       env.APPLE_CLIENT_ID &&
       env.APPLE_TEAM_ID &&
       env.APPLE_KEY_ID &&
@@ -129,8 +160,7 @@ function canSignAppleClientSecret(env: Env): boolean {
 
 function resolveOAuthUrl(override: string | undefined, defaultUrl: string, env: Env): string {
   const trimmed = override?.trim()
-  if (!trimmed) return defaultUrl
-  if (isSafeHttpsUrl(trimmed)) return trimmed
+  if (!trimmed || trimmed === defaultUrl) return defaultUrl
   if (env.ALLOW_UNSAFE_TEST_OVERRIDES?.trim().toLowerCase() === 'true') {
     return trimmed
   }
@@ -170,7 +200,7 @@ export function isAllowedClientRedirectUri(raw: string, requestOrigin?: string):
   }
 
   if (url.protocol !== 'http:') return false
-  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return false
+  if (url.hostname !== '127.0.0.1') return false
   if (url.pathname !== '/auth/callback') return false
   const port = Number.parseInt(url.port, 10)
   return Number.isInteger(port) && port >= 1024 && port <= 65535
@@ -194,14 +224,19 @@ async function bestEffortCloseWebSockets(
   env: Env,
   userId: string,
   reason: string,
+  familyId?: string,
 ): Promise<void> {
   if (!env.USER_SYNC) return
   try {
     const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId)) as unknown as {
-      closeWebSockets?: (reason?: string) => Promise<number>
+      closeWebSockets?: (reason?: string, familyId?: string) => Promise<number>
     }
     if (typeof stub.closeWebSockets === 'function') {
-      await stub.closeWebSockets(reason)
+      if (familyId !== undefined) {
+        await stub.closeWebSockets(reason, familyId)
+      } else {
+        await stub.closeWebSockets(reason)
+      }
     }
   } catch {
     // Best-effort revocation of active WebSockets.
@@ -228,13 +263,18 @@ function signAccessJwt(
 
 function extractVerifiedOidcEmail(claims: Record<string, unknown>): {
   email: string | null
-  emailVerified: boolean
+  emailState: EmailVerificationState
 } {
-  const verified = claims.email_verified === true || claims.email_verified === 'true'
-  if (verified && typeof claims.email === 'string' && claims.email.trim().length > 0) {
-    return { email: claims.email.trim(), emailVerified: true }
+  if (claims.email_verified === true || claims.email_verified === 'true') {
+    if (typeof claims.email === 'string' && claims.email.trim().length > 0) {
+      return { email: claims.email.trim(), emailState: 'verified' }
+    }
+    return { email: null, emailState: 'omitted' }
   }
-  return { email: null, emailVerified: false }
+  if (claims.email_verified === false || claims.email_verified === 'false') {
+    return { email: null, emailState: 'explicitly_unverified' }
+  }
+  return { email: null, emailState: 'omitted' }
 }
 
 function getCookieValue(request: Request, name: string): string | null {
@@ -300,45 +340,50 @@ function serverCallbackUrl(requestUrl: URL, provider: OAuthProvider): string {
   return `${requestUrl.origin}/v1/auth/${provider}/callback`
 }
 
-async function deriveTokenAesKey(secret: string): Promise<CryptoKey> {
+async function deriveTokenAesKeyV1(secret: string): Promise<CryptoKey> {
   const keyMaterial = await crypto.subtle.digest(
     'SHA-256',
     TEXT_ENCODER.encode(`rem:apple-refresh-token:v1:${secret}`),
   )
-  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, [
-    'encrypt',
-    'decrypt',
-  ])
+  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, ['decrypt'])
 }
 
-async function encryptProviderRefreshToken(env: Env, plaintext: string): Promise<string> {
-  const secret = env.APPLE_TOKEN_ENCRYPTION_KEY?.trim() || env.JWT_SECRET?.trim()
-  if (!secret) {
-    throw new Error('missing_token_encryption_key')
-  }
-  const key = await deriveTokenAesKey(secret)
-  const iv = new Uint8Array(12)
-  crypto.getRandomValues(iv)
-  const ct = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    TEXT_ENCODER.encode(plaintext),
+async function deriveTokenAesKeyV2(secret: string): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    TEXT_ENCODER.encode(secret),
+    'HKDF',
+    false,
+    ['deriveKey'],
   )
-  return `${ENC_TOKEN_PREFIX}${encodeBase64Url(iv)}:${encodeBase64Url(new Uint8Array(ct))}`
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: TEXT_ENCODER.encode('rem:apple-refresh-token:salt:v2'),
+      info: TEXT_ENCODER.encode('rem:apple-refresh-token:aes-256-gcm:v2'),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
 }
 
-async function decryptProviderRefreshToken(env: Env, stored: string): Promise<string | null> {
-  if (!stored.startsWith(ENC_TOKEN_PREFIX)) {
-    // Backwards-compatible fallback for legacy plaintext rows created before encryption at rest.
-    return stored
-  }
-  const body = stored.slice(ENC_TOKEN_PREFIX.length)
+function getTokenDecryptionSecrets(env: Env): string[] {
+  return [
+    env.APPLE_TOKEN_ENCRYPTION_KEY?.trim(),
+    env.APPLE_TOKEN_ENCRYPTION_KEY_PREV?.trim(),
+    env.JWT_SECRET?.trim(),
+  ].filter((s, idx, arr): s is string => Boolean(s && s.length > 0 && arr.indexOf(s) === idx))
+}
+
+function parseIvAndCiphertext(body: string): { iv: Uint8Array; ct: Uint8Array } | null {
   const colonIdx = body.indexOf(':')
   if (colonIdx === -1) return null
   const ivB64 = body.slice(0, colonIdx)
   const ctB64 = body.slice(colonIdx + 1)
   if (!ivB64 || !ctB64 || ctB64.includes(':')) return null
-
   let iv: Uint8Array
   let ct: Uint8Array
   try {
@@ -347,24 +392,81 @@ async function decryptProviderRefreshToken(env: Env, stored: string): Promise<st
   } catch {
     return null
   }
-  if (iv.byteLength !== 12 || ct.byteLength === 0) return null
+  // AES-GCM requires a 12-byte nonce and at least a 16-byte authentication tag.
+  if (iv.byteLength !== 12 || ct.byteLength < 16) return null
+  return { iv, ct }
+}
 
-  const candidateSecrets = [
-    env.APPLE_TOKEN_ENCRYPTION_KEY?.trim(),
-    env.JWT_SECRET?.trim(),
-  ].filter((s, idx, arr): s is string => Boolean(s && s.length > 0 && arr.indexOf(s) === idx))
-
-  for (const secret of candidateSecrets) {
-    try {
-      const key = await deriveTokenAesKey(secret)
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
-      return TEXT_DECODER.decode(pt)
-    } catch {
-      // Try next fallback key if available.
-    }
+async function encryptProviderRefreshToken(
+  env: Env,
+  plaintext: string,
+  provider: OAuthProvider,
+  providerSub: string,
+): Promise<string> {
+  const secret = env.APPLE_TOKEN_ENCRYPTION_KEY?.trim() || getJwtSecret(env)
+  if (!secret) {
+    throw new Error('missing_token_encryption_key')
   }
-  console.error('[oauth] failed to decrypt stored provider_refresh_token')
-  return null
+  const key = await deriveTokenAesKeyV2(secret)
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const additionalData = TEXT_ENCODER.encode(`${provider}:${providerSub}`)
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData },
+    key,
+    TEXT_ENCODER.encode(plaintext),
+  )
+  return `${ENC_TOKEN_PREFIX_V2}${encodeBase64Url(iv)}:${encodeBase64Url(new Uint8Array(ct))}`
+}
+
+async function decryptProviderRefreshToken(
+  env: Env,
+  stored: string,
+  aad?: string,
+): Promise<string | null> {
+  if (stored.startsWith(ENC_TOKEN_PREFIX_V2)) {
+    if (!aad) {
+      console.error('[oauth] missing AAD while decrypting enc:v2 provider_refresh_token')
+      return null
+    }
+    const parsed = parseIvAndCiphertext(stored.slice(ENC_TOKEN_PREFIX_V2.length))
+    if (!parsed) return null
+    const additionalData = TEXT_ENCODER.encode(aad)
+    for (const secret of getTokenDecryptionSecrets(env)) {
+      try {
+        const key = await deriveTokenAesKeyV2(secret)
+        const pt = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: parsed.iv, additionalData },
+          key,
+          parsed.ct,
+        )
+        return TEXT_DECODER.decode(pt)
+      } catch {
+        // Try next fallback key if available.
+      }
+    }
+    console.error('[oauth] failed to decrypt stored enc:v2 provider_refresh_token')
+    return null
+  }
+
+  if (stored.startsWith(ENC_TOKEN_PREFIX_V1)) {
+    const parsed = parseIvAndCiphertext(stored.slice(ENC_TOKEN_PREFIX_V1.length))
+    if (!parsed) return null
+    for (const secret of getTokenDecryptionSecrets(env)) {
+      try {
+        const key = await deriveTokenAesKeyV1(secret)
+        const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: parsed.iv }, key, parsed.ct)
+        return TEXT_DECODER.decode(pt)
+      } catch {
+        // Try next fallback key if available.
+      }
+    }
+    console.error('[oauth] failed to decrypt stored enc:v1 provider_refresh_token')
+    return null
+  }
+
+  // Backwards-compatible fallback for legacy plaintext rows created before encryption at rest.
+  return stored
 }
 
 export async function handleOAuthStart(
@@ -432,7 +534,7 @@ export async function handleOAuthStart(
       clientState,
       exp: nowSec + OAUTH_STATE_TTL_SEC,
     },
-    env.JWT_SECRET!,
+    getJwtSecret(env),
   )
 
   const callbackUrl = serverCallbackUrl(url, provider)
@@ -487,7 +589,8 @@ export async function handleOAuthCallback(
   if (!provider) {
     return noStoreJson({ error: 'unsupported_provider' }, 404)
   }
-  if (!env.DB || !env.JWT_SECRET) {
+  const jwtSecret = getJwtSecret(env)
+  if (!env.DB || !jwtSecret) {
     return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
@@ -520,7 +623,7 @@ export async function handleOAuthCallback(
     idpError = url.searchParams.get('error') ?? ''
   }
 
-  const statePayload = state ? await verifyHs256Jwt(state, env.JWT_SECRET) : null
+  const statePayload = state ? await verifyHs256Jwt(state, jwtSecret) : null
   if (
     !statePayload ||
     statePayload.typ !== 'oauth_state' ||
@@ -534,17 +637,23 @@ export async function handleOAuthCallback(
     typeof statePayload.clientState !== 'string' ||
     statePayload.clientState.length === 0
   ) {
-    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
+    // Do NOT clear `rem_oauth_state` here so a forged/stray callback cannot abort an in-flight login.
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400)
   }
 
-  // Defense-in-depth browser cookie binding: when the browser sends the `rem_oauth_state` cookie
-  // issued on `/start`, require an exact match with the signed `state` JWT's `jti`.
-  // When absent (e.g. strict third-party cookie blocking on Apple's cross-site `form_post` or
-  // cookie-less native/test flows), single-use D1 `oauth_states` + mandatory PKCE S256 + client
-  // `state` still enforce CSRF and replay protection.
+  // Browser cookie binding against login CSRF:
+  // - Google uses top-level GET redirects where browsers always deliver the `SameSite=Lax` cookie,
+  //   so require an exact `rem_oauth_state` cookie match.
+  // - Apple uses cross-site `response_mode=form_post` where strict third-party cookie blocking may
+  //   omit `SameSite=None` cookies; enforce exact match whenever the cookie is present, while
+  //   single-use D1 `oauth_states` + mandatory PKCE S256 + client `state` guard cookie-less posts.
   const stateCookie = getCookieValue(request, OAUTH_STATE_COOKIE_NAME)
-  if (stateCookie !== null && !timingSafeStringEqual(stateCookie, statePayload.jti)) {
-    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
+  if (provider === 'google') {
+    if (stateCookie === null || !timingSafeStringEqual(stateCookie, statePayload.jti)) {
+      return noStoreJson({ error: 'invalid_oauth_state' }, 400)
+    }
+  } else if (stateCookie !== null && !timingSafeStringEqual(stateCookie, statePayload.jti)) {
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400)
   }
 
   // Atomically consume the single-use OAuth state transaction in D1 before any IdP token calls.
@@ -554,7 +663,7 @@ export async function handleOAuthCallback(
     .bind(statePayload.jti, Date.now())
     .first<{ state_id: string }>()
   if (!consumed) {
-    return noStoreJson({ error: 'invalid_oauth_state' }, 400, clearCookieHeader)
+    return noStoreJson({ error: 'invalid_oauth_state' }, 400)
   }
 
   const clientRedirectUri = statePayload.redirectUri
@@ -580,7 +689,7 @@ export async function handleOAuthCallback(
   let identity: {
     sub: string
     email: string | null
-    emailVerified: boolean
+    emailState: EmailVerificationState
     refreshToken?: string | null
   }
   try {
@@ -603,7 +712,7 @@ export async function handleOAuthCallback(
     provider,
     identity.sub,
     identity.email,
-    identity.emailVerified,
+    identity.emailState,
     now,
     identity.refreshToken ?? null,
   )
@@ -635,7 +744,8 @@ export async function handleOAuthCallback(
 }
 
 export async function handleTokenExchange(request: Request, env: Env): Promise<Response> {
-  if (!env.DB || !env.JWT_SECRET) {
+  const jwtSecret = getJwtSecret(env)
+  if (!env.DB || !jwtSecret) {
     return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
@@ -700,7 +810,7 @@ export async function handleTokenExchange(request: Request, env: Env): Promise<R
   const familyId = `fam_${randomToken(16)}`
   const tokens = await issueSessionTokens(
     env.DB,
-    env.JWT_SECRET,
+    jwtSecret,
     row.user_id,
     familyId,
     deviceId,
@@ -721,7 +831,8 @@ export async function handleTokenExchange(request: Request, env: Env): Promise<R
 }
 
 export async function handleAppleNativeAuth(request: Request, env: Env): Promise<Response> {
-  if (!env.DB || !env.JWT_SECRET) {
+  const jwtSecret = getJwtSecret(env)
+  if (!env.DB || !jwtSecret) {
     return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
   const nativeClientId = getAppleNativeClientId(env)
@@ -766,7 +877,7 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
   // rather than raw JWT encoding so base64url/ECDSA signature malleability cannot bypass replay checks.
   const sub = String(claims.sub)
   const replayKeyHash = await sha256HexString(`apple_native:${sub}:${expectedNonce}`)
-  const tokenExpiresAtMs = Math.floor(Number(claims.exp)) * 1000
+  const tokenExpiresAtMs = Math.ceil(Number(claims.exp)) * 1000
   const consumeRes = await env.DB.prepare(
     'INSERT OR IGNORE INTO consumed_apple_tokens(token_hash, expires_at) VALUES (?1, ?2)',
   )
@@ -776,7 +887,7 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
     return noStoreJson({ error: 'token_replayed' }, 401)
   }
 
-  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
+  const { email, emailState } = extractVerifiedOidcEmail(claims)
 
   // Exchange native authorizationCode (when provided) to capture Apple's refresh_token
   // for Guideline 5.1.1(v) token revocation during DELETE /v1/account.
@@ -798,9 +909,13 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: form.toString(),
+        signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
       })
       if (resp.ok) {
-        const data = (await resp.json()) as { id_token?: unknown; refresh_token?: unknown }
+        const data = await readResponseJsonWithCap<{ id_token?: unknown; refresh_token?: unknown }>(
+          resp,
+          MAX_OAUTH_RESPONSE_BYTES,
+        )
         if (
           typeof data.id_token === 'string' &&
           data.id_token.length > 0 &&
@@ -813,6 +928,7 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
             allowedIssuers: ['https://appleid.apple.com'],
             expectedAudience: nativeClientId,
             requireNonce: false,
+            bypassUnknownKidCooldown: true,
           })
           if (String(exchangedClaims.sub) === sub) {
             refreshToken = data.refresh_token
@@ -820,6 +936,8 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
             console.error('[oauth] apple native authorizationCode id_token sub mismatch')
           }
         }
+      } else {
+        await resp.body?.cancel().catch(() => {})
       }
     } catch (err) {
       // Identity token is already cryptographically verified; don't fail sign-in on transient token fetch error.
@@ -828,12 +946,12 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
   }
 
   const now = Date.now()
-  const userId = await upsertOAuthUser(env, 'apple', sub, email, emailVerified, now, refreshToken)
+  const userId = await upsertOAuthUser(env, 'apple', sub, email, emailState, now, refreshToken)
   const deviceId = normalizeDeviceId(body.deviceId)
   const familyId = `fam_${randomToken(16)}`
   const tokens = await issueSessionTokens(
     env.DB,
-    env.JWT_SECRET,
+    jwtSecret,
     userId,
     familyId,
     deviceId,
@@ -854,7 +972,8 @@ export async function handleAppleNativeAuth(request: Request, env: Env): Promise
 }
 
 export async function handleTokenRefresh(request: Request, env: Env): Promise<Response> {
-  if (!env.DB || !env.JWT_SECRET) {
+  const jwtSecret = getJwtSecret(env)
+  if (!env.DB || !jwtSecret) {
     return noStoreJson({ error: 'auth_not_configured' }, 503)
   }
 
@@ -902,7 +1021,15 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     .first<{ provider: string }>()
 
   const hasCallerDeviceId = typeof body.deviceId === 'string' && body.deviceId.trim().length > 0
-  const deviceId = hasCallerDeviceId ? normalizeDeviceId(body.deviceId) : row.device_id
+  const callerDeviceId = hasCallerDeviceId ? normalizeDeviceId(body.deviceId) : null
+  // Keep `device_id` immutable once bound to a non-'unknown' device so a token family
+  // cannot be rebound or downgraded to 'unknown' on normal refresh rotation.
+  const deviceId =
+    row.device_id !== 'unknown'
+      ? row.device_id
+      : callerDeviceId && callerDeviceId !== 'unknown'
+        ? callerDeviceId
+        : 'unknown'
   const account = {
     id: user.id,
     email: user.email,
@@ -922,7 +1049,7 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
   ): Promise<Response> => {
     const grace = await issueGraceTokensAtomically(
       env.DB!,
-      env.JWT_SECRET!,
+      jwtSecret,
       targetRow,
       body.deviceId,
       graceNow,
@@ -938,13 +1065,13 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     }
 
     // Refresh token reuse detected outside grace window, from a different/logged-out session,
-    // or exceeding the grace burst limit: revoke the entire token family and close WebSockets.
+    // or exceeding the grace burst limit: revoke the entire token family and close its WebSockets.
     await env.DB!.prepare(
       'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
     )
       .bind(graceNow, targetRow.family_id)
       .run()
-    await bestEffortCloseWebSockets(env, targetRow.user_id, 'session_revoked')
+    await bestEffortCloseWebSockets(env, targetRow.user_id, 'session_revoked', targetRow.family_id)
     return noStoreJson({ error: 'refresh_token_reused' }, 401)
   }
 
@@ -952,9 +1079,26 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
     return respondGraceOrReuse(row, now)
   }
 
+  // If a session is already bound to a specific device and a different device presents its
+  // active refresh token, immediately treat it as token theft and revoke that family.
+  if (
+    row.device_id !== 'unknown' &&
+    callerDeviceId !== null &&
+    callerDeviceId !== 'unknown' &&
+    callerDeviceId !== row.device_id
+  ) {
+    await env.DB.prepare(
+      'UPDATE refresh_tokens SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL',
+    )
+      .bind(now, row.family_id)
+      .run()
+    await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked', row.family_id)
+    return noStoreJson({ error: 'refresh_token_reused' }, 401)
+  }
+
   const rotated = await rotateSessionTokensAtomically(
     env.DB,
-    env.JWT_SECRET,
+    jwtSecret,
     tokenHash,
     row.user_id,
     row.family_id,
@@ -983,7 +1127,7 @@ export async function handleTokenRefresh(request: Request, env: Env): Promise<Re
       )
         .bind(retryNow, row.family_id)
         .run()
-      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked')
+      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked', row.family_id)
       return noStoreJson({ error: 'refresh_token_reused' }, 401)
     }
     return respondGraceOrReuse(refreshedRow, retryNow)
@@ -1162,68 +1306,697 @@ export async function handleLogout(request: Request, env: Env): Promise<Response
       )
         .bind(Date.now(), row.family_id)
         .run()
-      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked')
+      await bestEffortCloseWebSockets(env, row.user_id, 'session_revoked', row.family_id)
     }
   }
 
   return noStoreJson({ ok: true })
 }
 
-export async function deleteAccountData(env: Env, userId: string): Promise<void> {
-  // 1. Read external revocation credentials (Apple refresh tokens & Polar subscription ID)
-  //    into memory BEFORE deleting D1 records so concurrent requests cannot race against
-  //    external network calls or DO/R2 purges.
-  const appleRefreshTokens = await readAppleRefreshTokensForUser(env, userId)
-  const polarSubscriptionId = await readPolarSubscriptionIdForUser(env, userId)
+function computeDeletionRetryDelayMs(attempts: number): number {
+  const exponent = Math.max(0, Math.min(20, attempts - 1))
+  return Math.min(MAX_DELETION_RETRY_DELAY_MS, BASE_DELETION_RETRY_DELAY_MS * 2 ** exponent)
+}
 
-  // 2. Immediately delete D1 auth/account/entitlement rows (preserving persistent anti-abuse
-  //    tables `trial_claims` and `revoked_apple_transactions`) so concurrent requests
-  //    immediately fail `verifyJwtAccountExists` before DO/R2 deletion begins.
-  if (env.DB) {
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM oauth_codes WHERE user_id = ?1').bind(userId),
-      env.DB.prepare('DELETE FROM refresh_tokens WHERE user_id = ?1').bind(userId),
-      env.DB.prepare('DELETE FROM auth_identities WHERE user_id = ?1').bind(userId),
-      env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
-    ])
-    try {
-      await env.DB.prepare('DELETE FROM user_entitlements WHERE user_id = ?1').bind(userId).run()
-    } catch {
-      // Ignore if entitlements table has not been migrated yet.
+function shouldBackfillTrialFromEntitlement(row: {
+  provider: string | null
+  trial_started_at?: number | null
+} | null): boolean {
+  if (!row) return false
+  return (
+    (row.trial_started_at !== undefined && row.trial_started_at !== null) ||
+    row.provider === 'apple' ||
+    row.provider === 'polar' ||
+    row.provider === 'trial'
+  )
+}
+
+function extractRevocablePolarSubId(
+  row: {
+    provider: string | null
+    status: string
+    provider_subscription_id: string | null
+  } | null,
+): string | null {
+  if (!row || row.provider !== 'polar') return null
+  const subId = row.provider_subscription_id?.trim() ?? ''
+  if (!subId) return null
+  if (row.status === 'active' || row.status === 'past_due' || row.status === 'trialing') {
+    return subId
+  }
+  return null
+}
+
+async function prepareEncryptedAppleTokens(
+  env: Env,
+  rows: Array<{ provider: string; provider_sub: string; provider_refresh_token?: string | null }>,
+): Promise<{ stored: StoredAppleRefreshToken[]; ephemeralPlaintext: string[] }> {
+  const stored: StoredAppleRefreshToken[] = []
+  const ephemeralPlaintext: string[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (row.provider !== 'apple') continue
+    const raw = row.provider_refresh_token?.trim() ?? ''
+    if (!raw) continue
+    const dedupeKey = `${row.provider_sub}:${raw}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    if (raw.startsWith(ENC_TOKEN_PREFIX_V2) || raw.startsWith(ENC_TOKEN_PREFIX_V1)) {
+      stored.push({ providerSub: row.provider_sub, token: raw })
+    } else {
+      // Never persist legacy plaintext refresh tokens into pending_account_deletions; re-encrypt at rest.
+      try {
+        const encrypted = await encryptProviderRefreshToken(env, raw, 'apple', row.provider_sub)
+        stored.push({ providerSub: row.provider_sub, token: encrypted })
+      } catch {
+        ephemeralPlaintext.push(raw)
+      }
     }
   }
+  return { stored, ephemeralPlaintext }
+}
 
-  // 3-5. Close DO WebSockets, delete DO data, and purge R2 prefix.
-  // Always run external Apple & Polar revocations in `finally` once D1 deletion commits so a
-  // transient DO or R2 failure never leaves a deleted account actively billed by Polar or with
-  // an unrevoked Apple refresh token.
+function parseStoredAppleTokensJson(raw: string | null): StoredAppleRefreshToken[] | null {
+  if (!raw || raw.trim().length === 0) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return null
+    const out: StoredAppleRefreshToken[] = []
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.trim().length > 0) {
+        out.push({ providerSub: '', token: item.trim() })
+      } else if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { providerSub?: unknown }).providerSub === 'string' &&
+        typeof (item as { token?: unknown }).token === 'string' &&
+        (item as { token: string }).token.trim().length > 0
+      ) {
+        out.push({
+          providerSub: (item as { providerSub: string }).providerSub,
+          token: (item as { token: string }).token.trim(),
+        })
+      }
+    }
+    return out
+  } catch (err) {
+    console.error('[oauth] failed to parse pending_account_deletions.apple_refresh_tokens_json:', err)
+    return null
+  }
+}
+
+async function decryptStoredAppleTokens(
+  env: Env,
+  stored: StoredAppleRefreshToken[],
+): Promise<{ tokens: string[]; allDecrypted: boolean }> {
+  const tokens: string[] = []
+  let allDecrypted = true
+  for (const entry of stored) {
+    const aad = entry.providerSub ? `apple:${entry.providerSub}` : undefined
+    const decrypted = await decryptProviderRefreshToken(env, entry.token, aad)
+    if (decrypted && decrypted.trim().length > 0) {
+      tokens.push(decrypted.trim())
+    } else {
+      allDecrypted = false
+    }
+  }
+  return { tokens, allDecrypted }
+}
+
+async function computeBackfillTrialHmacs(
+  env: Env,
+  identities: Array<{ provider: string; provider_sub: string }>,
+  verifiedEmail: string | null,
+): Promise<string[]> {
+  const unique = new Set<string>()
+  for (const id of identities) {
+    if (!id.provider || !id.provider_sub) continue
+    unique.add(await computeTrialClaimHmac(env, id.provider, id.provider_sub))
+  }
+  if (verifiedEmail) {
+    unique.add(await computeEmailTrialClaimHmac(env, verifiedEmail))
+  }
+  return Array.from(unique)
+}
+
+async function purgeUserR2Prefix(env: Env, userId: string): Promise<void> {
+  const prefix = `users/${userId}/`
+  let cursor: string | undefined
+  do {
+    const listed = await env.ASSETS.list({ prefix, cursor, limit: 1000 })
+    if (listed.objects.length > 0) {
+      await env.ASSETS.delete(listed.objects.map((o) => o.key))
+    }
+    cursor = listed.truncated ? listed.cursor : undefined
+  } while (cursor)
+}
+
+async function deleteVerifiedEarlyAccessRow(env: Env, verifiedEmail: string | null): Promise<void> {
+  if (!env.DB || !verifiedEmail) return
+  const normalized = verifiedEmail.normalize('NFC').trim().toLowerCase()
+  if (!normalized) return
+  try {
+    await env.DB.prepare('DELETE FROM early_access WHERE LOWER(email) = ?1')
+      .bind(normalized)
+      .run()
+  } catch (err) {
+    if (!isSchemaMissingError(err)) {
+      console.error('[oauth] failed to delete early_access row during account deletion:', err)
+    }
+  }
+}
+
+async function updatePendingAccountDeletionRow(
+  env: Env,
+  userId: string,
+  flags: {
+    doDeleted: boolean
+    r2Deleted: boolean
+    appleRevoked: boolean
+    polarRevoked: boolean
+  },
+  nextAttempts: number,
+  nowMs: number,
+): Promise<void> {
+  if (!env.DB) return
+  try {
+    if (flags.doDeleted && flags.r2Deleted && flags.appleRevoked && flags.polarRevoked) {
+      await env.DB.prepare('DELETE FROM pending_account_deletions WHERE user_id = ?1')
+        .bind(userId)
+        .run()
+      return
+    }
+    const nextRetryAt = nowMs + computeDeletionRetryDelayMs(nextAttempts)
+    await env.DB.prepare(
+      `UPDATE pending_account_deletions
+       SET do_deleted = ?1,
+           r2_deleted = ?2,
+           apple_revoked = ?3,
+           polar_revoked = ?4,
+           attempts = ?5,
+           next_retry_at = ?6
+       WHERE user_id = ?7`,
+    )
+      .bind(
+        flags.doDeleted ? 1 : 0,
+        flags.r2Deleted ? 1 : 0,
+        flags.appleRevoked ? 1 : 0,
+        flags.polarRevoked ? 1 : 0,
+        nextAttempts,
+        nextRetryAt,
+        userId,
+      )
+      .run()
+    if (nextAttempts >= MAX_PENDING_DELETION_ATTEMPTS) {
+      console.error(
+        `[oauth] pending account deletion exhausted retries (${nextAttempts}) for user=${userId}`,
+        flags,
+      )
+    }
+  } catch (err) {
+    if (!isSchemaMissingError(err)) {
+      console.error('[oauth] failed to update pending_account_deletions:', err)
+    }
+  }
+}
+
+export async function deleteAccountData(env: Env, userId: string): Promise<void> {
+  const now = Date.now()
+  let storedAppleTokens: StoredAppleRefreshToken[] = []
+  let ephemeralApplePlaintext: string[] = []
+  let polarSubscriptionId: string | null = null
+  let verifiedEmail: string | null = null
+  let pendingRowInserted = false
+
+  // 1 & 2. Capture revocation info, atomically backfill `trial_claims`, delete D1 account rows
+  //        (preserving persistent anti-abuse tables `trial_claims` and `revoked_apple_transactions`),
+  //        and enqueue a `pending_account_deletions` row (with encrypted Apple tokens only) so any
+  //        partial DO/R2/external revocation failure is retried by scheduled maintenance.
+  if (env.DB) {
+    let preUser: { email: string | null; email_verified?: number } | null = null
+    try {
+      preUser = await env.DB.prepare('SELECT email, email_verified FROM users WHERE id = ?1')
+        .bind(userId)
+        .first<{ email: string | null; email_verified: number }>()
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        preUser = await env.DB.prepare('SELECT email FROM users WHERE id = ?1')
+          .bind(userId)
+          .first<{ email: string | null }>()
+      } else {
+        throw err
+      }
+    }
+    if (preUser?.email_verified === 1 && preUser.email?.trim()) {
+      verifiedEmail = preUser.email.trim()
+    }
+
+    let preIdentities: Array<{
+      provider: string
+      provider_sub: string
+      provider_refresh_token?: string | null
+    }> = []
+    try {
+      const res = await env.DB.prepare(
+        'SELECT provider, provider_sub, provider_refresh_token FROM auth_identities WHERE user_id = ?1',
+      )
+        .bind(userId)
+        .all<{ provider: string; provider_sub: string; provider_refresh_token: string | null }>()
+      preIdentities = res.results ?? []
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        const res = await env.DB.prepare(
+          'SELECT provider, provider_sub FROM auth_identities WHERE user_id = ?1',
+        )
+          .bind(userId)
+          .all<{ provider: string; provider_sub: string }>()
+        preIdentities = res.results ?? []
+      } else {
+        throw err
+      }
+    }
+
+    let preEntitlement: {
+      provider: string | null
+      status: string
+      provider_subscription_id: string | null
+      trial_started_at?: number | null
+    } | null = null
+    try {
+      preEntitlement = await env.DB.prepare(
+        `SELECT provider, status, provider_subscription_id, trial_started_at
+         FROM user_entitlements WHERE user_id = ?1`,
+      )
+        .bind(userId)
+        .first<{
+          provider: string | null
+          status: string
+          provider_subscription_id: string | null
+          trial_started_at: number | null
+        }>()
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        try {
+          preEntitlement = await env.DB.prepare(
+            `SELECT provider, status, provider_subscription_id
+             FROM user_entitlements WHERE user_id = ?1`,
+          )
+            .bind(userId)
+            .first<{
+              provider: string | null
+              status: string
+              provider_subscription_id: string | null
+            }>()
+        } catch (innerErr) {
+          if (!isSchemaMissingError(innerErr)) throw innerErr
+        }
+      } else {
+        throw err
+      }
+    }
+
+    const prePrepared = await prepareEncryptedAppleTokens(env, preIdentities)
+    storedAppleTokens = prePrepared.stored
+    ephemeralApplePlaintext = prePrepared.ephemeralPlaintext
+    polarSubscriptionId = extractRevocablePolarSubId(preEntitlement)
+
+    const preTrialHmacs = await computeBackfillTrialHmacs(env, preIdentities, verifiedEmail)
+    const preTokensJson =
+      storedAppleTokens.length > 0 ? JSON.stringify(storedAppleTokens) : null
+    const initialRetryAt = now + BASE_DELETION_RETRY_DELAY_MS
+
+    try {
+      const trialBackfillStmts = preTrialHmacs.map((hmac) =>
+        env.DB!.prepare(
+          `INSERT OR IGNORE INTO trial_claims(identity_hmac, claimed_at)
+           SELECT ?1, ?2
+           WHERE EXISTS (
+             SELECT 1 FROM user_entitlements
+             WHERE user_id = ?3
+               AND (trial_started_at IS NOT NULL OR provider IN ('apple', 'polar', 'trial'))
+           )`,
+        ).bind(hmac, now, userId),
+      )
+
+      const authIdentitiesIdx = trialBackfillStmts.length + 2
+      const entitlementsIdx = trialBackfillStmts.length + 3
+      const usersIdx = trialBackfillStmts.length + 4
+
+      const batchResults = await env.DB.batch([
+        ...trialBackfillStmts,
+        env.DB.prepare('DELETE FROM oauth_codes WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM refresh_tokens WHERE user_id = ?1').bind(userId),
+        env.DB.prepare(
+          `DELETE FROM auth_identities
+           WHERE user_id = ?1
+           RETURNING provider, provider_sub, provider_refresh_token`,
+        ).bind(userId),
+        env.DB.prepare(
+          `DELETE FROM user_entitlements
+           WHERE user_id = ?1
+           RETURNING provider, status, provider_subscription_id, trial_started_at`,
+        ).bind(userId),
+        env.DB.prepare(
+          `DELETE FROM users
+           WHERE id = ?1
+           RETURNING email, email_verified`,
+        ).bind(userId),
+        env.DB.prepare(
+          `INSERT OR REPLACE INTO pending_account_deletions(
+             user_id, apple_refresh_tokens_json, polar_subscription_id,
+             do_deleted, r2_deleted, apple_revoked, polar_revoked,
+             attempts, created_at, next_retry_at
+           ) VALUES (?1, ?2, ?3, 0, 0, ?4, ?5, 0, ?6, ?7)`,
+        ).bind(
+          userId,
+          preTokensJson,
+          polarSubscriptionId,
+          storedAppleTokens.length === 0 && ephemeralApplePlaintext.length === 0 ? 1 : 0,
+          polarSubscriptionId === null ? 1 : 0,
+          now,
+          initialRetryAt,
+        ),
+      ])
+      pendingRowInserted = true
+
+      const deletedIdentities = (batchResults[authIdentitiesIdx]?.results ?? []) as Array<{
+        provider: string
+        provider_sub: string
+        provider_refresh_token: string | null
+      }>
+      const deletedEntitlements = (batchResults[entitlementsIdx]?.results ?? []) as Array<{
+        provider: string | null
+        status: string
+        provider_subscription_id: string | null
+        trial_started_at: number | null
+      }>
+      const deletedUsers = (batchResults[usersIdx]?.results ?? []) as Array<{
+        email: string | null
+        email_verified: number
+      }>
+
+      const deletedUser = deletedUsers[0] ?? null
+      if (deletedUser?.email_verified === 1 && deletedUser.email?.trim()) {
+        verifiedEmail = deletedUser.email.trim()
+      }
+
+      // Merge any credentials added concurrently between the pre-read and DELETE ... RETURNING.
+      const mergedPrepared = await prepareEncryptedAppleTokens(env, [
+        ...preIdentities,
+        ...deletedIdentities,
+      ])
+      storedAppleTokens = mergedPrepared.stored
+      ephemeralApplePlaintext = mergedPrepared.ephemeralPlaintext
+
+      const deletedEnt = deletedEntitlements[0] ?? null
+      const returnedPolarSub = extractRevocablePolarSubId(deletedEnt)
+      if (returnedPolarSub) {
+        polarSubscriptionId = returnedPolarSub
+      }
+
+      const finalTokensJson =
+        storedAppleTokens.length > 0 ? JSON.stringify(storedAppleTokens) : null
+      if (
+        finalTokensJson !== preTokensJson ||
+        polarSubscriptionId !== extractRevocablePolarSubId(preEntitlement)
+      ) {
+        await env.DB.prepare(
+          `UPDATE pending_account_deletions
+           SET apple_refresh_tokens_json = ?1,
+               polar_subscription_id = ?2,
+               apple_revoked = ?3,
+               polar_revoked = ?4
+           WHERE user_id = ?5`,
+        )
+          .bind(
+            finalTokensJson,
+            polarSubscriptionId,
+            storedAppleTokens.length === 0 && ephemeralApplePlaintext.length === 0 ? 1 : 0,
+            polarSubscriptionId === null ? 1 : 0,
+            userId,
+          )
+          .run()
+      }
+
+      // Backfill any trial_claims HMACs for identities/emails added concurrently before DELETE.
+      if (shouldBackfillTrialFromEntitlement(deletedEnt)) {
+        const finalHmacs = await computeBackfillTrialHmacs(env, deletedIdentities, verifiedEmail)
+        const preSet = new Set(preTrialHmacs)
+        const missingHmacs = finalHmacs.filter((h) => !preSet.has(h))
+        if (missingHmacs.length > 0) {
+          await env.DB.batch(
+            missingHmacs.map((hmac) =>
+              env.DB!.prepare(
+                'INSERT OR IGNORE INTO trial_claims(identity_hmac, claimed_at) VALUES (?1, ?2)',
+              ).bind(hmac, now),
+            ),
+          )
+        }
+      }
+    } catch (err) {
+      if (!isSchemaMissingError(err)) {
+        throw err
+      }
+      // Graceful fallback for unit tests running partial pre-0008 migration schemas.
+      if (shouldBackfillTrialFromEntitlement(preEntitlement) && preTrialHmacs.length > 0) {
+        try {
+          await env.DB.batch(
+            preTrialHmacs.map((hmac) =>
+              env.DB!.prepare(
+                'INSERT OR IGNORE INTO trial_claims(identity_hmac, claimed_at) VALUES (?1, ?2)',
+              ).bind(hmac, now),
+            ),
+          )
+        } catch (trialErr) {
+          if (!isSchemaMissingError(trialErr)) throw trialErr
+        }
+      }
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM oauth_codes WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM refresh_tokens WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM auth_identities WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
+      ])
+      try {
+        await env.DB.prepare('DELETE FROM user_entitlements WHERE user_id = ?1').bind(userId).run()
+      } catch (entErr) {
+        if (!isSchemaMissingError(entErr)) throw entErr
+      }
+      try {
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO pending_account_deletions(
+             user_id, apple_refresh_tokens_json, polar_subscription_id,
+             do_deleted, r2_deleted, apple_revoked, polar_revoked,
+             attempts, created_at, next_retry_at
+           ) VALUES (?1, ?2, ?3, 0, 0, ?4, ?5, 0, ?6, ?7)`,
+        )
+          .bind(
+            userId,
+            preTokensJson,
+            polarSubscriptionId,
+            storedAppleTokens.length === 0 && ephemeralApplePlaintext.length === 0 ? 1 : 0,
+            polarSubscriptionId === null ? 1 : 0,
+            now,
+            initialRetryAt,
+          )
+          .run()
+        pendingRowInserted = true
+      } catch (pendErr) {
+        if (!isSchemaMissingError(pendErr)) throw pendErr
+      }
+    }
+
+    await deleteVerifiedEarlyAccessRow(env, verifiedEmail)
+  }
+
+  // 3-6. Run DO deletion, R2 prefix purge, Apple revocation, and Polar revocation in separate
+  //      try/catch blocks so no single failure skips any remaining cleanup step.
+  let doDeleted = false
+  let r2Deleted = false
+  let appleRevoked = false
+  let polarRevoked = false
+  let doError: unknown = null
+  let r2Error: unknown = null
+
   try {
     await bestEffortCloseWebSockets(env, userId, 'account_deleted')
-
     const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(userId))
     await stub.deleteAllData()
+    doDeleted = true
+  } catch (err) {
+    doError = err
+    console.error('[oauth] DO deletion failed during account deletion:', err)
+  }
 
-    const prefix = `users/${userId}/`
-    let cursor: string | undefined
-    do {
-      const listed = await env.ASSETS.list({ prefix, cursor, limit: 1000 })
-      if (listed.objects.length > 0) {
-        await env.ASSETS.delete(listed.objects.map((o) => o.key))
-      }
-      cursor = listed.truncated ? listed.cursor : undefined
-    } while (cursor)
-  } finally {
-    try {
-      await revokeAppleRefreshTokens(env, appleRefreshTokens)
-    } catch (err) {
-      console.error('[oauth] apple token revocation failed during account deletion:', err)
+  try {
+    await purgeUserR2Prefix(env, userId)
+    r2Deleted = true
+  } catch (err) {
+    r2Error = err
+    console.error('[oauth] R2 purge failed during account deletion:', err)
+  }
+
+  try {
+    const { tokens: decryptedTokens, allDecrypted } = await decryptStoredAppleTokens(
+      env,
+      storedAppleTokens,
+    )
+    const allAppleTokens = [...new Set([...decryptedTokens, ...ephemeralApplePlaintext])]
+    if (allAppleTokens.length === 0) {
+      appleRevoked = allDecrypted
+    } else {
+      const revokedOk = await revokeAppleRefreshTokens(env, allAppleTokens)
+      appleRevoked = revokedOk && allDecrypted
     }
-    try {
-      await revokePolarSubscriptionById(env, polarSubscriptionId)
-    } catch (err) {
-      console.error('[oauth] polar subscription cancellation failed during account deletion:', err)
+  } catch (err) {
+    console.error('[oauth] apple token revocation failed during account deletion:', err)
+    appleRevoked = false
+  }
+
+  try {
+    polarRevoked = await revokePolarSubscriptionById(env, polarSubscriptionId)
+  } catch (err) {
+    console.error('[oauth] polar subscription cancellation failed during account deletion:', err)
+    polarRevoked = false
+  }
+
+  if (pendingRowInserted) {
+    await updatePendingAccountDeletionRow(
+      env,
+      userId,
+      { doDeleted, r2Deleted, appleRevoked, polarRevoked },
+      1,
+      Date.now(),
+    )
+  }
+
+  if (doError !== null) {
+    throw doError
+  }
+  if (r2Error !== null) {
+    throw r2Error
+  }
+}
+
+/**
+ * Retry incomplete account deletions persisted in `pending_account_deletions`.
+ * Processes a bounded batch per run with exponential backoff and capped attempts.
+ * Returns the number of pending deletions fully completed and cleared in this run.
+ */
+export async function processPendingAccountDeletions(
+  env: Env,
+  now = Date.now(),
+): Promise<number> {
+  if (!env.DB) return 0
+
+  let rows: Array<{
+    user_id: string
+    apple_refresh_tokens_json: string | null
+    polar_subscription_id: string | null
+    do_deleted: number
+    r2_deleted: number
+    apple_revoked: number
+    polar_revoked: number
+    attempts: number
+  }> = []
+  try {
+    const res = await env.DB.prepare(
+      `SELECT user_id, apple_refresh_tokens_json, polar_subscription_id,
+              do_deleted, r2_deleted, apple_revoked, polar_revoked, attempts
+       FROM pending_account_deletions
+       WHERE next_retry_at <= ?1 AND attempts < ?2
+       ORDER BY next_retry_at ASC
+       LIMIT ?3`,
+    )
+      .bind(now, MAX_PENDING_DELETION_ATTEMPTS, PENDING_DELETION_BATCH_SIZE)
+      .all<{
+        user_id: string
+        apple_refresh_tokens_json: string | null
+        polar_subscription_id: string | null
+        do_deleted: number
+        r2_deleted: number
+        apple_revoked: number
+        polar_revoked: number
+        attempts: number
+      }>()
+    rows = res.results ?? []
+  } catch (err) {
+    if (isSchemaMissingError(err)) {
+      return 0
+    }
+    throw err
+  }
+
+  let completed = 0
+  for (const row of rows) {
+    let doDeleted = row.do_deleted === 1
+    let r2Deleted = row.r2_deleted === 1
+    let appleRevoked = row.apple_revoked === 1
+    let polarRevoked = row.polar_revoked === 1
+
+    if (!doDeleted) {
+      try {
+        await bestEffortCloseWebSockets(env, row.user_id, 'account_deleted')
+        const stub = env.USER_SYNC.get(env.USER_SYNC.idFromName(row.user_id))
+        await stub.deleteAllData()
+        doDeleted = true
+      } catch (err) {
+        console.error(`[oauth] retry DO deletion failed for user=${row.user_id}:`, err)
+      }
+    }
+
+    if (!r2Deleted) {
+      try {
+        await purgeUserR2Prefix(env, row.user_id)
+        r2Deleted = true
+      } catch (err) {
+        console.error(`[oauth] retry R2 purge failed for user=${row.user_id}:`, err)
+      }
+    }
+
+    if (!appleRevoked) {
+      const parsedTokens = parseStoredAppleTokensJson(row.apple_refresh_tokens_json)
+      if (parsedTokens === null) {
+        appleRevoked = false
+      } else if (parsedTokens.length === 0) {
+        appleRevoked = true
+      } else {
+        try {
+          const { tokens, allDecrypted } = await decryptStoredAppleTokens(env, parsedTokens)
+          if (tokens.length === 0) {
+            appleRevoked = allDecrypted
+          } else {
+            appleRevoked = (await revokeAppleRefreshTokens(env, tokens)) && allDecrypted
+          }
+        } catch (err) {
+          console.error(`[oauth] retry apple revocation failed for user=${row.user_id}:`, err)
+          appleRevoked = false
+        }
+      }
+    }
+
+    if (!polarRevoked) {
+      try {
+        polarRevoked = await revokePolarSubscriptionById(env, row.polar_subscription_id)
+      } catch (err) {
+        console.error(`[oauth] retry polar revocation failed for user=${row.user_id}:`, err)
+        polarRevoked = false
+      }
+    }
+
+    await updatePendingAccountDeletionRow(
+      env,
+      row.user_id,
+      { doDeleted, r2Deleted, appleRevoked, polarRevoked },
+      row.attempts + 1,
+      now,
+    )
+    if (doDeleted && r2Deleted && appleRevoked && polarRevoked) {
+      completed += 1
     }
   }
+
+  return completed
 }
 
 async function issueSessionTokens(
@@ -1251,36 +2024,12 @@ async function issueSessionTokens(
   return { accessToken, refreshToken }
 }
 
-async function readAppleRefreshTokensForUser(env: Env, userId: string): Promise<string[]> {
-  if (!env.DB || !canSignAppleClientSecret(env)) return []
-  let rows: { provider_refresh_token: string | null }[] = []
-  try {
-    const result = await env.DB.prepare(
-      `SELECT provider_refresh_token FROM auth_identities
-       WHERE user_id = ?1 AND provider = 'apple' AND provider_refresh_token IS NOT NULL`,
-    )
-      .bind(userId)
-      .all<{ provider_refresh_token: string | null }>()
-    rows = result.results ?? []
-  } catch {
-    // Ignore if 0005_apple_refresh_token migration has not been applied yet.
-    return []
+async function revokeAppleRefreshTokens(env: Env, tokens: string[]): Promise<boolean> {
+  if (tokens.length === 0) return true
+  if (!canSignAppleClientSecret(env)) {
+    console.error('[oauth] cannot revoke apple refresh tokens: missing Apple signing credentials')
+    return false
   }
-
-  const tokens: string[] = []
-  for (const row of rows) {
-    const raw = row.provider_refresh_token?.trim() ?? ''
-    if (!raw) continue
-    const decrypted = await decryptProviderRefreshToken(env, raw)
-    if (decrypted && decrypted.trim().length > 0) {
-      tokens.push(decrypted.trim())
-    }
-  }
-  return tokens
-}
-
-async function revokeAppleRefreshTokens(env: Env, tokens: string[]): Promise<void> {
-  if (tokens.length === 0 || !canSignAppleClientSecret(env)) return
 
   const clientIds = [
     ...new Set(
@@ -1289,16 +2038,22 @@ async function revokeAppleRefreshTokens(env: Env, tokens: string[]): Promise<voi
       ),
     ),
   ]
-  if (clientIds.length === 0) return
+  if (clientIds.length === 0) {
+    console.error('[oauth] cannot revoke apple refresh tokens: no Apple client IDs configured')
+    return false
+  }
 
   let revokeUrl: string
   try {
     revokeUrl = resolveOAuthUrl(env.APPLE_REVOKE_URL, DEFAULT_APPLE_REVOKE_URL, env)
   } catch (err) {
     console.error('[oauth] invalid apple revoke URL configuration:', err)
-    return
+    return false
   }
 
+  // RFC 7009 §2.2: revocation endpoints may return HTTP 200 even for tokens owned by a different
+  // client_id, so attempt revocation against ALL configured clientIds without breaking on 200.
+  let allSucceeded = true
   for (const token of tokens) {
     for (const clientId of clientIds) {
       try {
@@ -1313,60 +2068,95 @@ async function revokeAppleRefreshTokens(env: Env, tokens: string[]): Promise<voi
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
+          signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
         })
-        if (resp.ok) break
-      } catch {
-        // Best-effort revocation so account deletion always completes even if Apple is unreachable.
+        await resp.body?.cancel().catch(() => {})
+        if (!resp.ok) {
+          allSucceeded = false
+          console.error(
+            `[oauth] apple token revocation failed for client_id=${clientId}: HTTP ${resp.status}`,
+          )
+        }
+      } catch (err) {
+        allSucceeded = false
+        console.error(
+          `[oauth] apple token revocation request error for client_id=${clientId}:`,
+          err,
+        )
       }
     }
   }
+  return allSucceeded
 }
 
-async function readPolarSubscriptionIdForUser(env: Env, userId: string): Promise<string | null> {
-  if (!env.DB || !env.POLAR_ACCESS_TOKEN?.trim()) return null
-  try {
-    const row = await env.DB.prepare(
-      `SELECT provider, status, provider_subscription_id
-       FROM user_entitlements WHERE user_id = ?1`,
-    )
-      .bind(userId)
-      .first<{
-        provider: string | null
-        status: string
-        provider_subscription_id: string | null
-      }>()
-    if (
-      row?.provider === 'polar' &&
-      row.provider_subscription_id &&
-      (row.status === 'active' || row.status === 'past_due')
-    ) {
-      return row.provider_subscription_id
-    }
-  } catch {
-    // Ignore if entitlements table has not been migrated yet.
-  }
-  return null
-}
-
-async function revokePolarSubscriptionById(
-  env: Env,
-  subscriptionId: string | null,
+async function storeEncryptedProviderRefreshToken(
+  db: D1Database,
+  provider: OAuthProvider,
+  providerSub: string,
+  encryptedRefreshToken: string | null,
 ): Promise<void> {
-  if (!subscriptionId || !env.POLAR_ACCESS_TOKEN?.trim()) return
+  if (!encryptedRefreshToken) return
   try {
-    await fetch(
-      `${getPolarApiBase(env)}/v1/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN.trim()}`,
-          Accept: 'application/json',
-        },
-      },
-    )
-  } catch {
-    // Best-effort cancellation: never block user-requested account deletion.
+    await db
+      .prepare(
+        'UPDATE auth_identities SET provider_refresh_token = ?1 WHERE provider = ?2 AND provider_sub = ?3',
+      )
+      .bind(encryptedRefreshToken, provider, providerSub)
+      .run()
+  } catch (err) {
+    if (!isSchemaMissingError(err)) {
+      throw err
+    }
+    // Ignore if 0005_apple_refresh_token migration has not been applied yet.
   }
+}
+
+async function updateExistingOAuthUser(
+  db: D1Database,
+  userId: string,
+  provider: OAuthProvider,
+  providerSub: string,
+  verifiedEmail: string | null,
+  emailState: EmailVerificationState,
+  encryptedRefreshToken: string | null,
+): Promise<void> {
+  if (emailState === 'verified' && verifiedEmail) {
+    await db.batch([
+      db
+        .prepare('UPDATE auth_identities SET email = ?1 WHERE provider = ?2 AND provider_sub = ?3')
+        .bind(verifiedEmail, provider, providerSub),
+      db
+        .prepare('UPDATE users SET email = ?1, email_verified = 1 WHERE id = ?2')
+        .bind(verifiedEmail, userId),
+    ])
+  } else if (emailState === 'explicitly_unverified') {
+    // Explicit `email_verified: false` / `'false'` revokes any previously verified email.
+    await db.batch([
+      db
+        .prepare(
+          'UPDATE auth_identities SET email = NULL WHERE provider = ?1 AND provider_sub = ?2',
+        )
+        .bind(provider, providerSub),
+      db.prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?1').bind(userId),
+    ])
+  } else {
+    // Claim omitted (e.g. subsequent Sign in with Apple logins): preserve an existing verified
+    // email, while clearing both users.email and auth_identities.email when unverified.
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE auth_identities
+           SET email = NULL
+           WHERE provider = ?1 AND provider_sub = ?2
+             AND EXISTS (SELECT 1 FROM users WHERE id = ?3 AND email_verified = 0)`,
+        )
+        .bind(provider, providerSub, userId),
+      db
+        .prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?1 AND email_verified = 0')
+        .bind(userId),
+    ])
+  }
+  await storeEncryptedProviderRefreshToken(db, provider, providerSub, encryptedRefreshToken)
 }
 
 async function upsertOAuthUser(
@@ -1374,15 +2164,15 @@ async function upsertOAuthUser(
   provider: OAuthProvider,
   providerSub: string,
   email: string | null,
-  emailVerified: boolean,
+  emailState: EmailVerificationState,
   now: number,
   providerRefreshToken: string | null = null,
 ): Promise<string> {
   const db = env.DB!
-  const verifiedFlag = email && emailVerified ? 1 : 0
+  const verifiedFlag = email && emailState === 'verified' ? 1 : 0
   const verifiedEmail = verifiedFlag === 1 ? email : null
   const encryptedRefreshToken = providerRefreshToken
-    ? await encryptProviderRefreshToken(env, providerRefreshToken)
+    ? await encryptProviderRefreshToken(env, providerRefreshToken, provider, providerSub)
     : null
 
   const existing = await db
@@ -1391,61 +2181,54 @@ async function upsertOAuthUser(
     .first<{ user_id: string }>()
 
   if (existing) {
-    if (verifiedEmail) {
-      await db.batch([
-        db
-          .prepare('UPDATE auth_identities SET email = ?1 WHERE provider = ?2 AND provider_sub = ?3')
-          .bind(verifiedEmail, provider, providerSub),
-        db
-          .prepare('UPDATE users SET email = ?1, email_verified = 1 WHERE id = ?2')
-          .bind(verifiedEmail, existing.user_id),
-      ])
-    } else {
-      // Never promote an unverified login to email_verified = 1; clear any unverified email.
-      await db
-        .prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?1 AND email_verified = 0')
-        .bind(existing.user_id)
-        .run()
-    }
-    if (encryptedRefreshToken) {
-      try {
-        await db
-          .prepare(
-            'UPDATE auth_identities SET provider_refresh_token = ?1 WHERE provider = ?2 AND provider_sub = ?3',
-          )
-          .bind(encryptedRefreshToken, provider, providerSub)
-          .run()
-      } catch {
-        // Ignore if 0005_apple_refresh_token migration has not been applied yet.
-      }
-    }
+    await updateExistingOAuthUser(
+      db,
+      existing.user_id,
+      provider,
+      providerSub,
+      verifiedEmail,
+      emailState,
+      encryptedRefreshToken,
+    )
     return existing.user_id
   }
 
   const userId = `usr_${randomToken(16)}`
-  await db.batch([
-    db
-      .prepare('INSERT INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, ?3, ?4)')
-      .bind(userId, verifiedEmail, verifiedFlag, now),
-    db
-      .prepare(
-        `INSERT INTO auth_identities(provider, provider_sub, user_id, email, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)`,
-      )
-      .bind(provider, providerSub, userId, verifiedEmail, now),
-  ])
-  if (encryptedRefreshToken) {
-    try {
-      await db
+  try {
+    await db.batch([
+      db
+        .prepare('INSERT INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, ?3, ?4)')
+        .bind(userId, verifiedEmail, verifiedFlag, now),
+      db
         .prepare(
-          'UPDATE auth_identities SET provider_refresh_token = ?1 WHERE provider = ?2 AND provider_sub = ?3',
+          `INSERT INTO auth_identities(provider, provider_sub, user_id, email, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5)`,
         )
-        .bind(encryptedRefreshToken, provider, providerSub)
-        .run()
-    } catch {
-      // Ignore if 0005_apple_refresh_token migration has not been applied yet.
+        .bind(provider, providerSub, userId, verifiedEmail, now),
+    ])
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err ?? '')
+    if (message.includes('UNIQUE constraint failed')) {
+      const raced = await db
+        .prepare('SELECT user_id FROM auth_identities WHERE provider = ?1 AND provider_sub = ?2')
+        .bind(provider, providerSub)
+        .first<{ user_id: string }>()
+      if (raced) {
+        await updateExistingOAuthUser(
+          db,
+          raced.user_id,
+          provider,
+          providerSub,
+          verifiedEmail,
+          emailState,
+          encryptedRefreshToken,
+        )
+        return raced.user_id
+      }
     }
+    throw err
   }
+  await storeEncryptedProviderRefreshToken(db, provider, providerSub, encryptedRefreshToken)
   return userId
 }
 
@@ -1461,7 +2244,7 @@ async function exchangeGoogleCode(
   code: string,
   callbackUrl: string,
   expectedNonce: string,
-): Promise<{ sub: string; email: string | null; emailVerified: boolean }> {
+): Promise<{ sub: string; email: string | null; emailState: EmailVerificationState }> {
   const tokenUrl = resolveOAuthUrl(env.GOOGLE_TOKEN_URL, DEFAULT_GOOGLE_TOKEN_URL, env)
   const jwksUrl = resolveOAuthUrl(env.GOOGLE_JWKS_URL, DEFAULT_GOOGLE_JWKS_URL, env)
 
@@ -1476,11 +2259,13 @@ async function exchangeGoogleCode(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
+    signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
   })
   if (!resp.ok) {
+    await resp.body?.cancel().catch(() => {})
     throw new Error(`google token endpoint returned ${resp.status}`)
   }
-  const data = (await resp.json()) as { id_token?: unknown }
+  const data = await readResponseJsonWithCap<{ id_token?: unknown }>(resp, MAX_OAUTH_RESPONSE_BYTES)
   if (typeof data.id_token !== 'string') {
     throw new Error('google token response missing id_token')
   }
@@ -1491,9 +2276,10 @@ async function exchangeGoogleCode(
     allowedIssuers: ['https://accounts.google.com', 'accounts.google.com'],
     expectedAudience: env.GOOGLE_CLIENT_ID!,
     expectedNonce,
+    bypassUnknownKidCooldown: true,
   })
-  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
-  return { sub: String(claims.sub), email, emailVerified }
+  const { email, emailState } = extractVerifiedOidcEmail(claims)
+  return { sub: String(claims.sub), email, emailState }
 }
 
 async function exchangeAppleCode(
@@ -1501,7 +2287,12 @@ async function exchangeAppleCode(
   code: string,
   callbackUrl: string,
   expectedNonce: string,
-): Promise<{ sub: string; email: string | null; emailVerified: boolean; refreshToken: string | null }> {
+): Promise<{
+  sub: string
+  email: string | null
+  emailState: EmailVerificationState
+  refreshToken: string | null
+}> {
   const tokenUrl = resolveOAuthUrl(env.APPLE_TOKEN_URL, DEFAULT_APPLE_TOKEN_URL, env)
   const jwksUrl = resolveOAuthUrl(env.APPLE_JWKS_URL, DEFAULT_APPLE_JWKS_URL, env)
 
@@ -1517,11 +2308,16 @@ async function exchangeAppleCode(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
+    signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
   })
   if (!resp.ok) {
+    await resp.body?.cancel().catch(() => {})
     throw new Error(`apple token endpoint returned ${resp.status}`)
   }
-  const data = (await resp.json()) as { id_token?: unknown; refresh_token?: unknown }
+  const data = await readResponseJsonWithCap<{ id_token?: unknown; refresh_token?: unknown }>(
+    resp,
+    MAX_OAUTH_RESPONSE_BYTES,
+  )
   if (typeof data.id_token !== 'string') {
     throw new Error('apple token response missing id_token')
   }
@@ -1532,13 +2328,14 @@ async function exchangeAppleCode(
     allowedIssuers: ['https://appleid.apple.com'],
     expectedAudience: env.APPLE_CLIENT_ID!,
     expectedNonce,
+    bypassUnknownKidCooldown: true,
   })
-  const { email, emailVerified } = extractVerifiedOidcEmail(claims)
+  const { email, emailState } = extractVerifiedOidcEmail(claims)
   const refreshToken =
     typeof data.refresh_token === 'string' && data.refresh_token.length > 0
       ? data.refresh_token
       : null
-  return { sub: String(claims.sub), email, emailVerified, refreshToken }
+  return { sub: String(claims.sub), email, emailState, refreshToken }
 }
 
 async function signAppleClientSecret(env: Env, clientIdOverride?: string): Promise<string> {
@@ -1588,13 +2385,34 @@ function pemToDer(pem: string): ArrayBuffer {
   return bytes.buffer
 }
 
-function parseCacheControlMaxAgeSec(cacheControl: string | null): number {
+function parseCacheControlMaxAgeSec(
+  cacheControl: string | null,
+  ageHeader: string | null = null,
+): number {
   if (!cacheControl) return JWKS_DEFAULT_TTL_SEC
-  const match = /(?:^|,)\s*max-age\s*=\s*(\d+)/i.exec(cacheControl)
+  if (/(?:^|,)\s*(?:no-store|no-cache)(?:\s*=|\s*,|\s*$)/i.test(cacheControl)) {
+    return 0
+  }
+  const match = /(?:^|,)\s*max-age\s*=\s*(\d+)(?:\s*,|\s*$)/i.exec(cacheControl)
   if (!match) return JWKS_DEFAULT_TTL_SEC
   const parsed = Number.parseInt(match[1], 10)
-  if (!Number.isFinite(parsed)) return JWKS_DEFAULT_TTL_SEC
-  return Math.max(JWKS_MIN_TTL_SEC, Math.min(JWKS_MAX_TTL_SEC, parsed))
+  if (!Number.isSafeInteger(parsed)) return JWKS_DEFAULT_TTL_SEC
+  if (parsed === 0) return 0
+
+  let ageSec = 0
+  if (ageHeader) {
+    const trimmedAge = ageHeader.trim()
+    if (/^\d+$/.test(trimmedAge)) {
+      const parsedAge = Number.parseInt(trimmedAge, 10)
+      if (Number.isSafeInteger(parsedAge) && parsedAge > 0) {
+        ageSec = parsedAge
+      }
+    }
+  }
+  const remaining = Math.max(0, parsed - ageSec)
+  if (remaining === 0) return 0
+  const capped = Math.min(JWKS_MAX_TTL_SEC, remaining)
+  return ageSec > 0 ? capped : Math.max(JWKS_MIN_TTL_SEC, capped)
 }
 
 function matchJwk(keys: JwkKey[], kid: string, alg: 'RS256' | 'ES256'): JwkKey | null {
@@ -1610,35 +2428,83 @@ function matchJwk(keys: JwkKey[], kid: string, alg: 'RS256' | 'ES256'): JwkKey |
   return null
 }
 
+async function fetchJwksNetwork(jwksUrl: string): Promise<{ keys: JwkKey[]; ttlSec: number }> {
+  const inFlight = jwksInFlight.get(jwksUrl)
+  if (inFlight) return inFlight
+
+  const promise = (async () => {
+    const jwksResp = await fetch(jwksUrl, {
+      signal: AbortSignal.timeout(OUTBOUND_FETCH_TIMEOUT_MS),
+    })
+    if (!jwksResp.ok) {
+      await jwksResp.body?.cancel().catch(() => {})
+      throw new Error(`jwks fetch failed: ${jwksResp.status}`)
+    }
+    const jwks = await readResponseJsonWithCap<{ keys?: unknown }>(
+      jwksResp,
+      MAX_OAUTH_RESPONSE_BYTES,
+    )
+    if (!jwks || typeof jwks !== 'object' || !Array.isArray(jwks.keys)) {
+      throw new Error('invalid jwks payload')
+    }
+    const keys = jwks.keys.filter(
+      (k): k is JwkKey => Boolean(k && typeof k === 'object' && !Array.isArray(k)),
+    )
+    if (keys.length === 0) {
+      throw new Error('empty jwks payload')
+    }
+    const ttlSec = parseCacheControlMaxAgeSec(
+      jwksResp.headers.get('Cache-Control'),
+      jwksResp.headers.get('Age'),
+    )
+    return { keys, ttlSec }
+  })()
+
+  jwksInFlight.set(jwksUrl, promise)
+  try {
+    return await promise
+  } finally {
+    if (jwksInFlight.get(jwksUrl) === promise) {
+      jwksInFlight.delete(jwksUrl)
+    }
+  }
+}
+
 async function fetchJwksWithCaching(
   jwksUrl: string,
   kid: string,
   alg: 'RS256' | 'ES256',
-  nowMs = Date.now(),
+  bypassUnknownKidCooldown = false,
 ): Promise<JwkKey | null> {
+  const nowMs = Date.now()
   const cached = jwksCache.get(jwksUrl)
   if (cached && cached.expiresAtMs > nowMs) {
     const hit = matchJwk(cached.keys, kid, alg)
     if (hit) return hit
-    // Unknown kid while cache is fresh: apply cooldown so dummy-kid traffic cannot amplify fetches.
-    if (nowMs - cached.lastUnknownKidFetchMs < JWKS_UNKNOWN_KID_COOLDOWN_MS) {
+    // Unknown kid while cache is fresh: apply cooldown on unauthenticated paths so dummy-kid
+    // traffic cannot amplify fetches or starve server-authenticated code exchanges.
+    if (
+      !bypassUnknownKidCooldown &&
+      nowMs - cached.lastUnknownKidFetchMs < JWKS_UNKNOWN_KID_COOLDOWN_MS
+    ) {
       return null
     }
   }
 
-  const jwksResp = await fetch(jwksUrl)
-  if (!jwksResp.ok) {
-    throw new Error(`jwks fetch failed: ${jwksResp.status}`)
-  }
-  const jwks = (await jwksResp.json()) as { keys?: JwkKey[] }
-  const keys = Array.isArray(jwks?.keys) ? jwks.keys : []
-  const ttlSec = parseCacheControlMaxAgeSec(jwksResp.headers.get('Cache-Control'))
+  const { keys, ttlSec } = await fetchJwksNetwork(jwksUrl)
+  const fetchedAtMs = Date.now()
   const matched = matchJwk(keys, kid, alg)
-  jwksCache.set(jwksUrl, {
-    keys,
-    expiresAtMs: nowMs + ttlSec * 1000,
-    lastUnknownKidFetchMs: matched ? (cached?.lastUnknownKidFetchMs ?? 0) : nowMs,
-  })
+  if (ttlSec > 0) {
+    const prevCooldownMs = jwksCache.get(jwksUrl)?.lastUnknownKidFetchMs ?? 0
+    jwksCache.set(jwksUrl, {
+      keys,
+      expiresAtMs: fetchedAtMs + ttlSec * 1000,
+      lastUnknownKidFetchMs:
+        matched || bypassUnknownKidCooldown ? prevCooldownMs : fetchedAtMs,
+    })
+  } else {
+    jwksCache.delete(jwksUrl)
+  }
   return matched
 }
 
@@ -1649,6 +2515,7 @@ export async function verifyOidcIdToken(opts: {
   expectedAudience: string
   expectedNonce?: string
   requireNonce?: boolean
+  bypassUnknownKidCooldown?: boolean
 }): Promise<Record<string, unknown>> {
   const parts = opts.idToken.split('.')
   if (parts.length !== 3) throw new Error('malformed id_token')
@@ -1708,10 +2575,18 @@ export async function verifyOidcIdToken(opts: {
   } else if (payload.aud !== opts.expectedAudience) {
     throw new Error('invalid id_token audience')
   }
+  if (typeof payload.azp === 'string' && payload.azp !== opts.expectedAudience) {
+    throw new Error('invalid id_token azp')
+  }
 
   const nowSec = Math.floor(Date.now() / 1000)
   if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
     throw new Error('expired id_token')
+  }
+  if (payload.nbf !== undefined) {
+    if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > nowSec) {
+      throw new Error('id_token not yet valid')
+    }
   }
   if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
     throw new Error('id_token missing sub')
@@ -1728,7 +2603,12 @@ export async function verifyOidcIdToken(opts: {
     }
   }
 
-  const matched = await fetchJwksWithCaching(opts.jwksUrl, header.kid, header.alg)
+  const matched = await fetchJwksWithCaching(
+    opts.jwksUrl,
+    header.kid,
+    header.alg,
+    opts.bypassUnknownKidCooldown === true,
+  )
   if (!matched) {
     throw new Error('no matching jwk for id_token')
   }

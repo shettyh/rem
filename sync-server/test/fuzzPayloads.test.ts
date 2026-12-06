@@ -539,7 +539,8 @@ describe('Seeded malformed-payload & ASN.1 DER fuzz tests', () => {
     expect(await putRecordFailResp.json()).toEqual(quotaBody)
     expect(r2DeleteCalled).toBe(false)
 
-    // DELETE /v1/account when DO deleteAllData throws -> 503 JSON and R2 objects are NOT deleted first
+    // DELETE /v1/account when DO deleteAllData throws -> 503 JSON, R2 prefix purge still runs independently,
+    // and the incomplete DO cleanup is persisted in pending_account_deletions for retry.
     await TEST_ENV.DB!.prepare(
       'INSERT OR REPLACE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, 1, ?3)',
     )
@@ -556,7 +557,13 @@ describe('Seeded malformed-payload & ASN.1 DER fuzz tests', () => {
     )
     expect(deleteAccountFailResp.status).toBe(503)
     expect(await deleteAccountFailResp.json()).toEqual(quotaBody)
-    expect(r2DeleteCalled).toBe(false)
+    expect(r2DeleteCalled).toBe(true)
+    const pendingDeletion = await TEST_ENV.DB!.prepare(
+      'SELECT do_deleted, r2_deleted FROM pending_account_deletions WHERE user_id = ?1',
+    )
+      .bind('quota-err-user')
+      .first<{ do_deleted: number; r2_deleted: number }>()
+    expect(pendingDeletion).toEqual({ do_deleted: 0, r2_deleted: 1 })
 
     // GET /v1/assets/:hash when R2 throws -> 500 internal_error
     const getR2FailResp = await callWorker(

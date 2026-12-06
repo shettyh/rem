@@ -64,8 +64,12 @@ npx wrangler d1 migrations apply rem-sync-auth --remote
 npx wrangler secret put JWT_SECRET
 # Optional: dedicated secrets for trial abuse prevention & Apple refresh token encryption at rest
 # (both fall back to JWT_SECRET if omitted, but dedicated keys are recommended for production)
-npx wrangler secret put TRIAL_HMAC_SECRET          # HMAC-SHA256 key for non-PII trial_claims hashing
-npx wrangler secret put APPLE_TOKEN_ENCRYPTION_KEY # AES-256-GCM key material for provider_refresh_token at rest
+npx wrangler secret put TRIAL_HMAC_SECRET               # HMAC-SHA256 key for non-PII trial_claims hashing
+npx wrangler secret put APPLE_TOKEN_ENCRYPTION_KEY      # AES-256-GCM key material for provider_refresh_token at rest (enc:v2: HKDF+AAD)
+# Optional: previous APPLE_TOKEN_ENCRYPTION_KEY retained during zero-downtime key rotation
+# npx wrangler secret put APPLE_TOKEN_ENCRYPTION_KEY_PREV
+# Optional: per-user requests/min limit for /v1/trial/start and /v1/billing/* (default: 30)
+# Set in wrangler.toml [vars]: RATE_LIMIT_BILLING_PER_MIN = "30"
 # Optional: self-hosted / local personal token auth ONLY (single-tenant).
 # Automatically disabled when REQUIRE_SUBSCRIPTION="true" (unless ALLOW_DEV_AUTH_IN_PROD="true"),
 # cannot target OAuth `usr_*` accounts, and is rejected on DELETE /v1/account.
@@ -109,6 +113,6 @@ npm run deploy
   ```
 - **Op pruning (`ENABLE_OP_PRUNING`):** Controlled by `[vars]` in `wrangler.toml` (`ENABLE_OP_PRUNING = "true"`; unset behaves as `"false"`). When enabled, compaction deletes ops with `seq <= min(snapshotSeq, latestSeq - RETAIN_TAIL_OPS)` that are also older than `RETAIN_TAIL_DAYS` (defaults: `RETAIN_TAIL_OPS = 2000`, `RETAIN_TAIL_DAYS = 30`) and advances `min_retained_seq`. Devices whose `sinceSeq < min_retained_seq` receive `bootstrapRequired: true` from `POST /v1/sync` and catch up via `GET /v1/bootstrap`.
 - **Grace-period R2 orphan asset GC:** At the end of each compaction run, `UserSyncDO` unions asset hashes referenced by the compacted snapshot with any uncompacted tail ops (`seq > snapshotSeq`). Assets uploaded more than `ASSET_GC_GRACE_DAYS` ago (default `30` days) that are no longer referenced are batch-deleted from R2 and subtracted from `asset_usage`.
-- **Daily auth/table cleanup:** `wrangler.toml` registers a daily cron trigger (`0 3 * * *`) invoking `scheduled()`, which purges expired `oauth_codes`, `oauth_states`, `consumed_apple_tokens`, `rate_limits`, expired refresh tokens, and revoked refresh tokens past retention (preserving recent revocations for token-family reuse detection).
+- **Daily auth/table cleanup:** `wrangler.toml` registers a daily cron trigger (`0 3 * * *`) invoking `scheduled()`, which purges expired `oauth_codes`, `oauth_states`, `consumed_apple_tokens`, `rate_limits`, old `billing_events` deduplication rows (Polar > 24h, Apple > 9d), expired refresh tokens, and revoked refresh tokens past retention in bounded batches (preserving recent revocations for token-family reuse detection), and retries any incomplete `pending_account_deletions` entries with exponential backoff.
 - **Keeping `wrangler.local.toml` in sync:** If you deploy with a gitignored `wrangler.local.toml` override, keep `[triggers]` (`crons = ["0 3 * * *"]`), `[vars]` (`ENABLE_OP_PRUNING`, `COMPACT_AFTER_OPS`, `RETAIN_TAIL_OPS`, `RETAIN_TAIL_DAYS`, `ASSET_GC_GRACE_DAYS`, `MAX_ASSET_BYTES`, `MAX_USER_QUOTA_BYTES`), and `workers_dev = false` / `preview_urls = false` aligned with `wrangler.toml` so scheduled cleanup, op pruning, and custom-domain isolation stay active in production.
 - **Automated deploys (`.github/workflows/sync-server-deploy.yml`):** Pushes to `main` touching `sync-server/` (or manual `workflow_dispatch`) run typecheck + `@cloudflare/vitest-plugin`, apply remote D1 migrations, and deploy the Worker when `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_D1_DATABASE_ID` secrets are configured (and optionally smoke-check `vars.SYNC_SERVER_HEALTH_URL`). Forks without those secrets skip deploy cleanly.

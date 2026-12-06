@@ -9,8 +9,10 @@ import {
   InvalidContentTypeError,
   isSafeHttpsUrl,
   noStoreJson,
+  peekRateLimit,
   readFormParamsWithCap,
   readJsonWithCap,
+  readResponseJsonWithCap,
   readStreamWithCap,
   readTextWithCap,
   timingSafeHmacEqual,
@@ -266,5 +268,161 @@ describe('shared HTTP & crypto security helpers + 0008 migration', () => {
     expect(isSafeHttpsUrl('')).toBe(false)
     expect(isSafeHttpsUrl(null)).toBe(false)
     expect(isSafeHttpsUrl(123)).toBe(false)
+  })
+
+  it('normalizes IPv6 addresses to canonical /64 prefixes, unwraps IPv4-mapped IPv6, and rejects malformed IPs', () => {
+    const ipOf = (val: string) =>
+      getClientIp(
+        new Request('https://sync.example.com/test', {
+          headers: { 'CF-Connecting-IP': val },
+        }),
+      )
+
+    // Same /64 with varied formatting and /128 suffixes map to one canonical bucket.
+    expect(ipOf('2001:0db8:abcd:0012:0000:0000:0000:0001')).toBe('2001:db8:abcd:12::/64')
+    expect(ipOf('2001:DB8:ABCD:12:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:abcd:12::/64')
+    expect(ipOf('2001:db8:abcd:12::ffff:9999')).toBe('2001:db8:abcd:12::/64')
+
+    // Distinct /64 stays separate.
+    expect(ipOf('2001:db8:abcd:13::1')).toBe('2001:db8:abcd:13::/64')
+
+    // RFC 5952 zero compression on prefixes.
+    expect(ipOf('2001:0db8:0000:0000:1:2:3:4')).toBe('2001:db8::/64')
+    expect(ipOf('2001:0:0:1::5')).toBe('2001:0:0:1::/64')
+    expect(ipOf('::1')).toBe('::/64')
+    expect(ipOf('::')).toBe('::/64')
+    expect(ipOf('fe80::1234')).toBe('fe80::/64')
+
+    // IPv4-mapped IPv6 unwraps to canonical IPv4 in dotted-quad and hex forms.
+    expect(ipOf('::ffff:198.51.100.7')).toBe('198.51.100.7')
+    expect(ipOf('::FFFF:c633:6407')).toBe('198.51.100.7')
+    expect(ipOf('0:0:0:0:0:ffff:198.51.100.7')).toBe('198.51.100.7')
+
+    // Invalid IPv4 / IPv6 fall back to 'unknown'.
+    expect(ipOf('01.2.3.4')).toBe('unknown')
+    expect(ipOf('999.1.1.1')).toBe('unknown')
+    expect(ipOf('2001::db8::1')).toBe('unknown')
+    expect(ipOf('1:2:3:4:5:6:7::8')).toBe('unknown')
+    expect(ipOf('::1%eth0')).toBe('unknown')
+    expect(ipOf('[2001:db8::1]')).toBe('unknown')
+    expect(ipOf('not-an-ip')).toBe('unknown')
+  })
+
+  it('supports read-only peekRateLimit, guards fractional sub-second windows, and honors failClosed on D1 errors', async () => {
+    const key = 'peek-bucket:198.51.100.50'
+    expect(await peekRateLimit(TEST_ENV.DB, key, 2, 60, 100)).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+
+    // Repeated peeks never write or increment rate_limits.
+    expect(await peekRateLimit(TEST_ENV.DB, key, 2, 60, 101)).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+    const rowBefore = await TEST_ENV.DB!.prepare(
+      'SELECT count FROM rate_limits WHERE bucket_key = ?1',
+    )
+      .bind(key)
+      .first<{ count: number }>()
+    expect(rowBefore).toBeNull()
+
+    await checkRateLimit(TEST_ENV.DB, key, 2, 60, 100)
+    expect(await peekRateLimit(TEST_ENV.DB, key, 2, 60, 102)).toEqual({
+      allowed: true,
+      remaining: 1,
+      retryAfterSec: 0,
+    })
+
+    await checkRateLimit(TEST_ENV.DB, key, 2, 60, 103)
+    expect(await peekRateLimit(TEST_ENV.DB, key, 2, 60, 105)).toEqual({
+      allowed: false,
+      remaining: 0,
+      retryAfterSec: 15,
+    })
+
+    // Confirm peek did NOT bump count past 2.
+    const rowAfter = await TEST_ENV.DB!.prepare(
+      'SELECT count FROM rate_limits WHERE bucket_key = ?1 AND window_start = 60',
+    )
+      .bind(key)
+      .first<{ count: number }>()
+    expect(rowAfter?.count).toBe(2)
+
+    // Sub-second fractional windowSeconds (floor -> 0) returns allowed safely without NaN.
+    expect(await checkRateLimit(TEST_ENV.DB, key, 2, 0.5, 105)).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+    expect(await peekRateLimit(TEST_ENV.DB, key, 2, 0.5, 105)).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+
+    // failClosed denies on non-migration D1 errors while still allowing missing table errors.
+    const failingDb = {
+      prepare: () => {
+        throw new Error('D1_NETWORK_TIMEOUT')
+      },
+    } as unknown as D1Database
+    expect(await checkRateLimit(failingDb, key, 2, 60, 105)).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+    expect(await checkRateLimit(failingDb, key, 2, 60, 105, { failClosed: true })).toEqual({
+      allowed: false,
+      remaining: 0,
+      retryAfterSec: 15,
+    })
+    expect(await peekRateLimit(failingDb, key, 2, 60, 105, { failClosed: true })).toEqual({
+      allowed: false,
+      remaining: 0,
+      retryAfterSec: 15,
+    })
+
+    const missingTableDb = {
+      prepare: () => {
+        throw new Error('no such table: rate_limits')
+      },
+    } as unknown as D1Database
+    expect(await checkRateLimit(missingTableDb, key, 2, 60, 105, { failClosed: true })).toEqual({
+      allowed: true,
+      remaining: 2,
+      retryAfterSec: 0,
+    })
+  })
+
+  it('caps outbound JSON response reads in readResponseJsonWithCap', async () => {
+    const okResp = new Response(JSON.stringify({ keys: [1, 2] }), {
+      headers: { 'Content-Type': 'application/json' },
+    })
+    expect(await readResponseJsonWithCap<{ keys: number[] }>(okResp, 64)).toEqual({ keys: [1, 2] })
+
+    const declaredTooBig = new Response('{"ok":true}', {
+      headers: { 'Content-Length': '1024' },
+    })
+    await expect(readResponseJsonWithCap(declaredTooBig, 64)).rejects.toBeInstanceOf(
+      BodyTooLargeError,
+    )
+
+    const enc = new TextEncoder()
+    const streamedTooBig = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode('{"data":"'))
+          controller.enqueue(enc.encode('x'.repeat(100)))
+          controller.enqueue(enc.encode('"}'))
+          controller.close()
+        },
+      }),
+    )
+    await expect(readResponseJsonWithCap(streamedTooBig, 32)).rejects.toBeInstanceOf(
+      BodyTooLargeError,
+    )
   })
 })
