@@ -1,49 +1,33 @@
 import { env } from 'cloudflare:test'
 import { beforeAll, describe, expect, it } from 'vitest'
-import migrationSql from '../migrations/0001_auth.sql?raw'
-import entitlementsMigrationSql from '../migrations/0002_entitlements.sql?raw'
-import earlyAccessMigrationSql from '../migrations/0003_early_access.sql?raw'
-import trialInvitesBillingMigrationSql from '../migrations/0004_trial_invites_billing.sql?raw'
-import rateLimitsMigrationSql from '../migrations/0006_rate_limits_and_cleanup.sql?raw'
-import dropInvitesMigrationSql from '../migrations/0007_drop_invites.sql?raw'
 import { signHs256Jwt } from '../src/auth'
+import { checkSyncEntitlement } from '../src/entitlements'
 import worker from '../src/index'
 import { isAllowedClientRedirectUri } from '../src/oauth'
 import type { AccountInfo, Env } from '../src/types'
+import { applyAllMigrations } from './migrationsHelper'
 
 const TEST_ENV = env as unknown as Env
 
-async function applyMigrations() {
-  for (const raw of [
-    migrationSql,
-    entitlementsMigrationSql,
-    earlyAccessMigrationSql,
-    trialInvitesBillingMigrationSql,
-    rateLimitsMigrationSql,
-    dropInvitesMigrationSql,
-  ]) {
-    const statements = raw
-      .split(';')
-      .map((s: string) => s.trim())
-      .filter((s: string) => s.length > 0)
-    for (const sql of statements) {
-      await TEST_ENV.DB!.prepare(sql).run()
-    }
-  }
-}
-
-async function createUser(userId: string, email: string): Promise<string> {
+async function createUser(
+  userId: string,
+  email: string,
+  opts?: { emailVerified?: 0 | 1; provider?: 'google' | 'apple'; providerSub?: string },
+): Promise<string> {
   const now = Date.now()
+  const emailVerified = opts?.emailVerified ?? 1
+  const provider = opts?.provider ?? 'google'
+  const providerSub = opts?.providerSub ?? `sub_${userId}`
   await TEST_ENV.DB!.prepare(
-    'INSERT OR IGNORE INTO users(id, email, created_at) VALUES (?1, ?2, ?3)',
+    'INSERT OR IGNORE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, ?3, ?4)',
   )
-    .bind(userId, email, now)
+    .bind(userId, email, emailVerified, now)
     .run()
   await TEST_ENV.DB!.prepare(
     `INSERT OR IGNORE INTO auth_identities(provider, provider_sub, user_id, email, created_at)
-     VALUES ('google', ?1, ?2, ?3, ?4)`,
+     VALUES (?1, ?2, ?3, ?4, ?5)`,
   )
-    .bind(`sub_${userId}`, userId, email, now)
+    .bind(provider, providerSub, userId, email, now)
     .run()
 
   const nowSec = Math.floor(now / 1000)
@@ -62,11 +46,12 @@ const GATED_ENV: Env = {
   REQUIRE_SUBSCRIPTION: 'true',
   TRIAL_DAYS: '30',
   CLOUD_PRICE_DISPLAY: '$5/year',
+  TRIAL_HMAC_SECRET: 'test-trial-hmac-secret-0123456789',
 }
 
 describe('Unified entitlements and optional 30-day trial', () => {
   beforeAll(async () => {
-    await applyMigrations()
+    await applyAllMigrations(TEST_ENV.DB!)
   })
 
   it('transitions none -> trialing -> expired and enforces one trial per account', async () => {
@@ -117,6 +102,7 @@ describe('Unified entitlements and optional 30-day trial', () => {
       GATED_ENV,
     )
     expect(startResp.status).toBe(200)
+    expect(startResp.headers.get('Cache-Control')).toContain('no-store')
     const started = (await startResp.json()) as AccountInfo
     expect(started.syncEnabled).toBe(true)
     expect(started.entitlement).toMatchObject({
@@ -196,6 +182,139 @@ describe('Unified entitlements and optional 30-day trial', () => {
     expect(await secondTrial.json()).toMatchObject({ error: 'trial_already_used' })
   })
 
+  it('prevents infinite trial resets across DELETE /v1/account + re-signup using persistent trial_claims HMAC', async () => {
+    const sharedProviderSub = 'google-sub-persistent-trial-user'
+    const token1 = await createUser('usr_trial_reset_1', 'resetter@example.com', {
+      provider: 'google',
+      providerSub: sharedProviderSub,
+    })
+
+    // Start trial on first account
+    const start1 = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${token1}` } },
+      GATED_ENV,
+    )
+    expect(start1.status).toBe(200)
+
+    // Delete first account
+    const delResp = await callWorker(
+      'https://sync.example.com/v1/account',
+      { method: 'DELETE', headers: { Authorization: `Bearer ${token1}` } },
+      GATED_ENV,
+    )
+    expect(delResp.status).toBe(200)
+
+    // Re-sign up with the exact same OAuth identity under a brand-new userId
+    const token2 = await createUser('usr_trial_reset_2', 'resetter@example.com', {
+      provider: 'google',
+      providerSub: sharedProviderSub,
+    })
+
+    // Account info reports canStartTrial: false
+    const acct2 = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${token2}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(acct2.syncEnabled).toBe(false)
+    expect(acct2.entitlement).toMatchObject({
+      state: 'none',
+      canStartTrial: false,
+    })
+
+    // POST /v1/trial/start MUST reject with 409 trial_already_used
+    const start2 = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${token2}` } },
+      GATED_ENV,
+    )
+    expect(start2.status).toBe(409)
+    expect(await start2.json()).toMatchObject({ error: 'trial_already_used' })
+  })
+
+  it('requires email_verified = 1 for ALLOWED_EMAILS and early_access entitlements', async () => {
+    const unverifiedVipToken = await createUser('usr_unverified_vip', 'vip-check@example.com', {
+      emailVerified: 0,
+    })
+    const verifiedVipToken = await createUser('usr_verified_vip', 'vip-check@example.com', {
+      emailVerified: 1,
+    })
+    const allowlistEnv: Env = {
+      ...GATED_ENV,
+      ALLOWED_EMAILS: 'vip-check@example.com',
+    }
+
+    // Unverified user with allowlisted email MUST NOT receive allowlist access
+    const unverifiedResp = await callWorker(
+      'https://sync.example.com/v1/account',
+      { headers: { Authorization: `Bearer ${unverifiedVipToken}` } },
+      allowlistEnv,
+    )
+    expect(unverifiedResp.status).toBe(200)
+    const unverifiedAcc = (await unverifiedResp.json()) as AccountInfo
+    expect(unverifiedAcc.syncEnabled).toBe(false)
+    expect(unverifiedAcc.entitlement.state).toBe('none')
+
+    // Verified user with allowlisted email DOES receive allowlist access
+    const verifiedResp = await callWorker(
+      'https://sync.example.com/v1/account',
+      { headers: { Authorization: `Bearer ${verifiedVipToken}` } },
+      allowlistEnv,
+    )
+    expect(verifiedResp.status).toBe(200)
+    const verifiedAcc = (await verifiedResp.json()) as AccountInfo
+    expect(verifiedAcc.entitlement).toMatchObject({
+      state: 'active',
+      syncEnabled: true,
+      provider: 'allowlist',
+      plan: 'allowlist',
+    })
+
+    // Same check for approved early_access table rows
+    await TEST_ENV.DB!.prepare(
+      `INSERT OR REPLACE INTO early_access(email, status, created_at, updated_at)
+       VALUES ('early-check@example.com', 'approved', ?1, ?1)`,
+    )
+      .bind(Date.now())
+      .run()
+
+    const unverifiedEarlyToken = await createUser(
+      'usr_unverified_early',
+      'early-check@example.com',
+      { emailVerified: 0 },
+    )
+    const verifiedEarlyToken = await createUser('usr_verified_early', 'early-check@example.com', {
+      emailVerified: 1,
+    })
+
+    const unverifiedEarly = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${unverifiedEarlyToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(unverifiedEarly.syncEnabled).toBe(false)
+    expect(unverifiedEarly.entitlement.state).toBe('none')
+
+    const verifiedEarly = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${verifiedEarlyToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(verifiedEarly.entitlement).toMatchObject({
+      state: 'active',
+      syncEnabled: true,
+      provider: 'allowlist',
+      plan: 'early_access',
+    })
+  })
+
   it('grants active access to ALLOWED_EMAILS and deletes user_entitlements on account deletion', async () => {
     const token = await createUser('usr_vip_1', 'vip@example.com')
     const allowlistEnv: Env = {
@@ -240,6 +359,86 @@ describe('Unified entitlements and optional 30-day trial', () => {
       .bind('usr_del_ent')
       .first()
     expect(remainingEntitlement).toBeNull()
+  })
+
+  it('blocks past_due and paid-provider subscribers from calling POST /v1/trial/start, rejects NULL paid expiresAt, and gates dev_token bypass', async () => {
+    const now = Date.now()
+
+    // 1. past_due Polar subscriber cannot overwrite row with POST /v1/trial/start
+    const pastDueToken = await createUser('usr_past_due_no_trial', 'pastdue-notrial@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, cancel_at_period_end, trial_started_at, updated_at
+       ) VALUES ('usr_past_due_no_trial', 'past_due', 'premium_yearly', 'polar', 'cus_pd_1', 'sub_pd_1', ?1, 0, NULL, ?2)`,
+    )
+      .bind(now + 2 * 86_400_000, now)
+      .run()
+
+    const pastDueTrialResp = await callWorker(
+      'https://sync.example.com/v1/trial/start',
+      { method: 'POST', headers: { Authorization: `Bearer ${pastDueToken}` } },
+      GATED_ENV,
+    )
+    expect(pastDueTrialResp.status).toBe(409)
+    expect(await pastDueTrialResp.json()).toMatchObject({ error: 'trial_not_eligible' })
+
+    // Verify Polar metadata was NOT clobbered
+    const rowAfter = await TEST_ENV.DB!.prepare(
+      'SELECT provider, status, provider_customer_id FROM user_entitlements WHERE user_id = ?1',
+    )
+      .bind('usr_past_due_no_trial')
+      .first<{ provider: string; status: string; provider_customer_id: string }>()
+    expect(rowAfter).toEqual({
+      provider: 'polar',
+      status: 'past_due',
+      provider_customer_id: 'cus_pd_1',
+    })
+
+    // 2. Paid active row with current_period_end = NULL fails closed (never perpetual access)
+    const nullExpiryToken = await createUser('usr_null_paid_exp', 'nullexp@example.com')
+    await TEST_ENV.DB!.prepare(
+      `INSERT INTO user_entitlements(
+         user_id, status, plan, provider, provider_customer_id, provider_subscription_id,
+         current_period_end, cancel_at_period_end, trial_started_at, updated_at
+       ) VALUES ('usr_null_paid_exp', 'active', 'premium_yearly', 'polar', 'cus_null_1', 'sub_null_1', NULL, 0, NULL, ?1)`,
+    )
+      .bind(now)
+      .run()
+
+    const nullExpAcct = (await (
+      await callWorker(
+        'https://sync.example.com/v1/account',
+        { headers: { Authorization: `Bearer ${nullExpiryToken}` } },
+        GATED_ENV,
+      )
+    ).json()) as AccountInfo
+    expect(nullExpAcct.syncEnabled).toBe(false)
+    expect(nullExpAcct.entitlement).toMatchObject({
+      state: 'expired',
+      syncEnabled: false,
+      provider: 'polar',
+      canStartTrial: false,
+    })
+
+    // 3. dev_token does NOT bypass entitlement when REQUIRE_SUBSCRIPTION='true' unless ALLOW_DEV_AUTH_IN_PROD='true'
+    const deniedDev = await checkSyncEntitlement(
+      { ...GATED_ENV, DEV_AUTH_TOKEN: 'secret-dev-token' },
+      'dev-user',
+      'dev_token',
+      now,
+    )
+    expect(deniedDev.syncEnabled).toBe(false)
+    expect(deniedDev.entitlement.state).toBe('none')
+
+    const allowedDev = await checkSyncEntitlement(
+      { ...GATED_ENV, DEV_AUTH_TOKEN: 'secret-dev-token', ALLOW_DEV_AUTH_IN_PROD: 'true' },
+      'dev-user',
+      'dev_token',
+      now,
+    )
+    expect(allowedDev.syncEnabled).toBe(true)
+    expect(allowedDev.entitlement.state).toBe('self_hosted')
   })
 
   it('computes paid active/past_due flags and double-subscription guards accurately', async () => {

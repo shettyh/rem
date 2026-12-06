@@ -1,19 +1,21 @@
 import { env } from 'cloudflare:test'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import migrationSql from '../migrations/0001_auth.sql?raw'
-import entitlementsMigrationSql from '../migrations/0002_entitlements.sql?raw'
-import earlyAccessMigrationSql from '../migrations/0003_early_access.sql?raw'
-import trialInvitesBillingMigrationSql from '../migrations/0004_trial_invites_billing.sql?raw'
-import { deriveAppleAppAccountToken } from '../src/appleBilling'
+import {
+  OID_APPLE_APP_STORE_LEAF,
+  OID_APPLE_WWDR_INTERMEDIATE,
+  deriveAppleAppAccountToken,
+} from '../src/appleBilling'
 import { encodeBase64Url, sha256HexBytes, signHs256Jwt } from '../src/auth'
 import worker from '../src/index'
 import { signPolarWebhook } from '../src/polar'
 import type { AccountInfo, Env } from '../src/types'
+import { applyAllMigrations } from './migrationsHelper'
 
 const TEST_ENV = env as unknown as Env
 const TEXT_ENCODER = new TextEncoder()
 const DAY_MS = 86_400_000
 const WEBHOOK_SECRET = 'polar_whs_state_machine_secret_0123456789'
+const POLAR_PRODUCT_ID = 'prod_polar_test'
 
 // Deterministic xorshift32 PRNG for reproducible permutation tests.
 function makeRng(seed: number): () => number {
@@ -128,6 +130,22 @@ function p1363ToDerEcdsa(rawSig: Uint8Array): Uint8Array {
   return derSeq(derInt(rawSig.subarray(0, half)), derInt(rawSig.subarray(half)))
 }
 
+function derKeyUsageExtension(bits: { digitalSignature?: boolean; keyCertSign?: boolean; cRLSign?: boolean }): Uint8Array {
+  let byte0 = 0
+  if (bits.digitalSignature) byte0 |= 0x80
+  if (bits.keyCertSign) byte0 |= 0x04
+  if (bits.cRLSign) byte0 |= 0x02
+  return derSeq(
+    derOid('2.5.29.15'),
+    derTlv(0x01, new Uint8Array([0xff])),
+    derTlv(0x04, derBitString(new Uint8Array([byte0]))),
+  )
+}
+
+function derMarkerExtension(oid: string): Uint8Array {
+  return derSeq(derOid(oid), derTlv(0x04, new Uint8Array([0x05, 0x00])))
+}
+
 async function generateTestCert(params: {
   subjectCn: string
   issuerCn: string
@@ -135,6 +153,7 @@ async function generateTestCert(params: {
   issuerPrivateKey: CryptoKey
   issuerCurve: 'P-256' | 'P-384'
   isCa: boolean
+  extraExtensionOids?: string[]
   notBeforeMs: number
   notAfterMs: number
   serial: number
@@ -151,7 +170,11 @@ async function generateTestCert(params: {
     derTlv(0x01, new Uint8Array([0xff])),
     derTlv(0x04, bcValue),
   )
-  const extensions = derTlv(0xa3, derSeq(bcExt))
+  const kuExt = derKeyUsageExtension(
+    params.isCa ? { keyCertSign: true, cRLSign: true } : { digitalSignature: true },
+  )
+  const extItems = [bcExt, kuExt, ...(params.extraExtensionOids ?? []).map(derMarkerExtension)]
+  const extensions = derTlv(0xa3, derSeq(...extItems))
   const tbs = derSeq(
     derTlv(0xa0, derInt(new Uint8Array([0x02]))),
     derInt(new Uint8Array([params.serial])),
@@ -211,6 +234,7 @@ async function createTestPki(): Promise<TestApplePki> {
     issuerPrivateKey: rootKeyPair.privateKey,
     issuerCurve: 'P-384',
     isCa: true,
+    extraExtensionOids: [OID_APPLE_WWDR_INTERMEDIATE],
     notBeforeMs: now - 365 * DAY_MS,
     notAfterMs: now + 1825 * DAY_MS,
     serial: 2,
@@ -222,6 +246,7 @@ async function createTestPki(): Promise<TestApplePki> {
     issuerPrivateKey: intermediateKeyPair.privateKey,
     issuerCurve: 'P-256',
     isCa: false,
+    extraExtensionOids: [OID_APPLE_APP_STORE_LEAF],
     notBeforeMs: now - 30 * DAY_MS,
     notAfterMs: now + 365 * DAY_MS,
     serial: 3,
@@ -248,27 +273,10 @@ async function signTestAppleJws(pki: TestApplePki, payload: Record<string, unkno
 
 // ─── D1 & Worker Helpers ─────────────────────────────────────────────────────
 
-async function applyMigrations() {
-  for (const raw of [
-    migrationSql,
-    entitlementsMigrationSql,
-    earlyAccessMigrationSql,
-    trialInvitesBillingMigrationSql,
-  ]) {
-    const statements = raw
-      .split(';')
-      .map((s: string) => s.trim())
-      .filter((s: string) => s.length > 0)
-    for (const sql of statements) {
-      await TEST_ENV.DB!.prepare(sql).run()
-    }
-  }
-}
-
 async function createUser(userId: string, email: string): Promise<string> {
   const now = Date.now()
   await TEST_ENV.DB!.prepare(
-    'INSERT OR IGNORE INTO users(id, email, created_at) VALUES (?1, ?2, ?3)',
+    'INSERT OR IGNORE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, 1, ?3)',
   )
     .bind(userId, email, now)
     .run()
@@ -305,7 +313,7 @@ describe('Billing & entitlement state-machine hardening', () => {
   let billingEnv: Env
 
   beforeAll(async () => {
-    await applyMigrations()
+    await applyAllMigrations(TEST_ENV.DB!)
     pki = await createTestPki()
     billingEnv = {
       ...TEST_ENV,
@@ -313,13 +321,16 @@ describe('Billing & entitlement state-machine hardening', () => {
       TRIAL_DAYS: '30',
       CLOUD_PRICE_DISPLAY: '$5/year',
       POLAR_ACCESS_TOKEN: 'polar_oat_test',
-      POLAR_PRODUCT_ID: 'prod_polar_test',
+      POLAR_PRODUCT_ID,
       POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET,
       POLAR_API_BASE: 'https://sandbox-api.polar.sh',
       APPLE_BUNDLE_ID: 'com.shettyh.rem',
       APPLE_PRODUCT_ID: 'com.shettyh.rem.premium.yearly',
       APPLE_ENVIRONMENT: 'Production,Sandbox',
       APPLE_ROOT_CA_DER_B64: pki.rootDerB64,
+      ALLOW_UNSAFE_TEST_OVERRIDES: 'true',
+      RATE_LIMIT_WEBHOOK_PER_MIN: '1000',
+      RATE_LIMIT_SYNC_PER_MIN: '1000',
     }
   })
 
@@ -444,6 +455,7 @@ describe('Billing & entitlement state-machine hardening', () => {
         type: 'subscription.active',
         data: {
           id: 'sub_new',
+          product_id: POLAR_PRODUCT_ID,
           status: 'active',
           customer_id: 'cust_ooo',
           current_period_end: period2End,
@@ -472,6 +484,7 @@ describe('Billing & entitlement state-machine hardening', () => {
           type: staleSubEvent.type,
           data: {
             id: 'sub_old',
+            product_id: POLAR_PRODUCT_ID,
             status: staleSubEvent.status,
             customer_id: 'cust_ooo',
             current_period_end: period1End,
@@ -496,6 +509,7 @@ describe('Billing & entitlement state-machine hardening', () => {
         type: 'subscription.updated',
         data: {
           id: 'sub_new',
+          product_id: POLAR_PRODUCT_ID,
           status: 'past_due',
           customer_id: 'cust_ooo',
           current_period_end: period2End,
@@ -518,6 +532,7 @@ describe('Billing & entitlement state-machine hardening', () => {
         type: 'subscription.updated',
         data: {
           id: 'sub_new',
+          product_id: POLAR_PRODUCT_ID,
           status: 'past_due',
           customer_id: 'cust_ooo',
           current_period_end: period1End,
@@ -550,6 +565,7 @@ describe('Billing & entitlement state-machine hardening', () => {
         type: 'subscription.revoked',
         data: {
           id: 'sub_new',
+          product_id: POLAR_PRODUCT_ID,
           status: 'canceled',
           customer_id: 'cust_ooo',
           current_period_end: period2End,
@@ -572,6 +588,7 @@ describe('Billing & entitlement state-machine hardening', () => {
         type: 'subscription.active',
         data: {
           id: 'sub_new',
+          product_id: POLAR_PRODUCT_ID,
           status: 'active',
           customer_id: 'cust_ooo',
           current_period_end: period2End,
@@ -612,6 +629,7 @@ describe('Billing & entitlement state-machine hardening', () => {
             type: 'subscription.created',
             data: {
               id: `sub_perm_${trial}`,
+              product_id: POLAR_PRODUCT_ID,
               status: 'active',
               customer_id: `cust_perm_${trial}`,
               current_period_end: new Date(baseMs + 30 * DAY_MS).toISOString(),
@@ -626,6 +644,7 @@ describe('Billing & entitlement state-machine hardening', () => {
             type: 'subscription.updated',
             data: {
               id: `sub_perm_${trial}`,
+              product_id: POLAR_PRODUCT_ID,
               status: 'past_due',
               customer_id: `cust_perm_${trial}`,
               current_period_end: new Date(baseMs + 30 * DAY_MS).toISOString(),
@@ -640,6 +659,7 @@ describe('Billing & entitlement state-machine hardening', () => {
             type: 'subscription.canceled',
             data: {
               id: `sub_perm_${trial}`,
+              product_id: POLAR_PRODUCT_ID,
               status: 'canceled',
               customer_id: `cust_perm_${trial}`,
               current_period_end: new Date(baseMs + 30 * DAY_MS).toISOString(),
@@ -656,6 +676,7 @@ describe('Billing & entitlement state-machine hardening', () => {
             type: 'subscription.active',
             data: {
               id: `sub_perm_${trial}`,
+              product_id: POLAR_PRODUCT_ID,
               status: 'active',
               customer_id: `cust_perm_${trial}`,
               current_period_end: new Date(baseMs + 365 * DAY_MS).toISOString(),
@@ -743,11 +764,11 @@ describe('Billing & entitlement state-machine hardening', () => {
     }
   })
 
-  it('rejects stale/superseded Apple webhooks and guards active subscriptions across providers including past_due', async () => {
+  it('rejects stale/superseded Apple webhooks and guards active subscriptions across providers (downgrade AND non-downgrade clobbering)', async () => {
     const now = Date.now()
     const futureEnd = now + 300 * DAY_MS
 
-    // A. Apple active user protected against Polar past_due & canceled, and superseded Apple tx.
+    // A. Apple active user protected against Polar past_due, canceled, AND unsolicited subscription.active clobber.
     const appleUserId = makeReversibleUserId(201)
     const appleToken = await createUser(appleUserId, 'cross-apple@example.com')
     const appleAccountUuid = await deriveAppleAppAccountToken(appleUserId)
@@ -809,11 +830,12 @@ describe('Billing & entitlement state-machine hardening', () => {
       reason: 'stale_event',
     })
 
-    // Polar past_due, cancel-at-period-end, AND revoked must NOT overwrite active Apple subscription.
+    // Polar past_due, cancel-at-period-end, AND non-downgrade subscription.active must NOT overwrite active Apple subscription.
     const polarPastDue = await sendPolarWebhook({
       type: 'subscription.updated',
       data: {
         id: 'sub_old_polar',
+        product_id: POLAR_PRODUCT_ID,
         status: 'past_due',
         customer_id: 'cust_old_polar',
         current_period_end: new Date(now + 10 * DAY_MS).toISOString(),
@@ -831,6 +853,7 @@ describe('Billing & entitlement state-machine hardening', () => {
       type: 'subscription.canceled',
       data: {
         id: 'sub_old_polar',
+        product_id: POLAR_PRODUCT_ID,
         status: 'canceled',
         customer_id: 'cust_old_polar',
         current_period_end: new Date(now + 10 * DAY_MS).toISOString(),
@@ -846,14 +869,33 @@ describe('Billing & entitlement state-machine hardening', () => {
       reason: 'active_apple_subscription',
     })
 
+    const polarActiveClobber = await sendPolarWebhook({
+      type: 'subscription.active',
+      data: {
+        id: 'sub_unsolicited_polar',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'active',
+        customer_id: 'cust_unsolicited_polar',
+        current_period_end: new Date(now + 365 * DAY_MS).toISOString(),
+        metadata: { user_id: appleUserId },
+      },
+    })
+    expect(polarActiveClobber.status).toBe(200)
+    expect(await polarActiveClobber.json()).toEqual({
+      received: true,
+      ignored: true,
+      reason: 'active_apple_subscription',
+    })
+
     expect((await fetchAccount(appleToken)).entitlement).toMatchObject({
       state: 'active',
       provider: 'apple',
       syncEnabled: true,
       cancelAtPeriodEnd: false,
+      expiresAt: futureEnd,
     })
 
-    // B. Polar active user protected against Apple past_due, cancel-at-period-end, and EXPIRED.
+    // B. Polar active user protected against Apple past_due, cancel-at-period-end, EXPIRED, AND unsolicited SUBSCRIBED clobber.
     const polarUserId = makeReversibleUserId(202)
     const polarToken = await createUser(polarUserId, 'cross-polar@example.com')
     const polarUuid = await deriveAppleAppAccountToken(polarUserId)
@@ -862,6 +904,7 @@ describe('Billing & entitlement state-machine hardening', () => {
       type: 'subscription.active',
       data: {
         id: 'sub_curr_polar',
+        product_id: POLAR_PRODUCT_ID,
         status: 'active',
         customer_id: 'cust_curr_polar',
         current_period_end: new Date(futureEnd).toISOString(),
@@ -870,13 +913,13 @@ describe('Billing & entitlement state-machine hardening', () => {
     })
     expect(polarActive.status).toBe(200)
 
-    for (const notifType of ['DID_FAIL_TO_RENEW', 'GRACE_PERIOD_EXPIRED', 'EXPIRED']) {
+    for (const notifType of ['DID_FAIL_TO_RENEW', 'GRACE_PERIOD_EXPIRED', 'EXPIRED', 'SUBSCRIBED']) {
       const resp = await sendAppleWebhook({
         notificationType: notifType,
         signedDate: now + 1000,
-        originalTransactionId: 'orig_stale_cross_apple',
+        originalTransactionId: `orig_cross_apple_${notifType}`,
         appAccountToken: polarUuid,
-        expiresDate: now - 1000,
+        expiresDate: notifType === 'SUBSCRIBED' ? now + 365 * DAY_MS : now - 1000,
       })
       expect(resp.status).toBe(200)
       expect(await resp.json()).toEqual({
@@ -907,6 +950,8 @@ describe('Billing & entitlement state-machine hardening', () => {
       provider: 'polar',
       syncEnabled: true,
       cancelAtPeriodEnd: false,
+      expiresAt: futureEnd,
+      canManageBilling: true,
     })
   })
 
@@ -941,6 +986,7 @@ describe('Billing & entitlement state-machine hardening', () => {
       type: 'subscription.active',
       data: {
         id: 'sub_atomic_1',
+        product_id: POLAR_PRODUCT_ID,
         status: 'active',
         customer_id: 'cust_atomic_1',
         current_period_end: new Date(futureEnd).toISOString(),
@@ -949,9 +995,12 @@ describe('Billing & entitlement state-machine hardening', () => {
     }
     const flakyPolarEnv: Env = { ...billingEnv, DB: makeFailOnceBatchDb(TEST_ENV.DB!) }
 
-    await expect(
-      sendPolarWebhook(polarPayload, { webhookId: polarWhId, customEnv: flakyPolarEnv }),
-    ).rejects.toThrow('simulated transient D1 batch failure')
+    // Top-level fetch error boundary catches unhandled D1 error and returns 500 (no 1101 crash).
+    const polarFailResp = await sendPolarWebhook(polarPayload, {
+      webhookId: polarWhId,
+      customEnv: flakyPolarEnv,
+    })
+    expect(polarFailResp.status).toBe(500)
 
     // billing_events must NOT have recorded the failed webhook.
     const polarEventAfterFail = await TEST_ENV.DB!.prepare(
@@ -1002,19 +1051,18 @@ describe('Billing & entitlement state-machine hardening', () => {
       .first()
     expect(appleEventAfterBadInner).toBeNull()
 
-    // Now simulate transient D1 batch failure on valid webhook -> throws, no billing_events row.
+    // Now simulate transient D1 batch failure on valid webhook -> 500, no billing_events row.
     const flakyAppleEnv: Env = { ...billingEnv, DB: makeFailOnceBatchDb(TEST_ENV.DB!) }
-    await expect(
-      sendAppleWebhook({
-        notificationType: 'SUBSCRIBED',
-        notificationUUID: notifUuid,
-        signedDate: now,
-        originalTransactionId: 'orig_atomic_1',
-        appAccountToken: appleUuid,
-        expiresDate: futureEnd,
-        customEnv: flakyAppleEnv,
-      }),
-    ).rejects.toThrow('simulated transient D1 batch failure')
+    const appleFailResp = await sendAppleWebhook({
+      notificationType: 'SUBSCRIBED',
+      notificationUUID: notifUuid,
+      signedDate: now,
+      originalTransactionId: 'orig_atomic_1',
+      appAccountToken: appleUuid,
+      expiresDate: futureEnd,
+      customEnv: flakyAppleEnv,
+    })
+    expect(appleFailResp.status).toBe(500)
 
     const appleEventAfterFail = await TEST_ENV.DB!.prepare(
       `SELECT event_id FROM billing_events WHERE provider = 'apple' AND event_id = ?1`,
@@ -1168,23 +1216,125 @@ describe('Billing & entitlement state-machine hardening', () => {
     // Polar external checkout/portal API was never invoked, and no orphan R2/DO data was recreated.
     expect(polarFetchSpy).not.toHaveBeenCalled()
     expect(await TEST_ENV.ASSETS.get(`users/${userId}/assets/${assetHash}`)).toBeNull()
-    const doCheck = await callWorker(
-      'https://sync.example.com/v1/sync',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${TEST_ENV.DEV_AUTH_TOKEN}:${userId}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ deviceId: 'dev-check', sinceSeq: 0, ops: [] }),
+    const doStub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(userId))
+    const doCheck = await doStub.sync({ deviceId: 'dev-check', sinceSeq: 0, ops: [] }, userId)
+    expect(doCheck).toEqual({
+      status: 'ok',
+      response: {
+        latestSeq: 0,
+        hasMore: false,
+        ackedOpIds: [],
+        ops: [],
       },
-      selfHostedEnv,
-    )
-    expect(await doCheck.json()).toEqual({
-      latestSeq: 0,
-      hasMore: false,
-      ackedOpIds: [],
-      ops: [],
     })
+  })
+
+  it('closes active Durable Object WebSockets when Polar revokes or Apple refunds an entitlement', async () => {
+    const now = Date.now()
+    const futureEnd = now + 365 * DAY_MS
+
+    // 1. Polar subscription.revoked closes open WS
+    const polarUser = 'usr_ws_revoke_polar'
+    const polarToken = await createUser(polarUser, 'ws-polar@example.com')
+    expect(
+      (
+        await sendPolarWebhook({
+          type: 'subscription.active',
+          data: {
+            id: 'sub_ws_polar',
+            product_id: POLAR_PRODUCT_ID,
+            status: 'active',
+            customer_id: 'cust_ws_polar',
+            current_period_end: new Date(futureEnd).toISOString(),
+            metadata: { user_id: polarUser },
+          },
+        })
+      ).status,
+    ).toBe(200)
+
+    const wsResp = await callWorker(
+      'https://sync.example.com/v1/sync/ws',
+      {
+        headers: {
+          Authorization: `Bearer ${polarToken}`,
+          Upgrade: 'websocket',
+          'X-Rem-Device-Id': 'dev-ws-polar',
+        },
+      },
+      billingEnv,
+    )
+    expect(wsResp.status).toBe(101)
+    const ws = wsResp.webSocket!
+    ws.accept()
+    const closedPromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.addEventListener('close', (ev) => resolve({ code: ev.code, reason: ev.reason }))
+    })
+
+    const revokeResp = await sendPolarWebhook({
+      type: 'subscription.revoked',
+      data: {
+        id: 'sub_ws_polar',
+        product_id: POLAR_PRODUCT_ID,
+        status: 'canceled',
+        customer_id: 'cust_ws_polar',
+        current_period_end: new Date(futureEnd).toISOString(),
+        ended_at: new Date(now + 1000).toISOString(),
+        modified_at: new Date(now + 1000).toISOString(),
+        metadata: { user_id: polarUser },
+      },
+    })
+    expect(revokeResp.status).toBe(200)
+
+    const closed = await closedPromise
+    expect(closed.code).toBe(4002)
+    expect(closed.reason).toBe('entitlement_revoked')
+
+    // 2. Apple REFUND closes open WS
+    const appleUser = makeReversibleUserId(401)
+    const appleToken = await createUser(appleUser, 'ws-apple@example.com')
+    const appleUuid = await deriveAppleAppAccountToken(appleUser)
+    expect(
+      (
+        await sendAppleWebhook({
+          notificationType: 'SUBSCRIBED',
+          signedDate: now,
+          originalTransactionId: 'orig_ws_apple',
+          appAccountToken: appleUuid,
+          expiresDate: futureEnd,
+        })
+      ).status,
+    ).toBe(200)
+
+    const appleWsResp = await callWorker(
+      'https://sync.example.com/v1/sync/ws',
+      {
+        headers: {
+          Authorization: `Bearer ${appleToken}`,
+          Upgrade: 'websocket',
+          'X-Rem-Device-Id': 'dev-ws-apple',
+        },
+      },
+      billingEnv,
+    )
+    expect(appleWsResp.status).toBe(101)
+    const appleWs = appleWsResp.webSocket!
+    appleWs.accept()
+    const appleClosedPromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      appleWs.addEventListener('close', (ev) => resolve({ code: ev.code, reason: ev.reason }))
+    })
+
+    const appleRefundResp = await sendAppleWebhook({
+      notificationType: 'REFUND',
+      signedDate: now + 1000,
+      originalTransactionId: 'orig_ws_apple',
+      appAccountToken: appleUuid,
+      expiresDate: futureEnd,
+      revocationDate: now + 1000,
+    })
+    expect(appleRefundResp.status).toBe(200)
+
+    const appleClosed = await appleClosedPromise
+    expect(appleClosed.code).toBe(4002)
+    expect(appleClosed.reason).toBe('entitlement_revoked')
   })
 })
