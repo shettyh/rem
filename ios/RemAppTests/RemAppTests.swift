@@ -226,7 +226,7 @@ final class RemAppTests: XCTestCase {
             selectedRange: NSRange(location: 6, length: 9)
         )
         XCTAssertEqual(wrappedBold.text, "Hello **hash ring** world")
-        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 19, length: 0))
+        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 8, length: 9))
 
         let emptyItalic = MarkdownFormatter.apply(
             .italic,
@@ -5106,20 +5106,8 @@ final class RemAppTests: XCTestCase {
                     phase: String
                 ) throws -> CGRect {
                     let maxToastWidth = min(500, viewport.size.width)
-                    let directMsgFrame: CGRect? =
-                        inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
-                        ?? inspector.firstNode { node in
-                            node.identifier == "rem.toastMessage"
-                                || node.label.localizedCaseInsensitiveContains(toastText)
-                        }?.frameInRoot
-                        ?? inspector.recognizedTextBoxes(
-                            in: image,
-                            usesLanguageCorrection: true,
-                            recognitionLevel: .accurate
-                        ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
-
-                    if let msgFrame = directMsgFrame {
-                        return inspector.enclosingStyledLayerFrame(
+                    func toastFrame(for msgFrame: CGRect) -> CGRect {
+                        inspector.enclosingStyledLayerFrame(
                             containing: msgFrame,
                             minHeight: 28,
                             maxHeight: 84,
@@ -5127,10 +5115,20 @@ final class RemAppTests: XCTestCase {
                         ) ?? msgFrame
                     }
 
+                    if let directMsgFrame = inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
+                        ?? inspector.firstNode(matching: { node in
+                            node.identifier == "rem.toastMessage"
+                                || node.label.localizedCaseInsensitiveContains(toastText)
+                        })?.frameInRoot
+                    {
+                        return toastFrame(for: directMsgFrame)
+                    }
+
                     // Vision full-frame OCR on wide 2388px iPad canvases can drop small 13pt
                     // light-on-dark footnote text inside the toast pill while still detecting "OK"
                     // or the styled toast CALayer. Probe candidate toast regions at native crop
-                    // resolution before falling back to the styled pill enclosing "OK".
+                    // resolution (both accurate and fast passes) before falling back to full-frame
+                    // OCR or the styled pill enclosing "OK".
                     let viewportBounds = CGRect(origin: .zero, size: viewport.size)
                     var candidateRegions: [CGRect] = []
                     let okBox = inspector.firstTextBox(in: textBoxes, matching: {
@@ -5172,20 +5170,34 @@ final class RemAppTests: XCTestCase {
                     }
 
                     for candidate in candidateRegions {
-                        let cropBoxes = inspector.recognizedTextBoxes(
+                        for (level, langCorrection) in [
+                            (VNRequestTextRecognitionLevel.accurate, true),
+                            (VNRequestTextRecognitionLevel.fast, false),
+                        ] {
+                            let cropBoxes = inspector.recognizedTextBoxes(
+                                in: image,
+                                croppedTo: candidate.insetBy(dx: -8, dy: -8),
+                                usesLanguageCorrection: langCorrection,
+                                recognitionLevel: level
+                            )
+                            if let matched = inspector.firstTextBox(in: cropBoxes, containing: toastText) {
+                                return toastFrame(for: matched.frame)
+                            }
+                        }
+                    }
+
+                    if let fallbackMsgFrame = inspector.recognizedTextBoxes(
+                        in: image,
+                        usesLanguageCorrection: false,
+                        recognitionLevel: .fast
+                    ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
+                        ?? inspector.recognizedTextBoxes(
                             in: image,
-                            croppedTo: candidate.insetBy(dx: -8, dy: -8),
                             usesLanguageCorrection: true,
                             recognitionLevel: .accurate
-                        )
-                        if let matched = inspector.firstTextBox(in: cropBoxes, containing: toastText) {
-                            return inspector.enclosingStyledLayerFrame(
-                                containing: matched.frame,
-                                minHeight: 28,
-                                maxHeight: 84,
-                                maxWidth: maxToastWidth
-                            ) ?? matched.frame
-                        }
+                        ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
+                    {
+                        return toastFrame(for: fallbackMsgFrame)
                     }
 
                     if appState.toastMessage == toastText, let okPill, okPill.width >= 160 {

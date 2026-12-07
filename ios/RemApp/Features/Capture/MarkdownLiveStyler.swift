@@ -14,6 +14,19 @@ struct MarkdownEditorTheme {
         let contentSizeCategory: UIContentSizeCategory
         let accessibilityContrast: UIAccessibilityContrast
         let userInterfaceLevel: UIUserInterfaceLevel
+
+        init(
+            basePointSize: CGFloat,
+            baseWeight: UIFont.Weight,
+            traitCollection: UITraitCollection
+        ) {
+            self.basePointSize = basePointSize
+            self.baseWeightRaw = baseWeight.rawValue
+            self.userInterfaceStyle = traitCollection.userInterfaceStyle
+            self.contentSizeCategory = traitCollection.preferredContentSizeCategory
+            self.accessibilityContrast = traitCollection.accessibilityContrast
+            self.userInterfaceLevel = traitCollection.userInterfaceLevel
+        }
     }
 
     let key: Key
@@ -26,6 +39,9 @@ struct MarkdownEditorTheme {
     let h1Font: UIFont
     let h2Font: UIFont
     let h3Font: UIFont
+    let h1ItalicFont: UIFont
+    let h2ItalicFont: UIFont
+    let h3ItalicFont: UIFont
     let codeFont: UIFont
     let codeBoldFont: UIFont
     let mathFont: UIFont
@@ -68,11 +84,8 @@ struct MarkdownEditorTheme {
     ) {
         self.key = Key(
             basePointSize: basePointSize,
-            baseWeightRaw: baseWeight.rawValue,
-            userInterfaceStyle: traitCollection.userInterfaceStyle,
-            contentSizeCategory: traitCollection.preferredContentSizeCategory,
-            accessibilityContrast: traitCollection.accessibilityContrast,
-            userInterfaceLevel: traitCollection.userInterfaceLevel
+            baseWeight: baseWeight,
+            traitCollection: traitCollection
         )
 
         let metrics = UIFontMetrics(forTextStyle: .body)
@@ -85,9 +98,15 @@ struct MarkdownEditorTheme {
         self.italicFont = Self.font(size: scaledSize, weight: baseWeight, italic: true)
         self.boldItalicFont = Self.font(size: scaledSize, weight: baseWeight == .semibold ? .heavy : .bold, italic: true)
 
-        self.h1Font = UIFont.systemFont(ofSize: round(scaledSize * 1.28), weight: .bold)
-        self.h2Font = UIFont.systemFont(ofSize: round(scaledSize * 1.15), weight: .bold)
-        self.h3Font = UIFont.systemFont(ofSize: round(scaledSize * 1.06), weight: .semibold)
+        let h1Size = round(scaledSize * 1.28)
+        let h2Size = round(scaledSize * 1.15)
+        let h3Size = round(scaledSize * 1.06)
+        self.h1Font = UIFont.systemFont(ofSize: h1Size, weight: .bold)
+        self.h2Font = UIFont.systemFont(ofSize: h2Size, weight: .bold)
+        self.h3Font = UIFont.systemFont(ofSize: h3Size, weight: .semibold)
+        self.h1ItalicFont = Self.font(size: h1Size, weight: .bold, italic: true)
+        self.h2ItalicFont = Self.font(size: h2Size, weight: .bold, italic: true)
+        self.h3ItalicFont = Self.font(size: h3Size, weight: .semibold, italic: true)
 
         let codeSize = max(12, round(scaledSize * 0.87))
         self.codeFont = UIFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
@@ -203,26 +222,209 @@ enum MarkdownLiveStyler {
         "None", "True", "False", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE",
     ]
 
+    /// Multi-line block state at a line boundary (fenced code block or display math block).
+    struct BlockState {
+        var openFence: (ch: unichar, count: Int)? = nil
+        var inMathBlock: Bool = false
+
+        var inCodeFence: Bool { openFence != nil }
+    }
+
     /// Computes the minimal UTF-16 range that needs re-styling after an edit at `editedRange`.
     /// Normally this is just the enclosing paragraph(s); if a code fence delimiter (` ``` ` or `~~~`)
-    /// is present or edited, expands cleanly to cover the fence tail so fence parity stays exact.
-    static func dirtyRange(for editedRange: NSRange, in text: NSString) -> NSRange {
+    /// or display math block delimiter (`$$`) is present or was touched prior to the edit, expands
+    /// cleanly to EOF so multi-line block parity stays exact without O(N) full-document scans.
+    static func dirtyRange(
+        for editedRange: NSRange,
+        in text: NSString,
+        previousTextTouchedBlockDelimiter: Bool = false
+    ) -> NSRange {
         let len = text.length
         guard len > 0 else { return NSRange(location: 0, length: 0) }
         let safeLoc = max(0, min(editedRange.location, len))
         let safeLen = max(0, min(editedRange.length, len - safeLoc))
         var range = text.paragraphRange(for: NSRange(location: safeLoc, length: safeLen))
 
-        // If the document contains fenced code blocks and the edited paragraph touches a fence
-        // marker (or could close/open one), restyle from the paragraph start through the end
-        // so fence state stays consistent without ever scanning backwards unnecessarily.
-        if text.contains("```") || text.contains("~~~") {
-            let chunk = text.substring(with: range)
-            if chunk.contains("``") || chunk.contains("~~") {
-                range = NSRange(location: range.location, length: len - range.location)
-            }
+        if previousTextTouchedBlockDelimiter || rangeHasBlockDelimiter(in: text, range: range) {
+            range = NSRange(location: range.location, length: len - range.location)
         }
         return range
+    }
+
+    /// Fast O(range) UTF-16 scan checking whether any line in `range` is a code fence opener/closer
+    /// (` ``` ` or `~~~`) or a display math block delimiter (`$$`).
+    static func rangeHasBlockDelimiter(in ns: NSString, range: NSRange) -> Bool {
+        let totalLen = ns.length
+        guard totalLen > 0, range.length > 0 else { return false }
+        let clampedLoc = max(0, min(range.location, totalLen))
+        let clampedEnd = max(clampedLoc, min(NSMaxRange(range), totalLen))
+        var cursor = clampedLoc
+        while cursor < clampedEnd {
+            let lineRange = ns.lineRange(for: NSRange(location: cursor, length: 0))
+            let contentRange = trimTrailingNewlines(lineRange, in: ns)
+            if lineIsBlockDelimiterCandidate(in: ns, lineRange: contentRange) {
+                return true
+            }
+            let next = NSMaxRange(lineRange)
+            if next <= cursor { break }
+            cursor = next
+        }
+        return false
+    }
+
+    /// Computes the CommonMark code-fence and `$$` math-block state entering `location`.
+    /// Shared by `MarkdownLiveStyler`, `MarkdownFormatter.smartNewlinePatch`, and
+    /// `MarkdownFormatter.activeMarks` so fence rules never diverge.
+    static func blockState(before location: Int, in ns: NSString) -> BlockState {
+        let totalLen = ns.length
+        let clampedTarget = max(0, min(location, totalLen))
+        guard clampedTarget > 0 else { return BlockState() }
+
+        // Fast SIMD prefix pre-check on `[0..<clampedTarget]` only (never scans past target).
+        let prefixRange = NSRange(location: 0, length: clampedTarget)
+        let hasBacktickFence = ns.range(of: "```", options: [], range: prefixRange).location != NSNotFound
+        let hasTildeFence = !hasBacktickFence
+            && ns.range(of: "~~~", options: [], range: prefixRange).location != NSNotFound
+        let hasMathFence = ns.range(of: "$$", options: [], range: prefixRange).location != NSNotFound
+        guard hasBacktickFence || hasTildeFence || hasMathFence else {
+            return BlockState()
+        }
+
+        var state = BlockState()
+        var scan = 0
+        while scan < clampedTarget {
+            let lineRange = ns.lineRange(for: NSRange(location: scan, length: 0))
+            let contentRange = trimTrailingNewlines(lineRange, in: ns)
+            updateBlockState(in: ns, lineRange: contentRange, state: &state)
+            let next = NSMaxRange(lineRange)
+            if next <= scan { break }
+            scan = next
+        }
+        return state
+    }
+
+    /// Returns the UTF-16 length of a leading Bear-style collapsed syntax marker at the start
+    /// of `contentRange` (e.g. `## `, `**`, `*`, `~~`, `` ` ``, `$`, `{{c1::`), or `0` if none.
+    /// Structural visible markers (`- `, `1. `, `> `) return `0`.
+    static func leadingCollapsedMarkerLength(in ns: NSString, contentRange: NSRange) -> Int {
+        guard contentRange.length > 0 else { return 0 }
+        let start = contentRange.location
+        let end = NSMaxRange(contentRange)
+        let firstNonSpace = skipLeadingSpaces(in: ns, range: contentRange)
+        guard firstNonSpace < end else { return 0 }
+        let firstChar = ns.character(at: firstNonSpace)
+
+        // ATX Heading: `# `, `## `, ... `###### `
+        if firstChar == 35 {
+            var hashes = 0
+            var scan = firstNonSpace
+            while scan < end && ns.character(at: scan) == 35 && hashes < 6 {
+                hashes += 1
+                scan += 1
+            }
+            if hashes >= 1 && scan < end && ns.character(at: scan) == 32 {
+                return (scan + 1) - start
+            }
+        }
+
+        // Single-line display math `$$...$$` (with optional leading/trailing spaces)
+        if firstChar == 36 && firstNonSpace + 1 < end && ns.character(at: firstNonSpace + 1) == 36 {
+            let trimmedEnd = trimTrailingSpaces(in: ns, start: firstNonSpace, end: end)
+            if let closeLoc = findSequence(in: ns, from: firstNonSpace + 2, limit: trimmedEnd, first: 36, second: 36),
+               closeLoc == trimmedEnd - 2,
+               closeLoc > firstNonSpace + 2
+            {
+                return (firstNonSpace + 2) - start
+            }
+        }
+
+        // Only inspect inline opening delimiters when the line actually begins at `start`
+        guard firstNonSpace == start else { return 0 }
+
+        // Backslash-paren inline math `\(...\)`
+        if firstChar == 92 && start + 1 < end && ns.character(at: start + 1) == 40 {
+            if findSequence(in: ns, from: start + 2, limit: end, first: 92, second: 41) != nil {
+                return 2
+            }
+        }
+
+        // Inline code `` `...` ``
+        if firstChar == 96 {
+            var tickCount = 0
+            var scan = start
+            while scan < end && ns.character(at: scan) == 96 {
+                tickCount += 1
+                scan += 1
+            }
+            if findExactTicks(in: ns, from: scan, limit: end, count: tickCount) != nil {
+                return tickCount
+            }
+        }
+
+        // Cloze `{{cN::...}}`
+        if firstChar == 123 && start + 5 < end && ns.character(at: start + 1) == 123 {
+            let cChar = ns.character(at: start + 2)
+            if (cChar == 99 || cChar == 67), let cloze = matchCloze(in: ns, from: start, limit: end) {
+                return cloze.openRange.length
+            }
+        }
+
+        // Furigana `{base|reading}`
+        if firstChar == 123, matchFurigana(in: ns, from: start, limit: end) != nil {
+            return 1
+        }
+
+        // Inline math `$...$` or `$$...$$`
+        if firstChar == 36 {
+            let isDouble = (start + 1 < end && ns.character(at: start + 1) == 36)
+            let delimLen = isDouble ? 2 : 1
+            let bodyStart = start + delimLen
+            if bodyStart < end {
+                let closeLoc = isDouble
+                    ? findSequence(in: ns, from: bodyStart, limit: end, first: 36, second: 36)
+                    : findSingleDollarClose(in: ns, from: bodyStart, limit: end)
+                if let closeLoc, closeLoc > bodyStart {
+                    let firstBody = ns.character(at: bodyStart)
+                    let lastBody = ns.character(at: closeLoc - 1)
+                    if isDouble || (firstBody != 32 && lastBody != 32) {
+                        return delimLen
+                    }
+                }
+            }
+        }
+
+        // Non-asset link `[label](url)`
+        if firstChar == 91, let link = matchLink(in: ns, from: start, bracketStart: start, limit: end) {
+            if link.labelRange.length > 0 && !ns.substring(with: link.urlRange).hasPrefix("asset:") {
+                return 1
+            }
+        }
+
+        // Bold+Italic `***...***`, Bold `**...**`, Italic `*...*`
+        if firstChar == 42 {
+            if start + 2 < end && ns.character(at: start + 1) == 42 && ns.character(at: start + 2) == 42 {
+                if let close = findTripleChar(in: ns, from: start + 3, limit: end, ch: 42), close > start + 3 {
+                    return 3
+                }
+            } else if start + 1 < end && ns.character(at: start + 1) == 42 {
+                if let close = findSequence(in: ns, from: start + 2, limit: end, first: 42, second: 42), close > start + 2 {
+                    return 2
+                }
+            } else if start + 1 < end && ns.character(at: start + 1) != 32 {
+                if let close = findSingleDelimiter(in: ns, from: start + 1, limit: end, ch: 42), close > start + 1 {
+                    return 1
+                }
+            }
+        }
+
+        // Strikethrough `~~...~~`
+        if firstChar == 126 && start + 1 < end && ns.character(at: start + 1) == 126 {
+            if let close = findSequence(in: ns, from: start + 2, limit: end, first: 126, second: 126), close > start + 2 {
+                return 2
+            }
+        }
+
+        return 0
     }
 
     /// Styles `targetRange` directly in `storage` (assumed to be inside `beginEditing()`/`endEditing()`
@@ -240,14 +442,31 @@ enum MarkdownLiveStyler {
         theme: MarkdownEditorTheme,
         activeRevealRange: NSRange? = nil
     ) -> NSRange {
+        styleRangeInternal(
+            targetRange,
+            in: storage,
+            theme: theme,
+            activeRevealRange: activeRevealRange,
+            mayHaveBlockDelimiters: true
+        ).styledRange
+    }
+
+    @discardableResult
+    internal static func styleRangeInternal(
+        _ targetRange: NSRange,
+        in storage: NSMutableAttributedString,
+        theme: MarkdownEditorTheme,
+        activeRevealRange: NSRange? = nil,
+        mayHaveBlockDelimiters: Bool
+    ) -> (styledRange: NSRange, sawBlockDelimiter: Bool) {
         let ns = storage.string as NSString
         let totalLen = ns.length
-        guard totalLen > 0 else { return NSRange(location: 0, length: 0) }
+        guard totalLen > 0 else { return (NSRange(location: 0, length: 0), false) }
 
         let safeLoc = max(0, min(targetRange.location, totalLen))
         let safeLen = max(0, min(targetRange.length, totalLen - safeLoc))
         let range = ns.paragraphRange(for: NSRange(location: safeLoc, length: safeLen))
-        guard range.length > 0 else { return range }
+        guard range.length > 0 else { return (range, false) }
 
         let resolvedRevealRange: NSRange?
         if let reveal = activeRevealRange {
@@ -261,19 +480,11 @@ enum MarkdownLiveStyler {
         // 1. Reset base attributes across the target range in one fast pass.
         storage.setAttributes(theme.baseAttributes, range: range)
 
-        // 2. Determine fenced code block state entering `range.location`.
-        var openFence: (ch: unichar, count: Int)? = nil
-        if range.location > 0 && (ns.contains("```") || ns.contains("~~~")) {
-            var scan = 0
-            while scan < range.location {
-                let lineRange = ns.lineRange(for: NSRange(location: scan, length: 0))
-                let contentRange = trimTrailingNewlines(lineRange, in: ns)
-                updateFenceState(in: ns, lineRange: contentRange, openFence: &openFence)
-                let next = NSMaxRange(lineRange)
-                if next <= scan { break }
-                scan = next
-            }
-        }
+        // 2. Determine fenced code block & multi-line math block state entering `range.location`.
+        var state = (range.location > 0 && mayHaveBlockDelimiters)
+            ? blockState(before: range.location, in: ns)
+            : BlockState()
+        var sawBlockDelimiter = state.inCodeFence || state.inMathBlock
 
         // 3. Style line-by-line within `range`.
         let rangeEnd = NSMaxRange(range)
@@ -288,7 +499,8 @@ enum MarkdownLiveStyler {
                 revealLine = false
             }
 
-            if let fence = openFence {
+            if let fence = state.openFence {
+                sawBlockDelimiter = true
                 if isFenceCloser(in: ns, lineRange: contentRange, ch: fence.ch, minCount: fence.count) {
                     storage.addAttributes([
                         .font: theme.markerFont,
@@ -296,7 +508,7 @@ enum MarkdownLiveStyler {
                         .backgroundColor: theme.codeBlockBgColor,
                         .paragraphStyle: theme.codeBlockParagraphStyle,
                     ], range: lineRange)
-                    openFence = nil
+                    state.openFence = nil
                 } else {
                     storage.addAttributes([
                         .font: theme.codeFont,
@@ -306,8 +518,35 @@ enum MarkdownLiveStyler {
                     ], range: lineRange)
                     highlightCodeLine(contentRange, in: ns, storage: storage, theme: theme)
                 }
+            } else if state.inMathBlock {
+                sawBlockDelimiter = true
+                if let closingRange = parseMathBlockCloser(in: ns, lineRange: contentRange) {
+                    let beforeCloseLen = closingRange.location - contentRange.location
+                    if beforeCloseLen > 0 {
+                        storage.addAttributes([
+                            .font: theme.mathFont,
+                            .backgroundColor: theme.mathBgColor,
+                        ], range: NSRange(location: contentRange.location, length: beforeCloseLen))
+                    }
+                    if revealLine {
+                        storage.addAttributes([
+                            .font: theme.markerFont,
+                            .foregroundColor: theme.syntaxColor,
+                            .backgroundColor: theme.mathBgColor,
+                        ], range: closingRange)
+                    } else {
+                        storage.addAttributes(theme.hiddenSyntaxAttributes, range: closingRange)
+                    }
+                    state.inMathBlock = false
+                } else {
+                    storage.addAttributes([
+                        .font: theme.mathFont,
+                        .backgroundColor: theme.mathBgColor,
+                    ], range: lineRange)
+                }
             } else if let opened = parseFenceOpener(in: ns, lineRange: contentRange) {
-                openFence = (opened.ch, opened.count)
+                sawBlockDelimiter = true
+                state.openFence = (opened.ch, opened.count)
                 storage.addAttributes([
                     .font: theme.markerFont,
                     .foregroundColor: theme.syntaxColor,
@@ -316,6 +555,24 @@ enum MarkdownLiveStyler {
                 ], range: lineRange)
                 if opened.infoRange.length > 0 {
                     storage.addAttribute(.foregroundColor, value: theme.accentTextColor, range: opened.infoRange)
+                }
+            } else if let mathOpener = parseMathBlockOpener(in: ns, lineRange: contentRange) {
+                sawBlockDelimiter = true
+                state.inMathBlock = true
+                if revealLine {
+                    storage.addAttributes([
+                        .font: theme.mathFont,
+                        .backgroundColor: theme.mathBgColor,
+                    ], range: contentRange)
+                    storage.addAttributes(theme.visibleSyntaxAttributes, range: mathOpener.delimiterRange)
+                } else {
+                    storage.addAttributes(theme.hiddenSyntaxAttributes, range: mathOpener.delimiterRange)
+                    if mathOpener.remainderRange.length > 0 {
+                        storage.addAttributes([
+                            .font: theme.mathFont,
+                            .backgroundColor: theme.mathBgColor,
+                        ], range: mathOpener.remainderRange)
+                    }
                 }
             } else {
                 styleRegularLine(
@@ -333,7 +590,7 @@ enum MarkdownLiveStyler {
             cursor = next
         }
 
-        return range
+        return (range, sawBlockDelimiter)
     }
 
     // MARK: - Line-Level Styling
@@ -354,56 +611,57 @@ enum MarkdownLiveStyler {
         let firstChar = ns.character(at: firstNonSpace)
         let markerAttrs = revealSyntax ? theme.visibleSyntaxAttributes : theme.hiddenSyntaxAttributes
 
-        // Horizontal rule: ---, ***, ___
+        // Horizontal rule: ---, ***, ___ (requires >= 3 matching markers)
         if trimmedLen >= 3 && (firstChar == 45 || firstChar == 42 || firstChar == 95) { // '-', '*', '_'
             var allSame = true
+            var markerCount = 0
             for i in firstNonSpace..<NSMaxRange(contentRange) {
                 let c = ns.character(at: i)
-                if c != firstChar && c != 32 && c != 9 {
+                if c == firstChar {
+                    markerCount += 1
+                } else if c != 32 && c != 9 {
                     allSame = false
                     break
                 }
             }
-            if allSame {
+            if allSame && markerCount >= 3 {
                 storage.addAttributes(theme.visibleSyntaxAttributes, range: contentRange)
                 return
             }
         }
 
-        // Display math block line `$$...$$` or `$$`
-        if trimmedLen >= 2 && firstChar == 36 && ns.character(at: firstNonSpace + 1) == 36 {
-            let hasClosingDollars: Bool
-            let last2 = NSMaxRange(contentRange) - 2
-            if trimmedLen >= 4 && ns.character(at: last2) == 36 && ns.character(at: last2 + 1) == 36 {
-                hasClosingDollars = true
-            } else {
-                hasClosingDollars = false
-            }
-
-            if revealSyntax {
-                storage.addAttributes([
-                    .font: theme.mathFont,
-                    .backgroundColor: theme.mathBgColor,
-                ], range: contentRange)
-                storage.addAttributes(theme.visibleSyntaxAttributes, range: NSRange(location: firstNonSpace, length: 2))
-                if hasClosingDollars {
-                    storage.addAttributes(theme.visibleSyntaxAttributes, range: NSRange(location: last2, length: 2))
-                }
-            } else {
-                storage.addAttributes(theme.hiddenSyntaxAttributes, range: NSRange(location: firstNonSpace, length: 2))
+        // Single-line display math `$$...$$` (trimming trailing spaces/tabs)
+        if trimmedLen >= 4 && firstChar == 36 && ns.character(at: firstNonSpace + 1) == 36 {
+            let trimmedEnd = trimTrailingSpaces(in: ns, start: firstNonSpace, end: NSMaxRange(contentRange))
+            let trimmedDisplayLen = trimmedEnd - firstNonSpace
+            if trimmedDisplayLen >= 4,
+               let closeLoc = findSequence(in: ns, from: firstNonSpace + 2, limit: trimmedEnd, first: 36, second: 36),
+               closeLoc == trimmedEnd - 2
+            {
+                let openRange = NSRange(location: firstNonSpace, length: 2)
+                let closeRange = NSRange(location: closeLoc, length: 2)
                 let innerStart = firstNonSpace + 2
-                let innerEnd = hasClosingDollars ? last2 : NSMaxRange(contentRange)
-                if innerEnd > innerStart {
+                let innerLen = closeLoc - innerStart
+
+                if revealSyntax {
                     storage.addAttributes([
                         .font: theme.mathFont,
                         .backgroundColor: theme.mathBgColor,
-                    ], range: NSRange(location: innerStart, length: innerEnd - innerStart))
+                    ], range: NSRange(location: firstNonSpace, length: trimmedDisplayLen))
+                    storage.addAttributes(theme.visibleSyntaxAttributes, range: openRange)
+                    storage.addAttributes(theme.visibleSyntaxAttributes, range: closeRange)
+                } else {
+                    storage.addAttributes(theme.hiddenSyntaxAttributes, range: openRange)
+                    if innerLen > 0 {
+                        storage.addAttributes([
+                            .font: theme.mathFont,
+                            .backgroundColor: theme.mathBgColor,
+                        ], range: NSRange(location: innerStart, length: innerLen))
+                    }
+                    storage.addAttributes(theme.hiddenSyntaxAttributes, range: closeRange)
                 }
-                if hasClosingDollars {
-                    storage.addAttributes(theme.hiddenSyntaxAttributes, range: NSRange(location: last2, length: 2))
-                }
+                return
             }
-            return
         }
 
         // ATX Heading: `# `, `## `, `### `
@@ -417,6 +675,7 @@ enum MarkdownLiveStyler {
             }
             if hashes >= 1 && scan < end && ns.character(at: scan) == 32 {
                 let headingFont: UIFont = hashes == 1 ? theme.h1Font : (hashes == 2 ? theme.h2Font : theme.h3Font)
+                let headingItalicFont: UIFont = hashes == 1 ? theme.h1ItalicFont : (hashes == 2 ? theme.h2ItalicFont : theme.h3ItalicFont)
                 storage.addAttributes([
                     .font: headingFont,
                     .paragraphStyle: theme.headingParagraphStyle,
@@ -430,8 +689,9 @@ enum MarkdownLiveStyler {
                         in: ns,
                         storage: storage,
                         theme: theme,
-                        defaultFont: headingFont,
-                        isBoldContext: true,
+                        boldFont: headingFont,
+                        italicFont: headingItalicFont,
+                        boldItalicFont: headingItalicFont,
                         revealSyntax: revealSyntax
                     )
                 }
@@ -459,8 +719,9 @@ enum MarkdownLiveStyler {
                     in: ns,
                     storage: storage,
                     theme: theme,
-                    defaultFont: theme.italicFont,
-                    isBoldContext: false,
+                    boldFont: theme.boldItalicFont,
+                    italicFont: theme.italicFont,
+                    boldItalicFont: theme.boldItalicFont,
                     revealSyntax: revealSyntax
                 )
             }
@@ -485,8 +746,9 @@ enum MarkdownLiveStyler {
                     in: ns,
                     storage: storage,
                     theme: theme,
-                    defaultFont: theme.bodyFont,
-                    isBoldContext: false,
+                    boldFont: theme.boldFont,
+                    italicFont: theme.italicFont,
+                    boldItalicFont: theme.boldItalicFont,
                     revealSyntax: revealSyntax
                 )
             }
@@ -514,8 +776,9 @@ enum MarkdownLiveStyler {
                         in: ns,
                         storage: storage,
                         theme: theme,
-                        defaultFont: theme.bodyFont,
-                        isBoldContext: false,
+                        boldFont: theme.boldFont,
+                        italicFont: theme.italicFont,
+                        boldItalicFont: theme.boldItalicFont,
                         revealSyntax: revealSyntax
                     )
                 }
@@ -529,8 +792,9 @@ enum MarkdownLiveStyler {
             in: ns,
             storage: storage,
             theme: theme,
-            defaultFont: theme.bodyFont,
-            isBoldContext: false,
+            boldFont: theme.boldFont,
+            italicFont: theme.italicFont,
+            boldItalicFont: theme.boldItalicFont,
             revealSyntax: revealSyntax
         )
     }
@@ -542,13 +806,28 @@ enum MarkdownLiveStyler {
         in ns: NSString,
         storage: NSMutableAttributedString,
         theme: MarkdownEditorTheme,
-        defaultFont: UIFont,
-        isBoldContext: Bool,
+        boldFont: UIFont,
+        italicFont: UIFont,
+        boldItalicFont: UIFont,
         revealSyntax: Bool
     ) {
         let end = NSMaxRange(range)
         let markerAttrs = revealSyntax ? theme.visibleSyntaxAttributes : theme.hiddenSyntaxAttributes
         var i = range.location
+
+        // O(L) worst-case memoization state (zero heap allocations on common lines)
+        var noClosingMathParen = false
+        var failedTickMask: UInt64 = 0
+        var failedLargeTickCounts: Set<Int>? = nil
+        var noClosingCloze = false
+        var noDoubleDollarClose = false
+        var cachedSingleDollarClose = -1 // -1 = unknown, Int.max = none left
+        var cachedCloseBracket = -1      // -1 = unknown, Int.max = none left
+        var noClosingParen = false
+        var noTripleStar = false
+        var noDoubleStar = false
+        var noSingleStar = false
+        var noDoubleTilde = false
 
         while i < end {
             let ch = ns.character(at: i)
@@ -558,30 +837,34 @@ enum MarkdownLiveStyler {
                 if i + 1 < end {
                     let next = ns.character(at: i + 1)
                     // Anki inline math `\(...\)`
-                    if next == 40, let close = findSequence(in: ns, from: i + 2, limit: end, first: 92, second: 41) {
-                        let openRange = NSRange(location: i, length: 2)
-                        let innerRange = NSRange(location: i + 2, length: close - (i + 2))
-                        let closeRange = NSRange(location: close, length: 2)
-                        if revealSyntax {
-                            let full = NSRange(location: i, length: (close + 2) - i)
-                            storage.addAttributes([
-                                .font: theme.mathFont,
-                                .backgroundColor: theme.mathBgColor,
-                            ], range: full)
-                            storage.addAttributes(theme.visibleSyntaxAttributes, range: openRange)
-                            storage.addAttributes(theme.visibleSyntaxAttributes, range: closeRange)
-                        } else {
-                            storage.addAttributes(theme.hiddenSyntaxAttributes, range: openRange)
-                            if innerRange.length > 0 {
+                    if next == 40 && !noClosingMathParen {
+                        if let close = findSequence(in: ns, from: i + 2, limit: end, first: 92, second: 41) {
+                            let openRange = NSRange(location: i, length: 2)
+                            let innerRange = NSRange(location: i + 2, length: close - (i + 2))
+                            let closeRange = NSRange(location: close, length: 2)
+                            if revealSyntax {
+                                let full = NSRange(location: i, length: (close + 2) - i)
                                 storage.addAttributes([
                                     .font: theme.mathFont,
                                     .backgroundColor: theme.mathBgColor,
-                                ], range: innerRange)
+                                ], range: full)
+                                storage.addAttributes(theme.visibleSyntaxAttributes, range: openRange)
+                                storage.addAttributes(theme.visibleSyntaxAttributes, range: closeRange)
+                            } else {
+                                storage.addAttributes(theme.hiddenSyntaxAttributes, range: openRange)
+                                if innerRange.length > 0 {
+                                    storage.addAttributes([
+                                        .font: theme.mathFont,
+                                        .backgroundColor: theme.mathBgColor,
+                                    ], range: innerRange)
+                                }
+                                storage.addAttributes(theme.hiddenSyntaxAttributes, range: closeRange)
                             }
-                            storage.addAttributes(theme.hiddenSyntaxAttributes, range: closeRange)
+                            i = close + 2
+                            continue
+                        } else {
+                            noClosingMathParen = true
                         }
-                        i = close + 2
-                        continue
                     }
                     i += 2
                     continue
@@ -598,46 +881,60 @@ enum MarkdownLiveStyler {
                     tickCount += 1
                     scan += 1
                 }
-                if let closeStart = findExactTicks(in: ns, from: scan, limit: end, count: tickCount) {
-                    let closeEnd = closeStart + tickCount
-                    let openRange = NSRange(location: i, length: tickCount)
-                    let innerRange = NSRange(location: scan, length: closeStart - scan)
-                    let closeRange = NSRange(location: closeStart, length: tickCount)
-                    if revealSyntax {
-                        let fullRange = NSRange(location: i, length: closeEnd - i)
-                        storage.addAttributes([
-                            .font: theme.codeFont,
-                            .backgroundColor: theme.codeBgColor,
-                        ], range: fullRange)
-                        storage.addAttribute(.foregroundColor, value: theme.syntaxColor, range: openRange)
-                        storage.addAttribute(.foregroundColor, value: theme.syntaxColor, range: closeRange)
-                    } else {
-                        storage.addAttributes(theme.hiddenSyntaxAttributes, range: openRange)
-                        if innerRange.length > 0 {
+                let alreadyFailed: Bool
+                if tickCount < 64 {
+                    alreadyFailed = (failedTickMask & (1 << UInt64(tickCount))) != 0
+                } else {
+                    alreadyFailed = failedLargeTickCounts?.contains(tickCount) ?? false
+                }
+                if !alreadyFailed {
+                    if let closeStart = findExactTicks(in: ns, from: scan, limit: end, count: tickCount) {
+                        let closeEnd = closeStart + tickCount
+                        let openRange = NSRange(location: i, length: tickCount)
+                        let innerRange = NSRange(location: scan, length: closeStart - scan)
+                        let closeRange = NSRange(location: closeStart, length: tickCount)
+                        if revealSyntax {
+                            let fullRange = NSRange(location: i, length: closeEnd - i)
                             storage.addAttributes([
                                 .font: theme.codeFont,
                                 .backgroundColor: theme.codeBgColor,
-                            ], range: innerRange)
+                            ], range: fullRange)
+                            storage.addAttribute(.foregroundColor, value: theme.syntaxColor, range: openRange)
+                            storage.addAttribute(.foregroundColor, value: theme.syntaxColor, range: closeRange)
+                        } else {
+                            storage.addAttributes(theme.hiddenSyntaxAttributes, range: openRange)
+                            if innerRange.length > 0 {
+                                storage.addAttributes([
+                                    .font: theme.codeFont,
+                                    .backgroundColor: theme.codeBgColor,
+                                ], range: innerRange)
+                            }
+                            storage.addAttributes(theme.hiddenSyntaxAttributes, range: closeRange)
                         }
-                        storage.addAttributes(theme.hiddenSyntaxAttributes, range: closeRange)
+                        i = closeEnd
+                        continue
+                    } else if tickCount < 64 {
+                        failedTickMask |= (1 << UInt64(tickCount))
+                    } else {
+                        if failedLargeTickCounts == nil { failedLargeTickCounts = [] }
+                        failedLargeTickCounts?.insert(tickCount)
                     }
-                    i = closeEnd
-                    continue
                 }
                 i = scan
                 continue
             }
 
             // 2. Cloze deletion: {{c1::answer}} or {{c1::answer::hint}}
-            if ch == 123 && i + 5 < end && ns.character(at: i + 1) == 123 { // '{{'
+            if !noClosingCloze && ch == 123 && i + 5 < end && ns.character(at: i + 1) == 123 { // '{{'
                 let cChar = ns.character(at: i + 2)
                 if cChar == 99 || cChar == 67 { // 'c' or 'C'
-                    if let cloze = matchCloze(in: ns, from: i, limit: end) {
+                    switch matchClozeWithStatus(in: ns, from: i, limit: end) {
+                    case .matched(let cloze):
                         if revealSyntax {
                             storage.addAttribute(.backgroundColor, value: theme.clozeBgColor, range: cloze.fullRange)
                             storage.addAttributes(theme.visibleSyntaxAttributes, range: cloze.openRange)
                             storage.addAttributes([
-                                .font: isBoldContext ? defaultFont : theme.boldFont,
+                                .font: boldFont,
                                 .foregroundColor: theme.accentTextColor,
                             ], range: cloze.answerRange)
                             if let sepRange = cloze.hintSeparatorRange {
@@ -653,7 +950,7 @@ enum MarkdownLiveStyler {
                         } else {
                             storage.addAttributes(theme.hiddenSyntaxAttributes, range: cloze.openRange)
                             storage.addAttributes([
-                                .font: isBoldContext ? defaultFont : theme.boldFont,
+                                .font: boldFont,
                                 .foregroundColor: theme.accentTextColor,
                                 .backgroundColor: theme.clozeBgColor,
                             ], range: cloze.answerRange)
@@ -683,6 +980,10 @@ enum MarkdownLiveStyler {
                         }
                         i = NSMaxRange(cloze.fullRange)
                         continue
+                    case .noCloserAnywhere:
+                        noClosingCloze = true
+                    case .noMatch:
+                        break
                     }
                 }
             }
@@ -720,9 +1021,23 @@ enum MarkdownLiveStyler {
                 let delimLen = isDouble ? 2 : 1
                 let bodyStart = i + delimLen
                 if bodyStart < end {
-                    let closeLoc = isDouble
-                        ? findSequence(in: ns, from: bodyStart, limit: end, first: 36, second: 36)
-                        : findSingleDollarClose(in: ns, from: bodyStart, limit: end)
+                    let closeLoc: Int?
+                    if isDouble {
+                        if noDoubleDollarClose {
+                            closeLoc = nil
+                        } else if let found = findSequence(in: ns, from: bodyStart, limit: end, first: 36, second: 36) {
+                            closeLoc = found
+                        } else {
+                            noDoubleDollarClose = true
+                            closeLoc = nil
+                        }
+                    } else {
+                        if cachedSingleDollarClose < bodyStart {
+                            cachedSingleDollarClose = findSingleDollarClose(in: ns, from: bodyStart, limit: end) ?? Int.max
+                        }
+                        closeLoc = cachedSingleDollarClose < end ? cachedSingleDollarClose : nil
+                    }
+
                     if let closeLoc, closeLoc > bodyStart {
                         let firstBody = ns.character(at: bodyStart)
                         let lastBody = ns.character(at: closeLoc - 1)
@@ -756,11 +1071,18 @@ enum MarkdownLiveStyler {
             }
 
             // 5. Image or Link: ![alt](src) or [label](url)
-            if ch == 33 || ch == 91 { // '!' or '['
+            if (ch == 33 || ch == 91) && !noClosingParen && cachedCloseBracket != Int.max { // '!' or '['
                 let isImage = ch == 33
                 let bracketStart = isImage ? i + 1 : i
                 if bracketStart < end && ns.character(at: bracketStart) == 91,
-                   let link = matchLink(in: ns, from: i, bracketStart: bracketStart, limit: end)
+                   let link = matchLinkCached(
+                       in: ns,
+                       from: i,
+                       bracketStart: bracketStart,
+                       limit: end,
+                       cachedCloseBracket: &cachedCloseBracket,
+                       noClosingParen: &noClosingParen
+                   )
                 {
                     let isAsset = ns.substring(with: link.urlRange).hasPrefix("asset:")
                     if isAsset {
@@ -810,36 +1132,48 @@ enum MarkdownLiveStyler {
             // 6. Bold+Italic `***...***`, Bold `**...**`, Italic `*...*`
             if ch == 42 { // '*'
                 if i + 2 < end && ns.character(at: i + 1) == 42 && ns.character(at: i + 2) == 42 {
-                    if let close = findTripleChar(in: ns, from: i + 3, limit: end, ch: 42), close > i + 3 {
-                        storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 3))
-                        storage.addAttribute(.font, value: theme.boldItalicFont, range: NSRange(location: i + 3, length: close - (i + 3)))
-                        storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 3))
-                        i = close + 3
-                        continue
+                    if !noTripleStar {
+                        if let close = findTripleChar(in: ns, from: i + 3, limit: end, ch: 42), close > i + 3 {
+                            storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 3))
+                            storage.addAttribute(.font, value: boldItalicFont, range: NSRange(location: i + 3, length: close - (i + 3)))
+                            storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 3))
+                            i = close + 3
+                            continue
+                        } else {
+                            noTripleStar = true
+                        }
                     }
                 } else if i + 1 < end && ns.character(at: i + 1) == 42 {
-                    if let close = findSequence(in: ns, from: i + 2, limit: end, first: 42, second: 42), close > i + 2 {
-                        let innerRange = NSRange(location: i + 2, length: close - (i + 2))
-                        storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 2))
-                        storage.addAttribute(.font, value: isBoldContext ? defaultFont : theme.boldFont, range: innerRange)
-                        storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 2))
-                        i = close + 2
-                        continue
+                    if !noDoubleStar {
+                        if let close = findSequence(in: ns, from: i + 2, limit: end, first: 42, second: 42), close > i + 2 {
+                            let innerRange = NSRange(location: i + 2, length: close - (i + 2))
+                            storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 2))
+                            storage.addAttribute(.font, value: boldFont, range: innerRange)
+                            storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 2))
+                            i = close + 2
+                            continue
+                        } else {
+                            noDoubleStar = true
+                        }
                     }
                 } else if i + 1 < end && ns.character(at: i + 1) != 32 {
-                    if let close = findSingleDelimiter(in: ns, from: i + 1, limit: end, ch: 42), close > i + 1 {
-                        let innerRange = NSRange(location: i + 1, length: close - (i + 1))
-                        storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 1))
-                        storage.addAttribute(.font, value: isBoldContext ? theme.boldItalicFont : theme.italicFont, range: innerRange)
-                        storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 1))
-                        i = close + 1
-                        continue
+                    if !noSingleStar {
+                        if let close = findSingleDelimiter(in: ns, from: i + 1, limit: end, ch: 42), close > i + 1 {
+                            let innerRange = NSRange(location: i + 1, length: close - (i + 1))
+                            storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 1))
+                            storage.addAttribute(.font, value: italicFont, range: innerRange)
+                            storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 1))
+                            i = close + 1
+                            continue
+                        } else {
+                            noSingleStar = true
+                        }
                     }
                 }
             }
 
             // 7. Strikethrough `~~...~~`
-            if ch == 126 && i + 1 < end && ns.character(at: i + 1) == 126 { // '~~'
+            if !noDoubleTilde && ch == 126 && i + 1 < end && ns.character(at: i + 1) == 126 { // '~~'
                 if let close = findSequence(in: ns, from: i + 2, limit: end, first: 126, second: 126), close > i + 2 {
                     let innerRange = NSRange(location: i + 2, length: close - (i + 2))
                     storage.addAttributes(markerAttrs, range: NSRange(location: i, length: 2))
@@ -850,6 +1184,8 @@ enum MarkdownLiveStyler {
                     storage.addAttributes(markerAttrs, range: NSRange(location: close, length: 2))
                     i = close + 2
                     continue
+                } else {
+                    noDoubleTilde = true
                 }
             }
 
@@ -940,7 +1276,7 @@ enum MarkdownLiveStyler {
 
     // MARK: - Helper Matchers
 
-    private struct ClozeMatch {
+    internal struct ClozeMatch {
         let fullRange: NSRange
         let openRange: NSRange
         let answerRange: NSRange
@@ -949,7 +1285,20 @@ enum MarkdownLiveStyler {
         let closeRange: NSRange
     }
 
-    private static func matchCloze(in ns: NSString, from start: Int, limit: Int) -> ClozeMatch? {
+    private enum ClozeMatchResult {
+        case matched(ClozeMatch)
+        case noCloserAnywhere
+        case noMatch
+    }
+
+    internal static func matchCloze(in ns: NSString, from start: Int, limit: Int) -> ClozeMatch? {
+        if case .matched(let match) = matchClozeWithStatus(in: ns, from: start, limit: limit) {
+            return match
+        }
+        return nil
+    }
+
+    private static func matchClozeWithStatus(in ns: NSString, from start: Int, limit: Int) -> ClozeMatchResult {
         // Expect `{{c<digits>::...}}`
         var idx = start + 3
         let numStart = idx
@@ -957,13 +1306,14 @@ enum MarkdownLiveStyler {
             idx += 1
         }
         guard idx > numStart, idx + 1 < limit, ns.character(at: idx) == 58, ns.character(at: idx + 1) == 58 else {
-            return nil
+            return .noMatch
         }
         let bodyStart = idx + 2
         let openRange = NSRange(location: start, length: bodyStart - start)
 
         var depth = 0
         var hintSep: Int? = nil
+        var sawAnyDoubleCloseBrace = false
         var j = bodyStart
         while j < limit {
             let c = ns.character(at: j)
@@ -977,30 +1327,33 @@ enum MarkdownLiveStyler {
                 continue
             }
             if c == 125 { // '}'
-                if depth == 0 && j + 1 < limit && ns.character(at: j + 1) == 125 {
-                    let closeRange = NSRange(location: j, length: 2)
-                    let fullRange = NSRange(location: start, length: (j + 2) - start)
-                    if let sep = hintSep {
-                        let sepRange = NSRange(location: sep, length: 2)
-                        let textStart = sep + 2
-                        let textRange = NSRange(location: textStart, length: max(0, j - textStart))
-                        return ClozeMatch(
+                if j + 1 < limit && ns.character(at: j + 1) == 125 {
+                    sawAnyDoubleCloseBrace = true
+                    if depth == 0 {
+                        let closeRange = NSRange(location: j, length: 2)
+                        let fullRange = NSRange(location: start, length: (j + 2) - start)
+                        if let sep = hintSep {
+                            let sepRange = NSRange(location: sep, length: 2)
+                            let textStart = sep + 2
+                            let textRange = NSRange(location: textStart, length: max(0, j - textStart))
+                            return .matched(ClozeMatch(
+                                fullRange: fullRange,
+                                openRange: openRange,
+                                answerRange: NSRange(location: bodyStart, length: sep - bodyStart),
+                                hintSeparatorRange: sepRange,
+                                hintTextRange: textRange,
+                                closeRange: closeRange
+                            ))
+                        }
+                        return .matched(ClozeMatch(
                             fullRange: fullRange,
                             openRange: openRange,
-                            answerRange: NSRange(location: bodyStart, length: sep - bodyStart),
-                            hintSeparatorRange: sepRange,
-                            hintTextRange: textRange,
+                            answerRange: NSRange(location: bodyStart, length: j - bodyStart),
+                            hintSeparatorRange: nil,
+                            hintTextRange: nil,
                             closeRange: closeRange
-                        )
+                        ))
                     }
-                    return ClozeMatch(
-                        fullRange: fullRange,
-                        openRange: openRange,
-                        answerRange: NSRange(location: bodyStart, length: j - bodyStart),
-                        hintSeparatorRange: nil,
-                        hintTextRange: nil,
-                        closeRange: closeRange
-                    )
                 }
                 depth = max(0, depth - 1)
                 j += 1
@@ -1013,7 +1366,7 @@ enum MarkdownLiveStyler {
             }
             j += 1
         }
-        return nil
+        return sawAnyDoubleCloseBrace ? .noMatch : .noCloserAnywhere
     }
 
     private struct FuriganaMatch {
@@ -1051,15 +1404,40 @@ enum MarkdownLiveStyler {
     }
 
     private static func matchLink(in ns: NSString, from start: Int, bracketStart: Int, limit: Int) -> LinkMatch? {
-        var j = bracketStart + 1
-        var closeBracket: Int? = nil
-        while j < limit {
-            let c = ns.character(at: j)
-            if c == 92 && j + 1 < limit { j += 2; continue }
-            if c == 93 { closeBracket = j; break } // ']'
-            j += 1
+        var cachedClose = -1
+        var noParen = false
+        return matchLinkCached(
+            in: ns,
+            from: start,
+            bracketStart: bracketStart,
+            limit: limit,
+            cachedCloseBracket: &cachedClose,
+            noClosingParen: &noParen
+        )
+    }
+
+    private static func matchLinkCached(
+        in ns: NSString,
+        from start: Int,
+        bracketStart: Int,
+        limit: Int,
+        cachedCloseBracket: inout Int,
+        noClosingParen: inout Bool
+    ) -> LinkMatch? {
+        let searchStart = bracketStart + 1
+        if cachedCloseBracket < searchStart {
+            var j = searchStart
+            var found = Int.max
+            while j < limit {
+                let c = ns.character(at: j)
+                if c == 92 && j + 1 < limit { j += 2; continue }
+                if c == 93 { found = j; break } // ']'
+                j += 1
+            }
+            cachedCloseBracket = found
         }
-        guard let cb = closeBracket, cb + 2 < limit, ns.character(at: cb + 1) == 40 else { return nil } // '('
+        let cb = cachedCloseBracket
+        guard cb < limit, cb + 2 < limit, ns.character(at: cb + 1) == 40 else { return nil } // '('
         var k = cb + 2
         while k < limit {
             let c = ns.character(at: k)
@@ -1072,20 +1450,34 @@ enum MarkdownLiveStyler {
             }
             k += 1
         }
+        noClosingParen = true
         return nil
     }
 
-    private static func trimTrailingNewlines(_ range: NSRange, in ns: NSString) -> NSRange {
+    internal static func trimTrailingNewlines(_ range: NSRange, in ns: NSString) -> NSRange {
         var end = NSMaxRange(range)
         while end > range.location {
             let c = ns.character(at: end - 1)
-            if c == 10 || c == 13 {
+            if c == 10 || c == 13 || c == 0x2028 || c == 0x2029 {
                 end -= 1
             } else {
                 break
             }
         }
         return NSRange(location: range.location, length: end - range.location)
+    }
+
+    private static func trimTrailingSpaces(in ns: NSString, start: Int, end: Int) -> Int {
+        var cursor = end
+        while cursor > start {
+            let c = ns.character(at: cursor - 1)
+            if c == 32 || c == 9 {
+                cursor -= 1
+            } else {
+                break
+            }
+        }
+        return cursor
     }
 
     private static func skipLeadingSpaces(in ns: NSString, range: NSRange) -> Int {
@@ -1095,6 +1487,60 @@ enum MarkdownLiveStyler {
             idx += 1
         }
         return idx
+    }
+
+    private static func parseMathBlockOpener(
+        in ns: NSString,
+        lineRange: NSRange
+    ) -> (delimiterRange: NSRange, remainderRange: NSRange)? {
+        let end = NSMaxRange(lineRange)
+        let firstNonSpace = skipLeadingSpaces(in: ns, range: lineRange)
+        guard firstNonSpace + 1 < end,
+              ns.character(at: firstNonSpace) == 36,
+              ns.character(at: firstNonSpace + 1) == 36
+        else {
+            return nil
+        }
+        let bodyStart = firstNonSpace + 2
+        // If there is a closing `$$` on the same line, it is single-line or inline math, not a multi-line opener.
+        if findSequence(in: ns, from: bodyStart, limit: end, first: 36, second: 36) != nil {
+            return nil
+        }
+        return (
+            delimiterRange: NSRange(location: firstNonSpace, length: 2),
+            remainderRange: NSRange(location: bodyStart, length: end - bodyStart)
+        )
+    }
+
+    private static func parseMathBlockCloser(in ns: NSString, lineRange: NSRange) -> NSRange? {
+        let end = NSMaxRange(lineRange)
+        let trimmedEnd = trimTrailingSpaces(in: ns, start: lineRange.location, end: end)
+        guard trimmedEnd - lineRange.location >= 2,
+              ns.character(at: trimmedEnd - 2) == 36,
+              ns.character(at: trimmedEnd - 1) == 36
+        else {
+            return nil
+        }
+        return NSRange(location: trimmedEnd - 2, length: 2)
+    }
+
+    private static func lineIsBlockDelimiterCandidate(in ns: NSString, lineRange: NSRange) -> Bool {
+        guard lineRange.length > 0 else { return false }
+        if parseFenceOpener(in: ns, lineRange: lineRange) != nil { return true }
+        if isFenceCloser(in: ns, lineRange: lineRange, ch: 96, minCount: 3) { return true }
+        if isFenceCloser(in: ns, lineRange: lineRange, ch: 126, minCount: 3) { return true }
+        let start = lineRange.location
+        let end = NSMaxRange(lineRange)
+        if end - start >= 2 {
+            var i = start
+            while i + 1 < end {
+                if ns.character(at: i) == 36 && ns.character(at: i + 1) == 36 {
+                    return true
+                }
+                i += 1
+            }
+        }
+        return false
     }
 
     private static func parseFenceOpener(in ns: NSString, lineRange: NSRange) -> (ch: unichar, count: Int, infoRange: NSRange)? {
@@ -1146,21 +1592,27 @@ enum MarkdownLiveStyler {
         return true
     }
 
-    private static func updateFenceState(
+    private static func updateBlockState(
         in ns: NSString,
         lineRange: NSRange,
-        openFence: inout (ch: unichar, count: Int)?
+        state: inout BlockState
     ) {
-        if let current = openFence {
+        if let current = state.openFence {
             if isFenceCloser(in: ns, lineRange: lineRange, ch: current.ch, minCount: current.count) {
-                openFence = nil
+                state.openFence = nil
+            }
+        } else if state.inMathBlock {
+            if parseMathBlockCloser(in: ns, lineRange: lineRange) != nil {
+                state.inMathBlock = false
             }
         } else if let opened = parseFenceOpener(in: ns, lineRange: lineRange) {
-            openFence = (opened.ch, opened.count)
+            state.openFence = (opened.ch, opened.count)
+        } else if parseMathBlockOpener(in: ns, lineRange: lineRange) != nil {
+            state.inMathBlock = true
         }
     }
 
-    private static func findExactTicks(in ns: NSString, from start: Int, limit: Int, count: Int) -> Int? {
+    internal static func findExactTicks(in ns: NSString, from start: Int, limit: Int, count: Int) -> Int? {
         var i = start
         while i < limit {
             if ns.character(at: i) == 96 {
@@ -1178,7 +1630,7 @@ enum MarkdownLiveStyler {
         return nil
     }
 
-    private static func findSequence(in ns: NSString, from start: Int, limit: Int, first: unichar, second: unichar) -> Int? {
+    internal static func findSequence(in ns: NSString, from start: Int, limit: Int, first: unichar, second: unichar) -> Int? {
         var i = start
         while i + 1 < limit {
             let c = ns.character(at: i)
@@ -1194,7 +1646,7 @@ enum MarkdownLiveStyler {
         return nil
     }
 
-    private static func findTripleChar(in ns: NSString, from start: Int, limit: Int, ch: unichar) -> Int? {
+    internal static func findTripleChar(in ns: NSString, from start: Int, limit: Int, ch: unichar) -> Int? {
         var i = start
         while i + 2 < limit {
             if ns.character(at: i) == 92 { i += 2; continue }
@@ -1206,7 +1658,7 @@ enum MarkdownLiveStyler {
         return nil
     }
 
-    private static func findSingleDelimiter(in ns: NSString, from start: Int, limit: Int, ch: unichar) -> Int? {
+    internal static func findSingleDelimiter(in ns: NSString, from start: Int, limit: Int, ch: unichar) -> Int? {
         var i = start
         while i < limit {
             let c = ns.character(at: i)
@@ -1227,7 +1679,7 @@ enum MarkdownLiveStyler {
         return nil
     }
 
-    private static func findSingleDollarClose(in ns: NSString, from start: Int, limit: Int) -> Int? {
+    internal static func findSingleDollarClose(in ns: NSString, from start: Int, limit: Int) -> Int? {
         var i = start
         while i < limit {
             let c = ns.character(at: i)
@@ -1271,6 +1723,35 @@ final class RemMarkdownTextStorage: NSTextStorage {
         }
     }
 
+    /// Active IME composition flag synced from `PlaceholderTextView` (`setMarkedText`/`unmarkText`).
+    /// While `true`, `processEditing()` skips re-styling so UIKit's marked-text attributes are
+    /// never wiped; transitioning back to `false` immediately flushes deferred paragraph styling.
+    var isComposingMarkedText: Bool = false {
+        didSet {
+            if oldValue && !isComposingMarkedText && markedTextRange == nil {
+                flushDeferredCompositionStylingIfNeeded()
+            }
+        }
+    }
+
+    /// Active IME marked range in UTF-16 offsets (optional direct sync from `PlaceholderTextView`).
+    var markedTextRange: NSRange? = nil {
+        didSet {
+            if oldValue != nil && markedTextRange == nil && !isComposingMarkedText {
+                flushDeferredCompositionStylingIfNeeded()
+            }
+        }
+    }
+
+    private var deferredStyleRange: NSRange? = nil
+    private var deferredStyleToEOF: Bool = false
+    private var pendingEditTouchedBlockDelimiter: Bool = false
+    private var documentMayHaveBlockDelimiters: Bool = false
+
+    private var isIMECompositionActive: Bool {
+        isComposingMarkedText || markedTextRange != nil
+    }
+
     init(theme: MarkdownEditorTheme) {
         self.theme = theme
         super.init()
@@ -1291,8 +1772,48 @@ final class RemMarkdownTextStorage: NSTextStorage {
 
     override func replaceCharacters(in range: NSRange, with str: String) {
         beginEditing()
+
+        // Inspect pre-edit affected paragraph(s) BEFORE mutation so deleting/backspacing/cutting/
+        // undoing a code fence (` ``` ` / `~~~`) or math block (`$$`) expands `dirtyRange` to EOF.
+        let preNS = backingStore.string as NSString
+        if preNS.length > 0 {
+            let clampedLoc = max(0, min(range.location, preNS.length))
+            let clampedLen = max(0, min(range.length, preNS.length - clampedLoc))
+            let preSafe = NSRange(location: clampedLoc, length: clampedLen)
+            var preCheck = preNS.paragraphRange(for: preSafe)
+            // If deletion includes the line terminator, include the following line too (joining lines
+            // can destroy a fence or `$$` on the next line).
+            if clampedLen > 0 && NSMaxRange(preSafe) == NSMaxRange(preCheck) && NSMaxRange(preCheck) < preNS.length {
+                let nextPara = preNS.paragraphRange(for: NSRange(location: NSMaxRange(preCheck), length: 0))
+                preCheck = NSUnionRange(preCheck, nextPara)
+            }
+            if MarkdownLiveStyler.rangeHasBlockDelimiter(in: preNS, range: preCheck) {
+                pendingEditTouchedBlockDelimiter = true
+            }
+        }
+
         backingStore.replaceCharacters(in: range, with: str)
-        edited(.editedCharacters, range: range, changeInLength: (str as NSString).length - range.length)
+
+        let postNS = backingStore.string as NSString
+        let strLen = (str as NSString).length
+        if postNS.length == 0 {
+            documentMayHaveBlockDelimiters = false
+        } else {
+            let clampedLoc = max(0, min(range.location, postNS.length))
+            let clampedLen = max(0, min(strLen, postNS.length - clampedLoc))
+            let postSafe = NSRange(location: clampedLoc, length: clampedLen)
+            var postCheck = postNS.paragraphRange(for: postSafe)
+            if clampedLen > 0 && NSMaxRange(postSafe) == NSMaxRange(postCheck) && NSMaxRange(postCheck) < postNS.length {
+                let nextPara = postNS.paragraphRange(for: NSRange(location: NSMaxRange(postCheck), length: 0))
+                postCheck = NSUnionRange(postCheck, nextPara)
+            }
+            if MarkdownLiveStyler.rangeHasBlockDelimiter(in: postNS, range: postCheck) {
+                pendingEditTouchedBlockDelimiter = true
+                documentMayHaveBlockDelimiters = true
+            }
+        }
+
+        edited(.editedCharacters, range: range, changeInLength: strLen - range.length)
         endEditing()
     }
 
@@ -1307,6 +1828,8 @@ final class RemMarkdownTextStorage: NSTextStorage {
         if editedMask.contains(.editedCharacters) {
             let ns = backingStore.string as NSString
             let totalLen = ns.length
+            let touchedBlockDelimiter = pendingEditTouchedBlockDelimiter
+            pendingEditTouchedBlockDelimiter = false
 
             if let current = activeRevealRange {
                 if totalLen == 0 {
@@ -1334,21 +1857,129 @@ final class RemMarkdownTextStorage: NSTextStorage {
                 }
             }
 
-            if isLiveStylingEnabled && totalLen > 0 {
-                let dirty = MarkdownLiveStyler.dirtyRange(for: editedRange, in: ns)
-                let effectiveReveal: NSRange? = hidesInactiveSyntax
-                    ? activeRevealRange
-                    : NSRange(location: 0, length: totalLen)
-                let styled = MarkdownLiveStyler.styleRange(
-                    dirty,
-                    in: backingStore,
-                    theme: theme,
-                    activeRevealRange: effectiveReveal
+            if totalLen == 0 {
+                deferredStyleRange = nil
+                deferredStyleToEOF = false
+                documentMayHaveBlockDelimiters = false
+            } else if isLiveStylingEnabled {
+                let dirty = MarkdownLiveStyler.dirtyRange(
+                    for: editedRange,
+                    in: ns,
+                    previousTextTouchedBlockDelimiter: touchedBlockDelimiter
                 )
-                edited(.editedAttributes, range: styled, changeInLength: 0)
+                if isIMECompositionActive {
+                    recordDeferredStyleRange(dirty, expandToEOF: touchedBlockDelimiter, totalLen: totalLen)
+                } else {
+                    let effectiveReveal: NSRange? = hidesInactiveSyntax
+                        ? activeRevealRange
+                        : NSRange(location: 0, length: totalLen)
+                    let result = MarkdownLiveStyler.styleRangeInternal(
+                        dirty,
+                        in: backingStore,
+                        theme: theme,
+                        activeRevealRange: effectiveReveal,
+                        mayHaveBlockDelimiters: documentMayHaveBlockDelimiters || touchedBlockDelimiter
+                    )
+                    if result.styledRange.location == 0 && NSMaxRange(result.styledRange) == totalLen {
+                        documentMayHaveBlockDelimiters = result.sawBlockDelimiter
+                    } else if result.sawBlockDelimiter {
+                        documentMayHaveBlockDelimiters = true
+                    }
+                    edited(.editedAttributes, range: result.styledRange, changeInLength: 0)
+                }
             }
         }
         super.processEditing()
+    }
+
+    private func recordDeferredStyleRange(_ dirty: NSRange, expandToEOF: Bool, totalLen: Int) {
+        if expandToEOF {
+            deferredStyleToEOF = true
+        }
+        guard totalLen > 0 else {
+            deferredStyleRange = nil
+            deferredStyleToEOF = false
+            return
+        }
+        if let existing = deferredStyleRange {
+            let delta = changeInLength
+            let editStart = editedRange.location
+            let oldEditLen = max(0, editedRange.length - delta)
+            let oldEditEnd = editStart + oldEditLen
+            var loc = existing.location
+            var end = NSMaxRange(existing)
+            if oldEditEnd <= loc {
+                loc = max(0, loc + delta)
+                end = max(loc, end + delta)
+            } else if editStart < end {
+                loc = min(loc, editStart)
+                end = max(end + delta, NSMaxRange(editedRange))
+            }
+            let clampedLoc = max(0, min(loc, totalLen))
+            let clampedEnd = max(clampedLoc, min(end, totalLen))
+            let adjusted = NSRange(location: clampedLoc, length: clampedEnd - clampedLoc)
+            deferredStyleRange = NSUnionRange(adjusted, dirty)
+        } else {
+            deferredStyleRange = dirty
+        }
+    }
+
+    /// Flushes any paragraph re-styling that was deferred while IME marked text was active.
+    func flushDeferredCompositionStylingIfNeeded() {
+        guard !isIMECompositionActive else { return }
+        guard deferredStyleRange != nil || deferredStyleToEOF else { return }
+        let target = deferredStyleRange
+        let toEOF = deferredStyleToEOF
+        deferredStyleRange = nil
+        deferredStyleToEOF = false
+
+        let ns = backingStore.string as NSString
+        let totalLen = ns.length
+        guard isLiveStylingEnabled, totalLen > 0 else { return }
+
+        let styleTarget: NSRange
+        if let target {
+            let safeLoc = max(0, min(target.location, totalLen))
+            if toEOF {
+                styleTarget = NSRange(location: safeLoc, length: totalLen - safeLoc)
+            } else {
+                let safeLen = max(0, min(target.length, totalLen - safeLoc))
+                styleTarget = NSRange(location: safeLoc, length: safeLen)
+            }
+        } else {
+            styleTarget = NSRange(location: 0, length: totalLen)
+        }
+
+        beginEditing()
+        let effectiveReveal: NSRange? = hidesInactiveSyntax
+            ? activeRevealRange
+            : NSRange(location: 0, length: totalLen)
+        let result = MarkdownLiveStyler.styleRangeInternal(
+            styleTarget,
+            in: backingStore,
+            theme: theme,
+            activeRevealRange: effectiveReveal,
+            mayHaveBlockDelimiters: documentMayHaveBlockDelimiters || toEOF
+        )
+        if result.styledRange.location == 0 && NSMaxRange(result.styledRange) == totalLen {
+            documentMayHaveBlockDelimiters = result.sawBlockDelimiter
+        } else if result.sawBlockDelimiter {
+            documentMayHaveBlockDelimiters = true
+        }
+        if result.styledRange.length > 0 {
+            edited(.editedAttributes, range: result.styledRange, changeInLength: 0)
+        }
+        endEditing()
+    }
+
+    /// Returns `true` if `range` is currently revealed (syntax visible) under Bear-style hiding.
+    func isRangeRevealed(_ range: NSRange) -> Bool {
+        guard hidesInactiveSyntax else { return true }
+        guard let current = activeRevealRange else { return false }
+        if range.length == 0 {
+            return range.location >= current.location && range.location < NSMaxRange(current)
+        }
+        return NSIntersectionRange(current, range).length > 0
     }
 
     /// Incrementally updates the Bear 2–style revealed paragraph range, re-styling ONLY the old
@@ -1356,6 +1987,7 @@ final class RemMarkdownTextStorage: NSTextStorage {
     /// or touching `undoManager`. Returns `true` if `activeRevealRange` changed.
     @discardableResult
     func updateActiveRevealRange(_ nextRange: NSRange?) -> Bool {
+        guard !isIMECompositionActive else { return false }
         let ns = backingStore.string as NSString
         let totalLen = ns.length
 
@@ -1408,14 +2040,15 @@ final class RemMarkdownTextStorage: NSTextStorage {
 
         for target in rangesToStyle {
             beginEditing()
-            let styled = MarkdownLiveStyler.styleRange(
+            let result = MarkdownLiveStyler.styleRangeInternal(
                 target,
                 in: backingStore,
                 theme: theme,
-                activeRevealRange: normalizedNext
+                activeRevealRange: normalizedNext,
+                mayHaveBlockDelimiters: documentMayHaveBlockDelimiters
             )
-            if styled.length > 0 {
-                edited(.editedAttributes, range: styled, changeInLength: 0)
+            if result.styledRange.length > 0 {
+                edited(.editedAttributes, range: result.styledRange, changeInLength: 0)
             }
             endEditing()
         }
@@ -1433,13 +2066,30 @@ final class RemMarkdownTextStorage: NSTextStorage {
     func restyleAll() {
         let ns = backingStore.string as NSString
         let len = ns.length
-        guard len > 0 else { return }
+        guard len > 0 else {
+            documentMayHaveBlockDelimiters = false
+            deferredStyleRange = nil
+            deferredStyleToEOF = false
+            return
+        }
+        if isIMECompositionActive {
+            deferredStyleRange = NSRange(location: 0, length: len)
+            deferredStyleToEOF = true
+            return
+        }
         beginEditing()
         if isLiveStylingEnabled {
             let full = NSRange(location: 0, length: len)
             let effectiveReveal: NSRange? = hidesInactiveSyntax ? activeRevealRange : full
-            MarkdownLiveStyler.styleRange(full, in: backingStore, theme: theme, activeRevealRange: effectiveReveal)
-            edited(.editedAttributes, range: full, changeInLength: 0)
+            let result = MarkdownLiveStyler.styleRangeInternal(
+                full,
+                in: backingStore,
+                theme: theme,
+                activeRevealRange: effectiveReveal,
+                mayHaveBlockDelimiters: true
+            )
+            documentMayHaveBlockDelimiters = result.sawBlockDelimiter
+            edited(.editedAttributes, range: result.styledRange, changeInLength: 0)
         }
         endEditing()
     }

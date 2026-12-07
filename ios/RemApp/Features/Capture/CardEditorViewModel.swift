@@ -14,6 +14,12 @@ enum CardEditorPreviewMode: Equatable {
     case split
 }
 
+enum CardEditorSaveOutcome: Equatable {
+    case dismiss
+    case savedAndReset
+    case failed
+}
+
 /// Focused `@Observable` view model for `QuickCaptureSheet`.
 /// Isolates memoized Markdown/Cloze/Occlusion parsing, dirty-state tracking, deck tag
 /// suggestions, media ingestion, and save/delete workflows from SwiftUI view re-renders.
@@ -21,6 +27,10 @@ enum CardEditorPreviewMode: Equatable {
 @Observable
 final class CardEditorViewModel {
     static let maxMediaUploadBytes = 25 * 1024 * 1024
+
+    private enum AudioLoadError: Error {
+        case exceedsSizeLimit
+    }
 
     let editingCard: CardDto?
     private let initialDeckId: String?
@@ -30,6 +40,7 @@ final class CardEditorViewModel {
         didSet {
             if selectedDeckId != oldValue {
                 deckTagPoolLoadedForDeckId = nil
+                deckTagPool = []
             }
         }
     }
@@ -82,25 +93,37 @@ final class CardEditorViewModel {
     var lastActiveField: CardEditorField = .front
     var pendingMediaTargetField: CardEditorField = .front
     var hasTextSelection: Bool = false
+    var isFormatPanelPresented: Bool = false
 
     // Deck tag suggestions pool
     private(set) var deckTagPool: [String] = []
     @ObservationIgnored private var deckTagPoolLoadedForDeckId: String? = nil
+
+    // Async media task cancellation & session-uploaded orphan tracking
+    @ObservationIgnored private var mediaSessionToken: Int = 0
+    @ObservationIgnored private var activeMediaTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var sessionUploadedAssetHashes: Set<String> = []
+    @ObservationIgnored private var pendingOcclusionUploadHashes: Set<String> = []
+    @ObservationIgnored private var sessionStore: RemStore? = nil
 
     // Imperative TextKit 2 field controllers
     let frontController = MarkdownFieldController()
     let backController = MarkdownFieldController()
 
     // Initial snapshot for dirty-state detection
-    @ObservationIgnored private var baselineDeckId: String = ""
     @ObservationIgnored private var baselineFront: String = ""
     @ObservationIgnored private var baselineBack: String = ""
     @ObservationIgnored private var baselineTags: [String] = []
-    @ObservationIgnored private var didConfigure: Bool = false
+    private(set) var didConfigure: Bool = false
 
-    init(initialDeckId: String?, editingCard: CardDto?) {
+    init(
+        initialDeckId: String?,
+        editingCard: CardDto?,
+        initialShowFormatPanel: Bool = false
+    ) {
         self.initialDeckId = initialDeckId
         self.editingCard = editingCard
+        self.isFormatPanelPresented = initialShowFormatPanel
     }
 
     // MARK: - Computed Properties
@@ -117,6 +140,11 @@ final class CardEditorViewModel {
 
     var canInsertCloze: Bool {
         editingCard == nil || editingCard?.clozeIndex != nil
+    }
+
+    var nextClozeIndex: UInt32 {
+        let highest = clozeIndices.max() ?? 0
+        return highest < UInt32.max ? highest + 1 : UInt32.max
     }
 
     var canSave: Bool {
@@ -141,6 +169,18 @@ final class CardEditorViewModel {
         }
     }
 
+    var effectiveEditorField: CardEditorField? {
+        activeEditorField ?? (isFormatPanelPresented ? lastActiveField : nil)
+    }
+
+    var effectiveController: MarkdownFieldController? {
+        switch effectiveEditorField {
+        case .front: return frontController
+        case .back: return backController
+        case nil: return nil
+        }
+    }
+
     var hasUserTextSelection: Bool {
         activeEditorField != nil
             && hasTextSelection
@@ -151,24 +191,36 @@ final class CardEditorViewModel {
         if let occState = occlusionEditorState {
             return occState.canUndo
         }
-        return activeController?.canUndo ?? false
+        if effectiveEditorField == .front && isOcclusionNote {
+            return false
+        }
+        return effectiveController?.canUndo ?? false
     }
 
     var activeCanRedo: Bool {
         if let occState = occlusionEditorState {
             return occState.canRedo
         }
-        return activeController?.canRedo ?? false
+        if effectiveEditorField == .front && isOcclusionNote {
+            return false
+        }
+        return effectiveController?.canRedo ?? false
     }
 
     var hasUnsavedChanges: Bool {
         guard didConfigure else { return false }
-        let trimmedDraftTag = newTagText.trimmingCharacters(in: CharacterSet(charactersIn: "# \n\t"))
-        if !trimmedDraftTag.isEmpty { return true }
+        let trimmedDraftTag = newTagText.trimmingCharacters(in: CharacterSet(charactersIn: "# \n\t,"))
+        if !trimmedDraftTag.isEmpty && trimmedDraftTag.lowercased() != "leech" {
+            return true
+        }
         if front != baselineFront || back != baselineBack || tags != baselineTags {
             return true
         }
-        if isOcclusionNote, let doc = occlusionDoc, occlusionHeaderText != doc.header {
+        if isOcclusionNote,
+           let doc = occlusionDoc,
+           occlusionHeaderText.trimmingCharacters(in: .whitespacesAndNewlines)
+               != doc.header.trimmingCharacters(in: .whitespacesAndNewlines)
+        {
             return true
         }
         return false
@@ -248,24 +300,34 @@ final class CardEditorViewModel {
                 occlusionHeaderText = doc.header
             }
         } else {
-            selectedDeckId = initialDeckId ?? decks.first?.id ?? ""
+            let initial = initialDeckId?.isEmpty == false ? initialDeckId : nil
+            selectedDeckId = initial ?? decks.first?.id ?? ""
         }
 
         captureBaseline()
     }
 
+    func updateAvailableDecks(_ decks: [DeckDto]) {
+        guard editingCard == nil, selectedDeckId.isEmpty else { return }
+        let initial = initialDeckId?.isEmpty == false ? initialDeckId : nil
+        let candidate = initial ?? decks.first?.id ?? ""
+        if !candidate.isEmpty {
+            selectedDeckId = candidate
+        }
+    }
+
     private func captureBaseline() {
-        baselineDeckId = selectedDeckId
         baselineFront = front
         baselineBack = back
         baselineTags = tags
     }
 
     private func recomputeFrontMetadata() {
-        if front.contains(ImageOcclusionParser.fenceLang) {
+        if front.range(of: ImageOcclusionParser.fenceLang, options: .caseInsensitive) != nil {
             let doc = ImageOcclusionParser.extractDocument(front)
             occlusionDoc = doc
-            occlusionIndices = doc != nil ? ImageOcclusionParser.extractIndices(front) : []
+            let nextIndices = doc != nil ? ImageOcclusionParser.extractIndices(front) : []
+            if occlusionIndices != nextIndices { occlusionIndices = nextIndices }
         } else {
             if occlusionDoc != nil { occlusionDoc = nil }
             if !occlusionIndices.isEmpty { occlusionIndices = [] }
@@ -282,7 +344,6 @@ final class CardEditorViewModel {
     func loadDeckTagPoolIfNeeded(store: RemStore) async {
         let deckId = selectedDeckId
         guard !deckId.isEmpty, deckTagPoolLoadedForDeckId != deckId else { return }
-        deckTagPoolLoadedForDeckId = deckId
         do {
             let cards = try await store.listCards(deckId: deckId)
             var seen = Set<String>()
@@ -297,9 +358,10 @@ final class CardEditorViewModel {
             collected.sort()
             if selectedDeckId == deckId {
                 deckTagPool = collected
+                deckTagPoolLoadedForDeckId = deckId
             }
         } catch {
-            // Non-fatal: suggestions are a progressive enhancement
+            // Non-fatal: suggestions are a progressive enhancement; leave unloaded so retry can succeed.
         }
     }
 
@@ -317,6 +379,7 @@ final class CardEditorViewModel {
             previewMode = (previewMode == .preview) ? .write : .preview
             if previewMode == .preview {
                 previewRevealed = false
+                isFormatPanelPresented = false
             }
         }
     }
@@ -324,6 +387,7 @@ final class CardEditorViewModel {
     func adaptPreviewModeForWidth(isRegularWidth: Bool) {
         if !isRegularWidth && previewMode == .split {
             previewMode = .preview
+            isFormatPanelPresented = false
         } else if isRegularWidth && previewMode == .preview {
             previewMode = .split
         }
@@ -333,6 +397,7 @@ final class CardEditorViewModel {
 
     func applyFormat(_ action: MarkdownFormatAction) {
         let targetField = activeEditorField ?? lastActiveField
+        guard !(targetField == .front && isOcclusionNote) else { return }
         let frontBinding = Binding<String>(
             get: { self.front },
             set: { self.front = $0 }
@@ -349,7 +414,7 @@ final class CardEditorViewModel {
     }
 
     func insertNextCloze(withHint: Bool = false) {
-        let nextIdx = ClozeRenderer.nextIndex(in: front)
+        let nextIdx = nextClozeIndex
         applyFormat(withHint ? .clozeWithHint(index: nextIdx) : .cloze(index: nextIdx))
     }
 
@@ -362,11 +427,14 @@ final class CardEditorViewModel {
             occState.undo()
             return
         }
+        guard let field = effectiveEditorField else { return }
         let frontBinding = Binding<String>(get: { self.front }, set: { self.front = $0 })
         let backBinding = Binding<String>(get: { self.back }, set: { self.back = $0 })
-        if activeEditorField == .front {
+        switch field {
+        case .front:
+            guard !isOcclusionNote else { return }
             frontController.undo(binding: frontBinding)
-        } else if activeEditorField == .back {
+        case .back:
             backController.undo(binding: backBinding)
         }
     }
@@ -376,11 +444,14 @@ final class CardEditorViewModel {
             occState.redo()
             return
         }
+        guard let field = effectiveEditorField else { return }
         let frontBinding = Binding<String>(get: { self.front }, set: { self.front = $0 })
         let backBinding = Binding<String>(get: { self.back }, set: { self.back = $0 })
-        if activeEditorField == .front {
+        switch field {
+        case .front:
+            guard !isOcclusionNote else { return }
             frontController.redo(binding: frontBinding)
-        } else if activeEditorField == .back {
+        case .back:
             backController.redo(binding: backBinding)
         }
     }
@@ -422,34 +493,48 @@ final class CardEditorViewModel {
 
     func openInSheetOcclusion(doc: OcclusionDocument) {
         syncOcclusionHeaderToFront()
+        isFormatPanelPresented = false
+        pendingOcclusionUploadHashes.removeAll()
         occlusionDraftHeader = occlusionHeaderText
         occlusionDraftFooter = doc.footer
         occlusionEditorState = ImageOcclusionEditorState(block: doc.block)
     }
 
-    func cancelOcclusionMaskEditing() {
+    func cancelOcclusionMaskEditing(store: RemStore? = nil) {
         occlusionEditorState = nil
+        guard !pendingOcclusionUploadHashes.isEmpty else { return }
+        let discardedHashes = pendingOcclusionUploadHashes
+        pendingOcclusionUploadHashes.removeAll()
+        let liveUnsavedAttachments = Set(attachedAssetHashes).intersection(sessionUploadedAssetHashes)
+        if liveUnsavedAttachments.isEmpty, let sweepStore = store ?? sessionStore {
+            sessionUploadedAssetHashes.subtract(discardedHashes)
+            Task { _ = try? await sweepStore.sweepOrphanAssets() }
+        }
     }
 
     func commitOcclusionMaskEditing() {
         guard let state = occlusionEditorState else { return }
+        let sanitizedHeader = Self.stripClozeSyntax(from: occlusionDraftHeader)
         front = ImageOcclusionParser.composeDocument(
-            header: occlusionDraftHeader,
+            header: sanitizedHeader,
             block: state.block,
             footer: occlusionDraftFooter,
             syncAltFromHeader: true
         )
-        occlusionHeaderText = occlusionDraftHeader
-        if let hash = state.block.assetHash, !attachedAssetHashes.contains(hash) {
-            attachedAssetHashes.append(hash)
-        }
+        occlusionHeaderText = sanitizedHeader
+        reconcileAttachedAssetHashes(including: state.block.assetHash)
+        pendingOcclusionUploadHashes.removeAll()
         occlusionEditorState = nil
     }
 
     func syncOcclusionHeaderToFront() {
         guard let doc = occlusionDoc else { return }
+        let sanitizedHeader = Self.stripClozeSyntax(from: occlusionHeaderText)
+        if sanitizedHeader != occlusionHeaderText {
+            occlusionHeaderText = sanitizedHeader
+        }
         let updated = ImageOcclusionParser.composeDocument(
-            header: occlusionHeaderText,
+            header: sanitizedHeader,
             block: doc.block,
             footer: doc.footer,
             syncAltFromHeader: true
@@ -460,18 +545,20 @@ final class CardEditorViewModel {
     }
 
     func switchOcclusionDraftToTextCard(block: OcclusionBlock) {
-        let parts = [occlusionDraftHeader, "![](\(block.image))", occlusionDraftFooter]
+        let sanitizedHeader = Self.stripClozeSyntax(from: occlusionDraftHeader)
+        let parts = [sanitizedHeader, "![](\(block.image))", occlusionDraftFooter]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         front = parts.joined(separator: "\n\n")
-        if let hash = block.assetHash, !attachedAssetHashes.contains(hash) {
-            attachedAssetHashes.append(hash)
-        }
+        reconcileAttachedAssetHashes(including: block.assetHash)
+        pendingOcclusionUploadHashes.removeAll()
         occlusionHeaderText = ""
         occlusionEditorState = nil
     }
 
     func promoteAttachedPhotoToOcclusion(hash: String, appState: AppState) {
         guard !isEditing, !isOcclusionNote else { return }
+        isFormatPanelPresented = false
+        pendingOcclusionUploadHashes.removeAll()
         let withoutPromoted = MarkdownFormatter.removeAssetReference(hash: hash, from: front)
         let hadCloze = !ClozeRenderer.extractIndices(withoutPromoted).isEmpty
         let cleanHeader = Self.stripClozeSyntax(from: withoutPromoted)
@@ -483,6 +570,21 @@ final class CardEditorViewModel {
         )
         if hadCloze {
             appState.showToast("Cloze tags flattened for Image Occlusion")
+        }
+    }
+
+    private func reconcileAttachedAssetHashes(including extraHash: String? = nil) {
+        var updated = attachedAssetHashes
+        if let extraHash, !updated.contains(extraHash) {
+            updated.append(extraHash)
+        }
+        updated.removeAll { hash in
+            if hash == extraHash { return false }
+            let token = "asset:\(hash)"
+            return !front.contains(token) && !back.contains(token)
+        }
+        if attachedAssetHashes != updated {
+            attachedAssetHashes = updated
         }
     }
 
@@ -502,98 +604,249 @@ final class CardEditorViewModel {
 
     // MARK: - Media Ingestion (Photo, Occlusion, Audio)
 
+    func cancelPendingMediaTasks() {
+        mediaSessionToken &+= 1
+        let tasks = activeMediaTasks.values
+        activeMediaTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    func cleanupSessionAssetsOnDiscard(store: RemStore) async {
+        cancelPendingMediaTasks()
+        guard !sessionUploadedAssetHashes.isEmpty else { return }
+        sessionUploadedAssetHashes.removeAll()
+        pendingOcclusionUploadHashes.removeAll()
+        _ = try? await store.sweepOrphanAssets()
+    }
+
+    private func runTrackedMediaTask(
+        _ operation: @escaping @MainActor @Sendable (Int) async -> Void
+    ) async {
+        let token = mediaSessionToken
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.activeMediaTasks.removeValue(forKey: id) }
+            await operation(token)
+        }
+        activeMediaTasks[id] = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func sweepOrTrackOrphanedUpload(hash: String, store: RemStore) async {
+        let liveUnsavedAttachments = Set(attachedAssetHashes).intersection(sessionUploadedAssetHashes)
+        if liveUnsavedAttachments.isEmpty {
+            _ = try? await store.sweepOrphanAssets()
+        } else {
+            sessionUploadedAssetHashes.insert(hash)
+        }
+    }
+
+    private nonisolated static func readAudioDataOffMainActor(
+        from url: URL,
+        maxBytes: Int
+    ) async throws -> Data {
+        let readTask = Task.detached(priority: .userInitiated) { () throws -> Data in
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            try Task.checkCancellation()
+            if let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               fileSize > maxBytes
+            {
+                throw AudioLoadError.exceedsSizeLimit
+            }
+            try Task.checkCancellation()
+            let data = try Data(contentsOf: url)
+            guard data.count <= maxBytes else {
+                throw AudioLoadError.exceedsSizeLimit
+            }
+            return data
+        }
+        return try await withTaskCancellationHandler {
+            try await readTask.value
+        } onCancel: {
+            readTask.cancel()
+        }
+    }
+
     func attachPhoto(_ item: PhotosPickerItem, appState: AppState) async {
-        defer { selectedPhotoItem = nil }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { return }
-            guard data.count <= Self.maxMediaUploadBytes else {
-                appState.showToast("Image exceeds the 25 MB upload limit")
+        await runTrackedMediaTask { [weak self] token in
+            guard let self else { return }
+            defer { self.selectedPhotoItem = nil }
+            do {
+                let loaded = try await item.loadTransferable(type: Data.self)
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                guard let data = loaded else {
+                    appState.showToast("Could not load selected photo")
+                    return
+                }
+                guard data.count <= Self.maxMediaUploadBytes else {
+                    appState.showToast("Image exceeds the 25 MB upload limit")
+                    return
+                }
+                let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
+                let hash = try await appState.store.putAsset(mime: mime, bytes: data)
+                self.sessionStore = appState.store
+                guard !Task.isCancelled, self.mediaSessionToken == token else {
+                    await self.sweepOrTrackOrphanedUpload(hash: hash, store: appState.store)
+                    return
+                }
+                self.sessionUploadedAssetHashes.insert(hash)
+                if !self.attachedAssetHashes.contains(hash) {
+                    self.attachedAssetHashes.append(hash)
+                }
+                self.insertMarkdownAtTargetField("\n![](asset:\(hash))\n")
+                appState.showToast("Photo attached")
+            } catch is CancellationError {
                 return
+            } catch {
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                appState.showToast("Could not attach photo: \(error.remDisplayMessage)")
             }
-            let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
-            let hash = try await appState.store.putAsset(mime: mime, bytes: data)
-            if !attachedAssetHashes.contains(hash) {
-                attachedAssetHashes.append(hash)
-            }
-            insertMarkdownAtTargetField("\n![](asset:\(hash))\n")
-            appState.showToast("Photo attached")
-        } catch {
-            appState.showToast("Could not attach photo: \(error.remDisplayMessage)")
         }
     }
 
     func attachAudio(from url: URL, appState: AppState) async {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        do {
-            let data = try Data(contentsOf: url)
-            guard data.count <= Self.maxMediaUploadBytes else {
+        await runTrackedMediaTask { [weak self] token in
+            guard let self else { return }
+            do {
+                let data = try await Self.readAudioDataOffMainActor(
+                    from: url,
+                    maxBytes: Self.maxMediaUploadBytes
+                )
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                guard data.count <= Self.maxMediaUploadBytes else {
+                    appState.showToast("Audio file exceeds the 25 MB upload limit")
+                    return
+                }
+                let mime = Self.resolveAudioMime(for: url)
+                let hash = try await appState.store.putAsset(mime: mime, bytes: data)
+                self.sessionStore = appState.store
+                guard !Task.isCancelled, self.mediaSessionToken == token else {
+                    await self.sweepOrTrackOrphanedUpload(hash: hash, store: appState.store)
+                    return
+                }
+                self.sessionUploadedAssetHashes.insert(hash)
+                if !self.attachedAssetHashes.contains(hash) {
+                    self.attachedAssetHashes.append(hash)
+                }
+                let cleanLabel = url.lastPathComponent
+                    .replacingOccurrences(of: "[", with: "")
+                    .replacingOccurrences(of: "]", with: "")
+                    .replacingOccurrences(of: "(", with: "")
+                    .replacingOccurrences(of: ")", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = cleanLabel.isEmpty ? "Audio" : cleanLabel
+                self.insertMarkdownAtTargetField("\n[Audio: \(label)](asset:\(hash))\n")
+                appState.showToast("Audio attached")
+            } catch AudioLoadError.exceedsSizeLimit {
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
                 appState.showToast("Audio file exceeds the 25 MB upload limit")
+            } catch is CancellationError {
                 return
+            } catch {
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                appState.showToast("Could not attach audio: \(error.remDisplayMessage)")
             }
-            let mime = Self.resolveAudioMime(for: url)
-            let hash = try await appState.store.putAsset(mime: mime, bytes: data)
-            if !attachedAssetHashes.contains(hash) {
-                attachedAssetHashes.append(hash)
-            }
-            let cleanLabel = url.lastPathComponent
-                .replacingOccurrences(of: "[", with: "")
-                .replacingOccurrences(of: "]", with: "")
-                .replacingOccurrences(of: "(", with: "")
-                .replacingOccurrences(of: ")", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = cleanLabel.isEmpty ? "Audio" : cleanLabel
-            insertMarkdownAtTargetField("\n[Audio: \(label)](asset:\(hash))\n")
-            appState.showToast("Audio attached")
-        } catch {
-            appState.showToast("Could not attach audio: \(error.remDisplayMessage)")
         }
     }
 
     func startOcclusionFromPhoto(_ item: PhotosPickerItem, appState: AppState) async {
-        defer { occlusionPhotoItem = nil }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { return }
-            guard data.count <= Self.maxMediaUploadBytes else {
-                appState.showToast("Image exceeds the 25 MB upload limit")
+        await runTrackedMediaTask { [weak self] token in
+            guard let self else { return }
+            defer { self.occlusionPhotoItem = nil }
+            do {
+                let loaded = try await item.loadTransferable(type: Data.self)
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                guard let data = loaded else {
+                    appState.showToast("Could not load selected photo")
+                    return
+                }
+                guard data.count <= Self.maxMediaUploadBytes else {
+                    appState.showToast("Image exceeds the 25 MB upload limit")
+                    return
+                }
+                let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
+                let hash = try await appState.store.putAsset(mime: mime, bytes: data)
+                self.sessionStore = appState.store
+                guard !Task.isCancelled, self.mediaSessionToken == token else {
+                    await self.sweepOrTrackOrphanedUpload(hash: hash, store: appState.store)
+                    return
+                }
+                self.sessionUploadedAssetHashes.insert(hash)
+                self.pendingOcclusionUploadHashes.insert(hash)
+                self.isFormatPanelPresented = false
+                let strippedImages = self.front
+                    .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+                let plainTitle = Self.stripClozeSyntax(from: strippedImages)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                self.occlusionDraftHeader = plainTitle
+                self.occlusionDraftFooter = ""
+                self.occlusionEditorState = ImageOcclusionEditorState(
+                    block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: [])
+                )
+            } catch is CancellationError {
                 return
+            } catch {
+                guard !Task.isCancelled, self.mediaSessionToken == token else { return }
+                appState.showToast("Could not load photo: \(error.remDisplayMessage)")
             }
-            let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
-            let hash = try await appState.store.putAsset(mime: mime, bytes: data)
-            let strippedImages = front
-                .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
-            let plainTitle = Self.stripClozeSyntax(from: strippedImages)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            occlusionDraftHeader = plainTitle
-            occlusionDraftFooter = ""
-            occlusionEditorState = ImageOcclusionEditorState(
-                block: OcclusionBlock(v: 1, image: "asset:\(hash)", mode: .hideAll, masks: [])
-            )
-        } catch {
-            appState.showToast("Could not load photo: \(error.remDisplayMessage)")
         }
     }
 
     func replaceOcclusionPhoto(_ item: PhotosPickerItem, appState: AppState) async {
-        defer { replaceOcclusionPhotoItem = nil }
-        guard let state = occlusionEditorState else { return }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { return }
-            guard data.count <= Self.maxMediaUploadBytes else {
-                appState.showToast("Image exceeds the 25 MB upload limit")
+        guard let state = occlusionEditorState else {
+            replaceOcclusionPhotoItem = nil
+            return
+        }
+        await runTrackedMediaTask { [weak self] token in
+            guard let self else { return }
+            defer { self.replaceOcclusionPhotoItem = nil }
+            do {
+                let loaded = try await item.loadTransferable(type: Data.self)
+                guard !Task.isCancelled,
+                      self.mediaSessionToken == token,
+                      self.occlusionEditorState === state
+                else { return }
+                guard let data = loaded else {
+                    appState.showToast("Could not load selected photo")
+                    return
+                }
+                guard data.count <= Self.maxMediaUploadBytes else {
+                    appState.showToast("Image exceeds the 25 MB upload limit")
+                    return
+                }
+                let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
+                let hash = try await appState.store.putAsset(mime: mime, bytes: data)
+                self.sessionStore = appState.store
+                guard !Task.isCancelled,
+                      self.mediaSessionToken == token,
+                      self.occlusionEditorState === state
+                else {
+                    await self.sweepOrTrackOrphanedUpload(hash: hash, store: appState.store)
+                    return
+                }
+                self.sessionUploadedAssetHashes.insert(hash)
+                self.pendingOcclusionUploadHashes.insert(hash)
+                state.replaceImage(hash: hash)
+                appState.showToast("Diagram photo replaced")
+            } catch is CancellationError {
                 return
+            } catch {
+                guard !Task.isCancelled,
+                      self.mediaSessionToken == token,
+                      self.occlusionEditorState === state
+                else { return }
+                appState.showToast("Could not replace photo: \(error.remDisplayMessage)")
             }
-            let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
-            let hash = try await appState.store.putAsset(mime: mime, bytes: data)
-            state.replaceImage(hash: hash)
-            if !attachedAssetHashes.contains(hash) {
-                attachedAssetHashes.append(hash)
-            }
-            appState.showToast("Diagram photo replaced")
-        } catch {
-            appState.showToast("Could not replace photo: \(error.remDisplayMessage)")
         }
     }
 
@@ -636,14 +889,15 @@ final class CardEditorViewModel {
 
     // MARK: - Persistence (Save, Save & Add Another, Suspend, Delete)
 
-    /// Returns `true` when the sheet should dismiss after saving, `false` when staying open
-    /// (for "Save & Add Another" or on error).
+    /// Saves the active card and reports whether the sheet should `.dismiss`, reset for another
+    /// card (`.savedAndReset`), or stay open after a failure (`.failed`).
     func save(
         addAnother: Bool = false,
         appState: AppState,
         onSaved: (() -> Void)?
-    ) async -> Bool {
-        guard canSave else { return false }
+    ) async -> CardEditorSaveOutcome {
+        guard canSave else { return .failed }
+        cancelPendingMediaTasks()
         syncOcclusionHeaderToFront()
         commitTagDraft()
         isSaving = true
@@ -671,15 +925,17 @@ final class CardEditorViewModel {
                         front: front,
                         back: back,
                         tags: tags,
-                        suspended: suspended
+                        suspended: nil
                     )
                     await appState.refreshAll()
                     onSaved?()
                     appState.showToast("Card updated")
                 }
+                sessionUploadedAssetHashes.removeAll()
+                pendingOcclusionUploadHashes.removeAll()
                 _ = try? await appState.store.sweepOrphanAssets()
                 Task { await appState.syncNow(silent: true) }
-                return true
+                return .dismiss
             } else {
                 let created = try await appState.store.createCardOrCloze(
                     deckId: selectedDeckId,
@@ -689,10 +945,13 @@ final class CardEditorViewModel {
                 )
                 await appState.refreshAll()
                 onSaved?()
+                sessionUploadedAssetHashes.removeAll()
+                pendingOcclusionUploadHashes.removeAll()
                 _ = try? await appState.store.sweepOrphanAssets()
                 Task { await appState.syncNow(silent: true) }
 
                 if addAnother {
+                    cancelPendingMediaTasks()
                     sessionSavedCount += max(1, created.count)
                     front = ""
                     back = ""
@@ -700,17 +959,27 @@ final class CardEditorViewModel {
                     newTagText = ""
                     attachedAssetHashes = []
                     occlusionHeaderText = ""
+                    occlusionDraftHeader = ""
+                    occlusionDraftFooter = ""
+                    occlusionEditorState = nil
                     previewSelectedIndex = nil
                     previewRevealed = false
+                    hasTextSelection = false
+                    isFormatPanelPresented = false
+                    lastActiveField = .front
                     if previewMode == .preview {
                         previewMode = .write
                     }
+                    frontController.resetForNewDocument()
+                    backController.resetForNewDocument()
+                    sessionUploadedAssetHashes.removeAll()
+                    pendingOcclusionUploadHashes.removeAll()
                     captureBaseline()
                     deckTagPoolLoadedForDeckId = nil
                     let savedWord = created.count > 1 ? "\(created.count) cards saved" : "Card saved"
                     appState.showToast("\(savedWord) · ready for next")
                     Task { await loadDeckTagPoolIfNeeded(store: appState.store) }
-                    return false
+                    return .savedAndReset
                 } else {
                     if created.count > 1 {
                         let kindWord = isOcclusionNote ? "occlusion" : "cloze"
@@ -722,12 +991,12 @@ final class CardEditorViewModel {
                     } else {
                         appState.showToast(isCloud ? "Card saved · syncing" : "Card saved")
                     }
-                    return true
+                    return .dismiss
                 }
             }
         } catch {
             appState.showToast(error.remDisplayMessage)
-            return false
+            return .failed
         }
     }
 
@@ -755,9 +1024,14 @@ final class CardEditorViewModel {
     }
 
     func deleteCard(appState: AppState, onSaved: (() -> Void)?) async -> Bool {
-        guard let existing = editingCard else { return false }
+        guard let existing = editingCard, !isSaving else { return false }
+        cancelPendingMediaTasks()
+        isSaving = true
+        defer { isSaving = false }
         do {
             try await appState.store.deleteCard(id: existing.id)
+            sessionUploadedAssetHashes.removeAll()
+            pendingOcclusionUploadHashes.removeAll()
             _ = try? await appState.store.sweepOrphanAssets()
             await appState.refreshAll()
             onSaved?()
