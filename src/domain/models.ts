@@ -10,6 +10,7 @@ export interface Deck {
   createdAt: number
   updatedAt: number
   color: string
+  icon?: string
   schedulerKind: SchedulerKind
   settings: DeckSettings
 }
@@ -148,6 +149,7 @@ export interface CardSearchHit {
   card: Card
   deckName: string
   deckColor: string
+  deckIcon?: string
 }
 
 export interface CollectionStatsDaily {
@@ -160,6 +162,7 @@ export interface CollectionStatsDeck {
   deckId: ID
   deckName: string
   deckColor: string
+  deckIcon?: string
   reviews: number
   recallRate: number
 }
@@ -168,6 +171,7 @@ export interface DeckTodaySummary {
   id: ID
   name: string
   color: string
+  icon?: string
   totalCards: number
   dueCount: number
   newDueCount: number

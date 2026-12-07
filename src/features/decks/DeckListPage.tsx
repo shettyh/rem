@@ -11,6 +11,8 @@ import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { DeckEmojiPicker } from '../../ui/DeckEmojiPicker'
+import { DeckIcon } from '../../ui/DeckIcon'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { loadDueOverview, type DeckOverview } from '../review/dueOverview'
@@ -62,6 +64,7 @@ export function DeckListPage() {
   const importTriggerRef = useRef<HTMLButtonElement>(null)
   const deckImport = useDeckImport(storage)
   const [name, setName] = useState('')
+  const [icon, setIcon] = useState<string | null>(null)
   const [deckError, setDeckError] = useState<string | null>(null)
   const [importMenuOpen, setImportMenuOpen] = useState(false)
   const [importMenuUpward, setImportMenuUpward] = useState(false)
@@ -208,8 +211,9 @@ export function DeckListPage() {
     const trimmed = name.trim()
     if (!trimmed) return
     try {
-      await storage.createDeck(trimmed)
+      await storage.createDeck(trimmed, icon ?? undefined)
       setName('')
+      setIcon(null)
       setDeckError(null)
       deckImport.clearFeedback()
     } catch (err) {
@@ -361,17 +365,11 @@ export function DeckListPage() {
                           ))}
                         {deck ? (
                           <Link to={`/decks/${deck.id}`} className="deck-list-link">
-                            {hasAnyNested &&
-                              (isFolderLike ? (
-                                <svg className="deck-icon deck-list-icon deck-folder-icon" viewBox="0 0 16 16" aria-hidden="true">
-                                  <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6a1.5 1.5 0 0 1 1.15.54l.65.78a1 1 0 0 0 .77.36h3.83A1.5 1.5 0 0 1 14 6.18v5.32A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-                                </svg>
-                              ) : (
-                                <svg className="deck-icon deck-list-icon" viewBox="0 0 16 16" aria-hidden="true">
-                                  <rect x="2.5" y="3.5" width="10" height="8" rx="1.5" />
-                                  <path d="M4.5 1.5h7a2 2 0 0 1 2 2v6" />
-                                </svg>
-                              ))}
+                            <DeckIcon
+                              icon={deck.icon}
+                              folder={isFolderLike}
+                              className="deck-list-icon"
+                            />
                             <span className="deck-list-name">{node.label}</span>
                             {meta}
                           </Link>
@@ -382,9 +380,7 @@ export function DeckListPage() {
                             aria-expanded={!isCollapsed}
                             onClick={() => toggleDeckPath(node.path)}
                           >
-                            <svg className="deck-icon deck-list-icon deck-folder-icon" viewBox="0 0 16 16" aria-hidden="true">
-                              <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6a1.5 1.5 0 0 1 1.15.54l.65.78a1 1 0 0 0 .77.36h3.83A1.5 1.5 0 0 1 14 6.18v5.32A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-                            </svg>
+                            <DeckIcon folder className="deck-list-icon" />
                             <span className="deck-list-name">{node.label}</span>
                             {meta}
                           </button>
@@ -435,6 +431,14 @@ export function DeckListPage() {
           )}
 
           <form className="add-row" onSubmit={addDeck}>
+            <DeckEmojiPicker
+              value={icon ?? undefined}
+              size="md"
+              onChange={(nextIcon) => {
+                setIcon(nextIcon)
+                setDeckError(null)
+              }}
+            />
             <input
               ref={newDeckRef}
               className="text-input"

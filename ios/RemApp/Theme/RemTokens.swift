@@ -58,18 +58,6 @@ enum RemColor {
         "#6f6965"
     ]
 
-    static func deckColorAccessibilityName(for hex: String) -> String {
-        switch hex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "#5a47e8", "#5e6ad2": return "Indigo"
-        case "#1e9b5e": return "Green"
-        case "#d97914", "#d97757": return "Orange"
-        case "#dc2a2f": return "Red"
-        case "#3ba0e8", "#2f6fed": return "Blue"
-        case "#6f6965": return "Warm Gray"
-        default: return "Custom color"
-        }
-    }
-
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         dynamic(light: UIColor(hex: light), dark: UIColor(hex: dark))
     }

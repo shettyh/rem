@@ -98,6 +98,25 @@ const scenarios: { name: string; run: () => Promise<void> }[] = [
     },
   },
   {
+    name: 'deck-list-emoji',
+    run: async () => {
+      localStorage.removeItem('rem:recent-deck-emojis')
+      localStorage.removeItem('rem:collapsed-deck-paths')
+      const storage = freshStorage()
+      const rust = await storage.createDeck('Rust', '🦀')
+      const jp = await storage.createDeck('Japanese', '🇯🇵')
+      const history = await storage.createDeck('History')
+      await storage.createCard(rust.id, 'What does Pin<P> guarantee?', 'The pointee cannot move in memory.')
+      await storage.createCard(jp.id, '{勉強|べんきょう}', 'Study')
+      const reviewed = await storage.createCard(history.id, 'Year of the Magna Carta?', '1215.')
+      await pushToFuture(storage, reviewed.id)
+      await renderRoute({ storage, entry: '/', path: '/', element: <DeckListPage /> })
+      await expect.element(page.getByLabelText('Review summary')).toBeVisible()
+      await page.getByRole('button', { name: 'Choose deck icon' }).click()
+      await expect.element(page.getByRole('dialog', { name: 'Choose deck icon' })).toBeVisible()
+    },
+  },
+  {
     name: 'deck-list-empty',
     run: async () => {
       const storage = freshStorage()

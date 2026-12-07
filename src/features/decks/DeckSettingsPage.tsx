@@ -5,6 +5,7 @@ import { useStorageQuery } from '../../data/useStorageQuery'
 import type { Storage } from '../../data/Storage'
 import type { Deck, DeckSettings } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { DeckEmojiPicker } from '../../ui/DeckEmojiPicker'
 import { PageHeader } from '../../ui/PageHeader'
 import { Stepper } from '../../ui/Stepper'
 import { SegToggle } from '../../ui/SegToggle'
@@ -41,6 +42,10 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const navigate = useNavigate()
   const location = useLocation()
   const [name, setName] = useState(deck.name)
+  const [icon, setIcon] = useState<string | undefined>(deck.icon)
+  const iconSaveSeqRef = useRef(0)
+  const iconInFlightRef = useRef(0)
+  const persistedIconRef = useRef<string | undefined>(deck.icon)
   const [nameError, setNameError] = useState<string | null>(null)
   const [settings, setSettings] = useState<DeckSettings>(deck.settings)
   const settingsRef = useRef<DeckSettings>(deck.settings)
@@ -67,6 +72,13 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
   const canOptimize = hasDelayedReview(reviewHistories)
 
   useEffect(() => {
+    persistedIconRef.current = deck.icon
+    if (iconInFlightRef.current === 0) {
+      setIcon(deck.icon)
+    }
+  }, [deck.icon])
+
+  useEffect(() => {
     if (location.hash === '#custom-study') {
       document.getElementById('custom-study')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
@@ -77,6 +89,28 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
     const preset = customStudyPreset(mode)
     setCustomMode(mode)
     setCustomAmount(preset.defaultAmount)
+  }
+
+  async function handleIconChange(nextIcon: string | null) {
+    const seq = ++iconSaveSeqRef.current
+    iconInFlightRef.current += 1
+    const optimistic = nextIcon ?? undefined
+    setIcon(optimistic)
+    try {
+      await storage.updateDeck(deck.id, { icon: nextIcon })
+      if (iconSaveSeqRef.current === seq) {
+        persistedIconRef.current = optimistic
+        setSaveError(null)
+      }
+    } catch (err) {
+      console.error('deck icon update failed', err)
+      if (iconSaveSeqRef.current === seq) {
+        setIcon(persistedIconRef.current)
+        setSaveError(err instanceof Error ? err.message : 'Could not save deck icon.')
+      }
+    } finally {
+      iconInFlightRef.current = Math.max(0, iconInFlightRef.current - 1)
+    }
   }
 
   async function persistSettings(next: DeckSettings) {
@@ -160,23 +194,32 @@ function DeckSettingsForm({ deck, storage }: { deck: Deck; storage: Storage }) {
           <div className="ds-label">General</div>
           <div className="ds-card">
             <label className="ds-field-label" htmlFor="ds-name">Deck name</label>
-            <input
-              id="ds-name"
-              className="ds-name-input"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value)
-                setNameError(null)
-              }}
-              onBlur={async () => {
-                try {
-                  await storage.updateDeck(deck.id, { name })
+            <div className="ds-name-row">
+              <DeckEmojiPicker
+                value={icon}
+                size="sm"
+                onChange={(nextIcon) => {
+                  void handleIconChange(nextIcon)
+                }}
+              />
+              <input
+                id="ds-name"
+                className="ds-name-input"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
                   setNameError(null)
-                } catch (err) {
-                  setNameError(err instanceof Error ? err.message : 'Invalid deck name.')
-                }
-              }}
-            />
+                }}
+                onBlur={async () => {
+                  try {
+                    await storage.updateDeck(deck.id, { name })
+                    setNameError(null)
+                  } catch (err) {
+                    setNameError(err instanceof Error ? err.message : 'Invalid deck name.')
+                  }
+                }}
+              />
+            </div>
             {nameError && <div className="ds-row-sub ds-error" role="alert">{nameError}</div>}
             <div className="ds-rule" />
             <div className="ds-row">

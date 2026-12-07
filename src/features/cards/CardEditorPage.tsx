@@ -4,6 +4,7 @@ import { useBlocker, useLocation, useNavigate, useParams } from 'react-router-do
 import { useStorage } from '../../data/StorageContext'
 import type { Deck } from '../../domain/models'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { DeckIcon } from '../../ui/DeckIcon'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { formatShortcut } from '../../ui/platform'
@@ -487,7 +488,10 @@ export function CardEditorPage() {
     <>
       <span className="header-title-text">{editing ? 'Edit card' : 'New card'}</span>
       {deckLabel && (
-        <span className="header-deck-chip" title={deckLabel}>{deckLabel}</span>
+        <span className="header-deck-chip" title={deckLabel}>
+          {deck && <DeckIcon icon={deck.icon} size={12} className="header-deck-chip-icon" />}
+          <span className="header-deck-chip-label">{deckLabel}</span>
+        </span>
       )}
     </>
   )

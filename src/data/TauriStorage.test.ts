@@ -60,10 +60,36 @@ describe('TauriStorage', () => {
     expect(await storage.createDeck('Rust')).toEqual(deck)
     expect(await storage.listDecks()).toEqual([deck])
     expect(fake.calls).toEqual([
-      ['storage_create_deck', { name: 'Rust', now: 123 }],
+      ['storage_create_deck', { name: 'Rust', icon: null, now: 123 }],
       ['storage_list_decks', undefined],
     ])
     expect(notifications).toBe(1)
+  })
+
+  it('forwards deck icon creation, update, clear, and omitted patch fields', async () => {
+    const iconDeck: Deck = { ...deck, icon: '🦀' }
+    const fake = fakeInvoke((command) => {
+      if (command === 'storage_create_deck') return iconDeck
+      if (command === 'storage_update_deck') return undefined
+      throw new Error(`unexpected command ${command}`)
+    })
+    const storage = new TauriStorage(fake.invoke, () => 456)
+
+    expect(await storage.createDeck('Rust', '🦀')).toEqual(iconDeck)
+    expect(await storage.createDeck('Plain Blank', '   ')).toEqual(iconDeck)
+    expect(await storage.createDeck('Plain Empty', '')).toEqual(iconDeck)
+    await storage.updateDeck('d1', { icon: '🧬' })
+    await storage.updateDeck('d1', { icon: null })
+    await storage.updateDeck('d1', { name: 'Systems' })
+
+    expect(fake.calls).toEqual([
+      ['storage_create_deck', { name: 'Rust', icon: '🦀', now: 456 }],
+      ['storage_create_deck', { name: 'Plain Blank', icon: null, now: 456 }],
+      ['storage_create_deck', { name: 'Plain Empty', icon: null, now: 456 }],
+      ['storage_update_deck', { id: 'd1', patch: { icon: '🧬' }, now: 456 }],
+      ['storage_update_deck', { id: 'd1', patch: { icon: null }, now: 456 }],
+      ['storage_update_deck', { id: 'd1', patch: { name: 'Systems' }, now: 456 }],
+    ])
   })
 
   it('forwards draft proposal, listing, and resolution through native commands', async () => {

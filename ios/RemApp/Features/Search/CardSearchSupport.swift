@@ -394,9 +394,12 @@ struct CardSearchResultRow: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color(hexString: hit.deckColor))
-                        .frame(width: 7, height: 7)
+                    DeckIconView(
+                        icon: hit.deckIcon,
+                        size: 12,
+                        slotWidth: 15,
+                        fallbackColor: RemColor.muted
+                    )
                     Text(meta.displayDeckName)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(RemColor.muted)

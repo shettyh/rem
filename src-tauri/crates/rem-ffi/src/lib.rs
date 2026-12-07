@@ -23,12 +23,12 @@ pub use credentials::FfiCredentialStore;
 pub use types::{
     AccountProfileDto, ApkgImportPreviewDto, ApkgImportResultDto, AssetDataDto, AuthProvidersDto,
     BackupPreviewDto, CardDto, CardSearchHitDto, ConnectResultDto, CustomStudyModeDto,
-    DailyActivityDto, DeckDto, DeckFsrsStatusDto, DeckSettingsDto, DeckSettingsPatchDto,
-    DeckStatsDto, DeckSummaryDto, DraftSourceDto, EntitlementInfoDto, EntitlementStateDto,
-    ForecastDayDto, GradeDto, GradeIntervalsDto, ImportResultDto, InsertionOrderDto,
-    LeechActionDto, LeechNoticeDto, OAuthProviderDto, OAuthStartDto, PokeAuthDto, RemFfiError,
-    StatsDto, StorageSummaryDto, StudyGradeOutcomeDto, StudyViewDto, SyncModeDto, SyncReportDto,
-    SyncStatusDto, TodaySummaryDto,
+    DailyActivityDto, DeckDto, DeckFsrsStatusDto, DeckIconPatchDto, DeckSettingsDto,
+    DeckSettingsPatchDto, DeckStatsDto, DeckSummaryDto, DraftSourceDto, EntitlementInfoDto,
+    EntitlementStateDto, ForecastDayDto, GradeDto, GradeIntervalsDto, ImportResultDto,
+    InsertionOrderDto, LeechActionDto, LeechNoticeDto, OAuthProviderDto, OAuthStartDto,
+    PokeAuthDto, RemFfiError, StatsDto, StorageSummaryDto, StudyGradeOutcomeDto, StudyViewDto,
+    SyncModeDto, SyncReportDto, SyncStatusDto, TodaySummaryDto,
 };
 
 use credentials::CredentialStoreBridge;
@@ -85,15 +85,19 @@ impl RemClient {
         &self,
         name: String,
         color: Option<String>,
+        icon: Option<String>,
         now_ms: i64,
     ) -> Result<DeckDto, RemFfiError> {
         let color = color
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let icon = icon
+            .as_deref()
+            .filter(|value| value.chars().any(|c| !c.is_whitespace() || c == '\u{0085}'));
         let created = self
             .collection
-            .create_deck_with_options(&name, color, now_ms)?;
+            .create_deck_with_options(&name, color, icon, now_ms)?;
         Ok(deck_to_dto(created.deck))
     }
 
@@ -102,6 +106,7 @@ impl RemClient {
         id: String,
         name: Option<String>,
         color: Option<String>,
+        icon: Option<DeckIconPatchDto>,
         settings: Option<DeckSettingsPatchDto>,
         now_ms: i64,
     ) -> Result<DeckDto, RemFfiError> {
@@ -117,11 +122,16 @@ impl RemClient {
             }
             None => None,
         };
+        let icon_patch = icon.map(|patch| match patch {
+            DeckIconPatchDto::Set { icon } => Some(icon),
+            DeckIconPatchDto::Clear => None,
+        });
         self.collection.update_deck(
             &id,
             DeckPatch {
                 name,
                 color,
+                icon: icon_patch,
                 settings: merged_settings,
             },
             now_ms,
@@ -178,6 +188,7 @@ impl RemClient {
             DeckPatch {
                 name: None,
                 color: None,
+                icon: None,
                 settings: Some(next_settings),
             },
             now_ms,
@@ -205,6 +216,7 @@ impl RemClient {
             DeckPatch {
                 name: None,
                 color: None,
+                icon: None,
                 settings: Some(next_settings),
             },
             now_ms,
@@ -251,6 +263,7 @@ impl RemClient {
                 card: card_to_dto(hit.card),
                 deck_name: hit.deck_name,
                 deck_color: hit.deck_color,
+                deck_icon: hit.deck_icon,
             })
             .collect())
     }
@@ -886,6 +899,7 @@ fn deck_to_dto(deck: Deck) -> DeckDto {
         id: deck.id,
         name: deck.name,
         color: deck.color,
+        icon: deck.icon,
         created_at: deck.created_at,
         updated_at: deck.updated_at,
         desired_retention: deck.settings.desired_retention,
@@ -1014,7 +1028,7 @@ mod tests {
         let now = 1_763_720_000_000_i64;
 
         let deck = client
-            .create_deck("Rust internals".into(), Some("#1e9b5e".into()), now)
+            .create_deck("Rust internals".into(), Some("#1e9b5e".into()), None, now)
             .unwrap();
         assert_eq!(deck.color, "#1e9b5e");
 
@@ -1141,7 +1155,7 @@ mod tests {
         let now = 1_763_720_000_000_i64;
 
         let deck = client
-            .create_deck("Algorithms".into(), Some("#5a47e8".into()), now)
+            .create_deck("Algorithms".into(), Some("#5a47e8".into()), None, now)
             .unwrap();
         assert_eq!(deck.settings.desired_retention, 0.9);
         assert_eq!(deck.settings.new_per_day, 20);
@@ -1170,7 +1184,7 @@ mod tests {
             maximum_interval: 36_500,
         };
         assert!(matches!(
-            client.update_deck(deck.id.clone(), None, None, Some(bad_patch), now + 10),
+            client.update_deck(deck.id.clone(), None, None, None, Some(bad_patch), now + 10),
             Err(RemFfiError::InvalidInput { .. })
         ));
 
@@ -1194,6 +1208,7 @@ mod tests {
                 deck.id.clone(),
                 Some("Graph Algorithms".into()),
                 Some("#1e9b5e".into()),
+                None,
                 Some(patch.clone()),
                 now + 20,
             )
@@ -1260,6 +1275,7 @@ mod tests {
                 deck.id.clone(),
                 Some("Graph Algorithms v2".into()),
                 None,
+                None,
                 Some(patch),
                 later + 30,
             )
@@ -1281,7 +1297,7 @@ mod tests {
         )
         .unwrap();
         let now = 1_732_500_000_000_i64;
-        let deck = client.create_deck("Rust".into(), None, now).unwrap();
+        let deck = client.create_deck("Rust".into(), None, None, now).unwrap();
         client
             .create_card(
                 deck.id.clone(),
@@ -1331,9 +1347,9 @@ mod tests {
     fn ffi_wave1_cloze_siblings_show_timer_and_nested_decks() {
         let (_dir, client) = open_test_client();
         let now = 1_764_300_000_000_i64;
-        let parent = client.create_deck("Math".into(), None, now).unwrap();
+        let parent = client.create_deck("Math".into(), None, None, now).unwrap();
         let child = client
-            .create_deck("Math :: Algebra".into(), None, now + 1)
+            .create_deck("Math :: Algebra".into(), None, None, now + 1)
             .unwrap();
         assert_eq!(child.name, "Math::Algebra");
 
@@ -1352,10 +1368,17 @@ mod tests {
             maximum_interval: 36_500,
         };
         client
-            .update_deck(parent.id.clone(), None, None, Some(patch.clone()), now + 2)
+            .update_deck(
+                parent.id.clone(),
+                None,
+                None,
+                None,
+                Some(patch.clone()),
+                now + 2,
+            )
             .unwrap();
         client
-            .update_deck(child.id.clone(), None, None, Some(patch), now + 3)
+            .update_deck(child.id.clone(), None, None, None, Some(patch), now + 3)
             .unwrap();
 
         let created = client
@@ -1683,7 +1706,7 @@ mod tests {
 
         // Pre-create one matching nested deck so preview detects replacement vs addition.
         let existing_spanish = client
-            .create_deck("Languages::Spanish".into(), None, now - 1_000)
+            .create_deck("Languages::Spanish".into(), None, None, now - 1_000)
             .unwrap();
         client
             .create_card(
@@ -1843,13 +1866,13 @@ mod tests {
         let now = 1_764_500_000_000_i64;
 
         let n5 = client
-            .create_deck("JLPT::N5::Vocab".into(), None, now)
+            .create_deck("JLPT::N5::Vocab".into(), None, None, now)
             .unwrap();
         let n4 = client
-            .create_deck("JLPT::N4::Kanji".into(), None, now + 1)
+            .create_deck("JLPT::N4::Kanji".into(), None, None, now + 1)
             .unwrap();
         let unrelated = client
-            .create_deck("JLPT2::Grammar".into(), None, now + 2)
+            .create_deck("JLPT2::Grammar".into(), None, None, now + 2)
             .unwrap();
 
         let doomed_hash = client
@@ -1945,11 +1968,15 @@ mod tests {
             assert!(pair[0].day < pair[1].day);
         }
 
-        let languages = client.create_deck("Languages".into(), None, now).unwrap();
-        let japanese = client
-            .create_deck("Languages::Japanese".into(), None, now + 1)
+        let languages = client
+            .create_deck("Languages".into(), None, None, now)
             .unwrap();
-        let rust = client.create_deck("Rust".into(), None, now + 2).unwrap();
+        let japanese = client
+            .create_deck("Languages::Japanese".into(), None, None, now + 1)
+            .unwrap();
+        let rust = client
+            .create_deck("Rust".into(), None, None, now + 2)
+            .unwrap();
 
         let make_reviewed_due = |deck_id: &str, front: &str, due_ms: i64, suspended: bool| {
             let card = client
@@ -2030,7 +2057,7 @@ mod tests {
         let (_dir, client) = open_test_client();
         let now = 1_764_600_000_000_i64;
         let deck = client
-            .create_deck("Multilingual".into(), None, now)
+            .create_deck("Multilingual".into(), None, None, now)
             .unwrap();
 
         let ja = client
@@ -2092,6 +2119,141 @@ mod tests {
                 .card
                 .id,
             ko.id
+        );
+    }
+
+    #[test]
+    fn ffi_deck_icon_lifecycle_and_dto_propagation() {
+        let (_dir, client) = open_test_client();
+        let now = 1_764_700_000_000_i64;
+
+        // Reject invalid multi-grapheme, plain ASCII, BiDi, and C1 NEL icons on create.
+        for invalid in ["🦀🔥", "a", "1", "🦀\u{202E}", "\u{0085}", "🦀\u{0085}"] {
+            assert!(
+                matches!(
+                    client.create_deck("Bad".into(), None, Some(invalid.into()), now),
+                    Err(RemFfiError::InvalidInput { .. })
+                ),
+                "expected invalid icon {invalid:?} to fail"
+            );
+        }
+
+        // Blank whitespace icon on create behaves as unset (None).
+        let blank_icon = client
+            .create_deck("Plain".into(), None, Some("   ".into()), now)
+            .unwrap();
+        assert_eq!(blank_icon.icon, None);
+
+        // 35-byte skin-toned ZWJ sequence is accepted.
+        let kiss_deck = client
+            .create_deck("Romance".into(), None, Some("👩🏽‍❤️‍💋‍👨🏾".into()), now)
+            .unwrap();
+        assert_eq!(kiss_deck.icon.as_deref(), Some("👩🏽‍❤️‍💋‍👨🏾"));
+
+        // Create with ZWJ emoji icon.
+        let deck = client
+            .create_deck(
+                "Medicine".into(),
+                Some("#2fa86b".into()),
+                Some(" 👩‍⚕️ ".into()),
+                now + 1,
+            )
+            .unwrap();
+        assert_eq!(deck.icon.as_deref(), Some("👩‍⚕️"));
+
+        client
+            .create_card(
+                deck.id.clone(),
+                "Cardiac output formula".into(),
+                "HR × SV".into(),
+                vec!["physio".into()],
+                now + 2,
+            )
+            .unwrap();
+
+        // Grade once so DeckStatsDto includes this deck.
+        let session = client.start_study(Some(deck.id.clone()), now + 5).unwrap();
+        session.reveal(now + 6).unwrap();
+        session.grade(GradeDto::Easy, now + 7).unwrap();
+
+        // Verify icon propagates to DeckDto, DeckSummaryDto, CardSearchHitDto, and DeckStatsDto.
+        assert_eq!(
+            client
+                .get_deck(deck.id.clone())
+                .unwrap()
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some("👩‍⚕️")
+        );
+        let summary = client.get_today_summary(now + 10).unwrap();
+        let med_summary = summary.decks.iter().find(|d| d.id == deck.id).unwrap();
+        assert_eq!(med_summary.icon.as_deref(), Some("👩‍⚕️"));
+
+        let hits = client.search_cards("Cardiac".into(), None, 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].deck_icon.as_deref(), Some("👩‍⚕️"));
+
+        let stats = client.get_stats(None, 30, now + 10).unwrap();
+        let med_stats = stats.by_deck.iter().find(|d| d.deck_id == deck.id).unwrap();
+        assert_eq!(med_stats.deck_icon.as_deref(), Some("👩‍⚕️"));
+
+        // Update name with icon: None leaves icon unchanged.
+        let renamed = client
+            .update_deck(
+                deck.id.clone(),
+                Some("Clinical Medicine".into()),
+                None,
+                None,
+                None,
+                now + 20,
+            )
+            .unwrap();
+        assert_eq!(renamed.icon.as_deref(), Some("👩‍⚕️"));
+
+        // Update icon to flag emoji via DeckIconPatchDto::Set.
+        let flagged = client
+            .update_deck(
+                deck.id.clone(),
+                None,
+                None,
+                Some(DeckIconPatchDto::Set {
+                    icon: "🇯🇵".into()
+                }),
+                None,
+                now + 30,
+            )
+            .unwrap();
+        assert_eq!(flagged.icon.as_deref(), Some("🇯🇵"));
+
+        // Reject invalid icon via DeckIconPatchDto::Set.
+        assert!(matches!(
+            client.update_deck(
+                deck.id.clone(),
+                None,
+                None,
+                Some(DeckIconPatchDto::Set { icon: "".into() }),
+                None,
+                now + 35,
+            ),
+            Err(RemFfiError::InvalidInput { .. })
+        ));
+
+        // Clear icon via DeckIconPatchDto::Clear.
+        let cleared = client
+            .update_deck(
+                deck.id.clone(),
+                None,
+                None,
+                Some(DeckIconPatchDto::Clear),
+                None,
+                now + 40,
+            )
+            .unwrap();
+        assert_eq!(cleared.icon, None);
+        assert_eq!(
+            client.get_deck(deck.id.clone()).unwrap().unwrap().icon,
+            None
         );
     }
 }

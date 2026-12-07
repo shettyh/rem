@@ -21,6 +21,7 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
             DeckPatch {
                 name: None,
                 color: Some("#e8638c".into()),
+                icon: Some(Some("💻".into())),
                 settings: Some(DeckSettings {
                     new_per_day: 15,
                     max_reviews: 200,
@@ -142,6 +143,7 @@ fn backup_export_preview_and_import_round_trips_full_metadata_and_reviews() {
     let decks = target.list_decks().unwrap();
     let imported_deck = decks.iter().find(|d| d.name == "CS::Systems").unwrap();
     assert_eq!(imported_deck.color, "#e8638c");
+    assert_eq!(imported_deck.icon.as_deref(), Some("💻"));
     assert_eq!(imported_deck.settings.new_per_day, 15);
     assert_eq!(imported_deck.settings.max_reviews, 200);
     assert_eq!(imported_deck.settings.learn_steps, "1m 5m");

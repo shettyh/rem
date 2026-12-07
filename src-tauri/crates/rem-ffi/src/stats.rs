@@ -29,6 +29,7 @@ pub(crate) fn compute_today_summary(
                 id: deck.id,
                 name: deck.name,
                 color: deck.color,
+                icon: deck.icon,
                 total_cards: deck.total_cards,
                 due_count: deck.due_count,
                 new_due_count: deck.new_due_count,
@@ -70,6 +71,7 @@ pub(crate) fn compute_stats(
                 deck_id: entry.deck_id,
                 deck_name: entry.deck_name,
                 deck_color: entry.deck_color,
+                deck_icon: entry.deck_icon,
                 reviews: entry.reviews,
                 recall_rate_percent: Some((entry.recall_rate * 100.0).round() as u32),
             })

@@ -913,8 +913,8 @@ final class NativeUXSweepTests: XCTestCase {
             currentStreakDays: 7,
             totalDecks: 3,
             topDecks: [
-                WidgetDeckSummary(id: "d1", name: "Systems::Rust", color: "#5a47e8", dueCount: 14, newDueCount: 4, totalCards: 60),
-                WidgetDeckSummary(id: "d2", name: "Medicine::Cardiology", color: "#dc2a2f", dueCount: 10, newDueCount: 2, totalCards: 45),
+                WidgetDeckSummary(id: "d1", name: "Systems::Rust", color: "#5a47e8", icon: "🦀", dueCount: 14, newDueCount: 4, totalCards: 60),
+                WidgetDeckSummary(id: "d2", name: "Medicine::Cardiology", color: "#dc2a2f", icon: nil, dueCount: 10, newDueCount: 2, totalCards: 45),
             ]
         )
 
@@ -943,9 +943,12 @@ final class NativeUXSweepTests: XCTestCase {
                 if size.width >= 300 {
                     ForEach(snapshot.topDecks.prefix(2), id: \.id) { deck in
                         HStack {
-                            Circle()
-                                .fill(RemSharedColor.fromHex(deck.color))
-                                .frame(width: 7, height: 7)
+                            DeckIconView(
+                                icon: deck.icon,
+                                size: 12,
+                                slotWidth: 16,
+                                fallbackColor: RemSharedColor.muted
+                            )
                             Text(deck.name)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(RemSharedColor.text)

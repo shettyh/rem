@@ -252,10 +252,14 @@ struct StatsView: View {
                                     }
                                 } label: {
                                     let displayName = DeckTreeBuilder.displayPath(deck.name)
+                                    let normalizedIcon = DeckIconInput.normalized(deck.icon)
+                                    let label = normalizedIcon.map { "\($0) \(displayName)" } ?? displayName
                                     if selectedDeckId == deck.id {
-                                        Label(displayName, systemImage: "checkmark")
+                                        Label(label, systemImage: "checkmark")
+                                    } else if normalizedIcon != nil {
+                                        Text(label)
                                     } else {
-                                        Text(displayName)
+                                        Label(displayName, systemImage: "rectangle.stack")
                                     }
                                 }
                             }
@@ -284,9 +288,12 @@ struct StatsView: View {
         HStack(alignment: .center, spacing: 12) {
             if let deck = selectedDeck {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color(hexString: deck.color))
-                        .frame(width: 7, height: 7)
+                    DeckIconView(
+                        icon: deck.icon,
+                        size: 13,
+                        slotWidth: nil,
+                        fallbackColor: RemColor.muted
+                    )
                     Text(DeckTreeBuilder.displayPath(deck.name))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(RemColor.text)
@@ -467,9 +474,12 @@ struct StatsView: View {
                             }
                         } label: {
                             HStack(spacing: 8) {
-                                Circle()
-                                    .fill(Color(hexString: item.deckColor))
-                                    .frame(width: 7, height: 7)
+                                DeckIconView(
+                                    icon: item.deckIcon,
+                                    size: 14,
+                                    slotWidth: 18,
+                                    fallbackColor: RemColor.muted
+                                )
                                 Text(DeckTreeBuilder.displayPath(item.deckName))
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(RemColor.text)
@@ -498,7 +508,7 @@ struct StatsView: View {
                         if idx < items.count - 1 {
                             Divider()
                                 .overlay(RemColor.border.opacity(0.6))
-                                .padding(.leading, 19)
+                                .padding(.leading, 30)
                         }
                     }
                 }

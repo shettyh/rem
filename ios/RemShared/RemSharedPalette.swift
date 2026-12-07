@@ -37,23 +37,6 @@ public enum RemSharedColor {
         dark: UIColor(remSharedHex: 0xF59F3D, alpha: 0.18)
     )
 
-    public static let deckPalette: [String] = [
-        "#5a47e8",
-        "#1e9b5e",
-        "#d97914",
-        "#dc2a2f",
-        "#3ba0e8",
-        "#6f6965"
-    ]
-
-    public static func fromHex(_ hexString: String, fallback: Color = accent) -> Color {
-        let cleaned = hexString.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else {
-            return fallback
-        }
-        return Color(uiColor: UIColor(remSharedHex: value))
-    }
-
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         dynamic(light: UIColor(remSharedHex: light), dark: UIColor(remSharedHex: dark))
     }

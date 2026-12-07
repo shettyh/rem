@@ -905,6 +905,7 @@ fn import_decks_in_cloud_mode_syncs_replacements_and_review_history() {
                 created_at: 1_040,
                 scheduler_kind: SchedulerKind::Fsrs,
                 color: Some("#2fa86b".into()),
+                icon: Some("🇪🇸".into()),
                 settings: DeckSettings::default(),
                 cards: vec![CardBackup {
                     front: "hola".into(),

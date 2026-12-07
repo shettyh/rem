@@ -455,6 +455,183 @@ final class RemAppUITests: XCTestCase {
         )
     }
 
+    /// Selects an emoji via the deck emoji picker button (using either the fallback curated popover
+    /// when opened directly, the keyboard accessory toolbar's Browse button, or the icon button's context menu).
+    private func selectDeckEmoji(
+        _ emoji: String,
+        using iconButton: XCUIElement,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let quickPickButton = app.buttons["deckEmoji.quickPick.\(emoji)"].firstMatch
+        let browseToolbarButton = app.buttons["deckEmoji.toolbarBrowseButton"].firstMatch
+        let doneToolbarButton = app.buttons["deckEmoji.toolbarDoneButton"].firstMatch
+
+        iconButton.tap()
+
+        let appeared = waitUntil(timeout: 3) {
+            quickPickButton.exists || browseToolbarButton.exists || doneToolbarButton.exists
+        }
+        if browseToolbarButton.exists && browseToolbarButton.isHittable {
+            browseToolbarButton.tap()
+        } else if !quickPickButton.exists {
+            if appeared && doneToolbarButton.exists && doneToolbarButton.isHittable {
+                doneToolbarButton.tap()
+            }
+            // Fallback for headless simulator environments where the inputAccessoryView is suppressed:
+            // open the curated popover from the button's context menu.
+            iconButton.press(forDuration: 0.9)
+            let browseMenuAction = app.buttons["Browse Emojis"].firstMatch
+            XCTAssertTrue(
+                waitUntilExists(browseMenuAction, timeout: Self.uiTimeout),
+                "Expected Browse Emojis context menu action when keyboard toolbar is unavailable",
+                file: file,
+                line: line
+            )
+            browseMenuAction.tap()
+        }
+
+        XCTAssertTrue(
+            waitUntilExists(quickPickButton, timeout: Self.uiTimeout),
+            "Expected curated emoji quick-pick button for '\(emoji)'",
+            file: file,
+            line: line
+        )
+        quickPickButton.tap()
+        XCTAssertTrue(
+            waitUntilGone(quickPickButton, timeout: Self.uiTimeout),
+            "Emoji popover should dismiss after picking '\(emoji)'",
+            file: file,
+            line: line
+        )
+    }
+
+    func testNewDeckSheetEmojiInputAndClearFlow() {
+        let app = launchApp(arguments: ["--uitesting", "--empty-db"])
+
+        let createFirstDeck = app.buttons["today.createFirstDeckButton"]
+        let fallbackCreate = app.buttons["Create first deck"]
+        XCTAssertTrue(waitUntil(timeout: Self.uiTimeout) { createFirstDeck.exists || fallbackCreate.exists })
+        (createFirstDeck.exists ? createFirstDeck : fallbackCreate).tap()
+
+        // No Color section should exist in the redesigned NewDeckSheet.
+        XCTAssertFalse(app.staticTexts["Color"].exists, "Color section must be removed from NewDeckSheet")
+
+        let iconButton = app.buttons["newDeck.iconButton"]
+        XCTAssertTrue(waitUntilExists(iconButton, timeout: Self.uiTimeout), "Deck icon button should exist")
+        XCTAssertGreaterThanOrEqual(iconButton.frame.width, 43.5, "Deck icon button must meet 44pt HIG width")
+        XCTAssertGreaterThanOrEqual(iconButton.frame.height, 43.5, "Deck icon button must meet 44pt HIG height")
+
+        // Hidden EmojiKeyboardField must not surface as a duplicate interactive accessibility text field.
+        XCTAssertFalse(
+            app.textFields["deckEmoji.inputField"].exists,
+            "Hidden EmojiKeyboardField must remain accessibility-hidden behind the SwiftUI Button"
+        )
+
+        selectDeckEmoji("🧬", using: iconButton, in: app)
+
+        let clearButton = app.buttons["newDeck.clearIconButton"]
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout), "Clear icon button should appear after selecting an emoji")
+        XCTAssertGreaterThanOrEqual(clearButton.frame.width, 43.5, "Clear icon button must meet 44pt HIG width")
+        XCTAssertGreaterThanOrEqual(clearButton.frame.height, 43.5, "Clear icon button must meet 44pt HIG height")
+        XCTAssertTrue(
+            iconButton.label.contains("🧬"),
+            "Icon button accessibility label should reflect selected emoji '🧬', got '\(iconButton.label)'"
+        )
+
+        // Verify clearing works and setting another emoji replaces cleanly.
+        clearButton.tap()
+        XCTAssertTrue(waitUntilGone(clearButton, timeout: Self.uiTimeout), "Clear icon button should hide after clearing emoji")
+
+        selectDeckEmoji("🔬", using: iconButton, in: app)
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout))
+        XCTAssertTrue(
+            iconButton.label.contains("🔬"),
+            "Icon button accessibility label should reflect replacement emoji '🔬', got '\(iconButton.label)'"
+        )
+
+        let nameField = app.textFields["newDeck.nameField"]
+        nameField.tap()
+        nameField.typeText("Molecular Bio")
+
+        let createButton = app.buttons["newDeck.createButton"]
+        XCTAssertTrue(createButton.isEnabled)
+        createButton.tap()
+
+        let createdLabel = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS 'Molecular Bio'")
+        ).firstMatch
+        XCTAssertTrue(waitUntilExists(createdLabel, timeout: Self.uiTimeout), "Created deck with emoji should appear")
+
+        // Navigate into the newly created deck and verify the persisted "🔬" icon renders in DeckDetailView.
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Molecular Bio", in: app)
+
+        let detailWithEmoji = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '🔬' AND label CONTAINS 'Molecular Bio'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitUntilExists(detailWithEmoji, timeout: Self.uiTimeout),
+            "Persisted '🔬' deck icon must render in DeckDetailView navigation title after Create"
+        )
+    }
+
+    func testDeckOptionsSheetEditAndClearDeckEmoji() {
+        let app = launchApp(arguments: ["--uitesting", "--seed-fixture"])
+
+        tapPrimaryTab(in: app, identifier: "tab.decks", label: "Decks")
+        tapDeckRow(named: "Rust", in: app)
+
+        let actionsMenu = app.buttons["deckDetail.actionsMenu"].firstMatch
+        XCTAssertTrue(waitUntilExists(actionsMenu, timeout: Self.uiTimeout), "Deck actions menu should exist")
+        actionsMenu.tap()
+
+        let deckOptionsAction = app.buttons["Deck Options"].firstMatch
+        XCTAssertTrue(waitUntilExists(deckOptionsAction, timeout: Self.uiTimeout), "Deck Options menu item should exist")
+        deckOptionsAction.tap()
+
+        let iconButton = app.buttons["deckOptions.iconButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(iconButton, timeout: Self.uiTimeout), "DeckOptionsSheet icon button should appear")
+
+        // 1. Set "🦀" on Rust deck and save.
+        selectDeckEmoji("🦀", using: iconButton, in: app)
+        let clearButton = app.buttons["deckOptions.clearIconButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout), "Clear icon button should appear in DeckOptionsSheet")
+        XCTAssertTrue(iconButton.label.contains("🦀"))
+
+        let saveButton = app.buttons["deckOptions.saveButton"].firstMatch
+        XCTAssertTrue(waitUntilExists(saveButton, timeout: Self.uiTimeout))
+        XCTAssertTrue(saveButton.isEnabled)
+        saveButton.tap()
+
+        let detailWithCrab = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '🦀' AND label CONTAINS 'Rust'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitUntilExists(detailWithCrab, timeout: Self.uiTimeout),
+            "DeckDetailView title should update to include '🦀' after saving DeckOptionsSheet"
+        )
+
+        // 2. Re-open DeckOptionsSheet, confirm persisted icon, clear it, and save.
+        XCTAssertTrue(waitUntilExists(actionsMenu, timeout: Self.uiTimeout))
+        actionsMenu.tap()
+        XCTAssertTrue(waitUntilExists(deckOptionsAction, timeout: Self.uiTimeout))
+        deckOptionsAction.tap()
+
+        XCTAssertTrue(waitUntilExists(clearButton, timeout: Self.uiTimeout), "Persisted '🦀' should keep clear button visible on reopen")
+        clearButton.tap()
+        XCTAssertTrue(waitUntilGone(clearButton, timeout: Self.uiTimeout), "Clear button should hide after clearing icon")
+
+        XCTAssertTrue(waitUntilExists(saveButton, timeout: Self.uiTimeout))
+        saveButton.tap()
+
+        XCTAssertTrue(
+            waitUntilGone(detailWithCrab, timeout: Self.uiTimeout),
+            "DeckDetailView title should remove '🦀' after clearing deck icon in DeckOptionsSheet"
+        )
+    }
+
     // MARK: - 2. Search 1-Tap Focus & Results
 
     func testSearchFocusAndResults() {

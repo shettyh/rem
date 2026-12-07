@@ -857,3 +857,34 @@ test('in-session S / M / L card text size switcher updates document scale', asyn
     delete document.documentElement.dataset.cardSize
   }
 })
+
+test('renders DeckIcon instead of a color dot in the review header for emoji and plain decks', async () => {
+  const storage = freshStorage()
+  const emojiDeck = await storage.createDeck('Japanese', '🇯🇵')
+  await storage.createCard(emojiDeck.id, '日', 'sun')
+
+  const firstView = await renderRoute({
+    storage,
+    entry: `/decks/${emojiDeck.id}/study`,
+    path: '/decks/:deckId/study',
+    element: <ReviewPage />,
+  })
+
+  await expect.element(page.getByText('日')).toBeVisible()
+  expect(document.querySelector('.review-deck-dot')).toBeNull()
+  expect(document.querySelector('.review-deck .deck-icon--emoji')?.textContent).toBe('🇯🇵')
+  firstView.unmount()
+
+  const plainDeck = await storage.createDeck('History')
+  await storage.createCard(plainDeck.id, '1066', 'Battle of Hastings')
+  await renderRoute({
+    storage,
+    entry: `/decks/${plainDeck.id}/study`,
+    path: '/decks/:deckId/study',
+    element: <ReviewPage />,
+  })
+
+  await expect.element(page.getByText('1066')).toBeVisible()
+  expect(document.querySelector('.review-deck-dot')).toBeNull()
+  expect(document.querySelector('.review-deck .deck-icon svg')).toBeTruthy()
+})

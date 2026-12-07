@@ -346,10 +346,13 @@ struct RemDueWidgetView: View {
                             : RemDeepLink.todayURL
                         Link(destination: destination) {
                             HStack(spacing: 7) {
-                                Circle()
-                                    .fill(RemSharedColor.fromHex(deck.color))
-                                    .frame(width: 7, height: 7)
-                                    .widgetAccentable()
+                                DeckIconView(
+                                    icon: deck.icon,
+                                    size: 12,
+                                    slotWidth: 16,
+                                    fallbackColor: RemSharedColor.muted
+                                )
+                                .widgetAccentable(!DeckIconView.hasCustomIcon(deck.icon))
                                 Text(RemAppGroup.formatDeckDisplayPath(deck.name))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(RemSharedColor.text)
@@ -829,10 +832,13 @@ struct RemDueWidgetView: View {
 
         return Link(destination: destination) {
             HStack(spacing: 9) {
-                Circle()
-                    .fill(RemSharedColor.fromHex(deck.color))
-                    .frame(width: 8, height: 8)
-                    .widgetAccentable()
+                DeckIconView(
+                    icon: deck.icon,
+                    size: 13.5,
+                    slotWidth: 18,
+                    fallbackColor: RemSharedColor.muted
+                )
+                .widgetAccentable(!DeckIconView.hasCustomIcon(deck.icon))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(RemAppGroup.formatDeckDisplayPath(deck.name))

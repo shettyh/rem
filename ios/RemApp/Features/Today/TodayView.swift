@@ -120,7 +120,7 @@ struct TodayView: View {
                                         dueOverride: node.dueCount,
                                         newDueOverride: node.newDueCount,
                                         totalOverride: node.totalCards,
-                                        iconSlotWidth: showTreeGutter ? 16 : nil,
+                                        iconSlotWidth: 20,
                                         onStudy: node.dueCount > 0 ? {
                                             appState.startStudy(deckId: deck.id)
                                         } : nil
@@ -534,24 +534,13 @@ struct DeckSummaryRow: View {
                     .frame(width: CGFloat(min(depth, 4)) * 16, height: 1)
             }
 
-            if hasSubdecks {
-                Image(systemName: "folder")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(isSelectedInSidebar ? AnyShapeStyle(.primary) : AnyShapeStyle(Color(hexString: deck.color)))
-                    .frame(width: iconSlotWidth ?? 16, alignment: .center)
-                    .accessibilityHidden(true)
-            } else {
-                Circle()
-                    .fill(Color(hexString: deck.color))
-                    .overlay {
-                        if isSelectedInSidebar {
-                            Circle()
-                                .strokeBorder(.white.opacity(0.75), lineWidth: 1)
-                        }
-                    }
-                    .frame(width: 8, height: 8)
-                    .frame(width: iconSlotWidth, alignment: .center)
-            }
+            DeckIconView(
+                icon: deck.icon,
+                hasSubdecks: hasSubdecks,
+                size: 16,
+                slotWidth: iconSlotWidth ?? 20,
+                fallbackColor: isSelectedInSidebar ? .primary : .secondary
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Group {
@@ -654,7 +643,7 @@ struct VirtualDeckFolderRow: View {
                     Image(systemName: "folder")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(RemColor.muted)
-                        .frame(width: 16, alignment: .center)
+                        .frame(width: 20, alignment: .center)
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 3) {

@@ -4442,6 +4442,7 @@ version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-segmentation",
  "wasm-bindgen",
 ]
 

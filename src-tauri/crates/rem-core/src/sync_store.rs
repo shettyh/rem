@@ -8,7 +8,9 @@ use crate::asset_store::{asset_refs, resolve_remote_asset_mime};
 use crate::collection::{generate_device_id, write_transaction};
 use crate::hlc::Hlc;
 use crate::review_store::{grade_name, review_log_from_row};
-use crate::store::{bump_sync_revision, card_from_row, deck_exists, deck_from_row, CARD_COLUMNS};
+use crate::store::{
+    bump_sync_revision, card_from_row, deck_exists, deck_from_row, CARD_COLUMNS, DECK_COLUMNS,
+};
 use crate::tags::{normalize_card_tags, normalize_user_tags};
 use crate::{
     ApplyBootstrapResult, ApplyRemoteResult, Asset, Card, Collection, CollectionError,
@@ -376,19 +378,24 @@ impl Collection {
                 .optional()?;
             let normalized_name = crate::deck_tree::normalize_deck_name(&deck.name)
                 .unwrap_or_else(|_| deck.name.trim().to_owned());
+            let sanitized_icon = deck
+                .icon
+                .as_deref()
+                .and_then(|raw| crate::validate_deck_icon(raw).ok());
             let settings_json = serde_json::to_string(&deck.settings)?;
             match existing_hlc {
                 None => {
                     transaction.execute(
                         "INSERT INTO decks(
-                            id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, 'fsrs', ?6, ?7)",
+                            id, name, created_at, updated_at, color, icon, scheduler_kind, settings_json, hlc
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fsrs', ?7, ?8)",
                         params![
                             deck.id,
                             normalized_name,
                             deck.created_at,
                             deck.updated_at,
                             deck.color,
+                            sanitized_icon,
                             settings_json,
                             deck_hlc,
                         ],
@@ -401,14 +408,16 @@ impl Collection {
                         "UPDATE decks SET
                             name = ?2,
                             color = ?3,
-                            settings_json = ?4,
-                            updated_at = MAX(updated_at, ?5),
-                            hlc = ?6
+                            icon = ?4,
+                            settings_json = ?5,
+                            updated_at = MAX(updated_at, ?6),
+                            hlc = ?7
                          WHERE id = ?1",
                         params![
                             deck.id,
                             normalized_name,
                             deck.color,
+                            sanitized_icon,
                             settings_json,
                             deck.updated_at,
                             deck_hlc,
@@ -954,6 +963,7 @@ fn apply_one_remote_op(
             id,
             name,
             color,
+            icon,
             settings,
             created_at,
             hlc: _,
@@ -968,20 +978,26 @@ fn apply_one_remote_op(
                 .optional()?;
             let normalized_name = crate::deck_tree::normalize_deck_name(name)
                 .unwrap_or_else(|_| name.trim().to_owned());
+            let update_icon = icon.is_some();
+            let sanitized_icon = icon
+                .as_ref()
+                .and_then(|inner| inner.as_deref())
+                .and_then(|raw| crate::validate_deck_icon(raw).ok());
             let settings_json = serde_json::to_string(settings)?;
             match existing_hlc {
                 None => {
                     let updated_at = (*created_at).max(wall_ms);
                     transaction.execute(
                         "INSERT INTO decks(
-                            id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, 'fsrs', ?6, ?7)",
+                            id, name, created_at, updated_at, color, icon, scheduler_kind, settings_json, hlc
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fsrs', ?7, ?8)",
                         params![
                             id,
                             normalized_name,
                             created_at,
                             updated_at,
                             color,
+                            sanitized_icon,
                             settings_json,
                             hlc
                         ],
@@ -993,11 +1009,21 @@ fn apply_one_remote_op(
                         "UPDATE decks SET
                             name = ?2,
                             color = ?3,
-                            settings_json = ?4,
-                            updated_at = MAX(updated_at, ?5),
-                            hlc = ?6
+                            icon = CASE WHEN ?4 THEN ?5 ELSE icon END,
+                            settings_json = ?6,
+                            updated_at = MAX(updated_at, ?7),
+                            hlc = ?8
                          WHERE id = ?1",
-                        params![id, normalized_name, color, settings_json, wall_ms, hlc],
+                        params![
+                            id,
+                            normalized_name,
+                            color,
+                            update_icon,
+                            sanitized_icon,
+                            settings_json,
+                            wall_ms,
+                            hlc
+                        ],
                     )?;
                     Ok(true)
                 }
@@ -1382,13 +1408,11 @@ fn enqueue_bootstrap_for_collection(
 
     // 1. Decks
     let decks: Vec<(Deck, String)> = {
-        let mut statement = transaction.prepare(
-            "SELECT id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
-             FROM decks ORDER BY created_at, rowid",
-        )?;
+        let sql = format!("SELECT {DECK_COLUMNS}, hlc FROM decks ORDER BY created_at, rowid");
+        let mut statement = transaction.prepare(&sql)?;
         let rows = statement
             .query_map([], |row| {
-                Ok((deck_from_row(row)?, row.get::<_, String>(7)?))
+                Ok((deck_from_row(row)?, row.get::<_, String>("hlc")?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows
@@ -1416,6 +1440,7 @@ fn enqueue_bootstrap_for_collection(
             id: deck.id,
             name: deck.name,
             color: deck.color,
+            icon: Some(deck.icon),
             settings: deck.settings,
             created_at: deck.created_at,
             hlc,
@@ -2016,6 +2041,7 @@ mod tests {
                 id: "d-normal".into(),
                 name: "Normal".into(),
                 color: "#4f46e5".into(),
+                icon: None,
                 settings: DeckSettings::default(),
                 created_at: now,
                 hlc: normal_hlc.clone(),
@@ -2034,6 +2060,7 @@ mod tests {
                 id: "d-future".into(),
                 name: "Future".into(),
                 color: "#4f46e5".into(),
+                icon: None,
                 settings: DeckSettings::default(),
                 created_at: now,
                 hlc: extreme_hlc.clone(),
@@ -2082,6 +2109,7 @@ mod tests {
                 id: "d-snap-future".into(),
                 name: "Snap Future".into(),
                 color: "#4f46e5".into(),
+                icon: None,
                 settings: DeckSettings::default(),
                 created_at: now,
                 updated_at: now,
@@ -2207,6 +2235,7 @@ mod tests {
                 id: "d-bad".into(),
                 name: "Bad".into(),
                 color: "#ffffff".into(),
+                icon: None,
                 settings: DeckSettings {
                     desired_retention: 0.4,
                     ..DeckSettings::default()
@@ -2229,6 +2258,7 @@ mod tests {
                 id: "d-snap-bad".into(),
                 name: "Bad Snap".into(),
                 color: "#ffffff".into(),
+                icon: None,
                 settings: DeckSettings {
                     fsrs_weights: Some(vec![1.0, 2.0]),
                     ..DeckSettings::default()
@@ -2250,6 +2280,7 @@ mod tests {
                 id: "d-snap-ok".into(),
                 name: "OK Snap".into(),
                 color: "#ffffff".into(),
+                icon: None,
                 settings: DeckSettings::default(),
                 created_at: now,
                 updated_at: now,

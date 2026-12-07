@@ -30,6 +30,7 @@ struct DeckDetailView: View {
         let directSubdecks: [DeckTreeBuilder.NavigableSubdeck]
         let ancestors: [(path: String, label: String, deckId: String?)]
         let leafTitle: String
+        let navigationTitleText: String
         let rolledUpDueCount: UInt32
         let rolledUpNewDueCount: UInt32
         let rolledUpTotalCards: Int
@@ -87,6 +88,12 @@ struct DeckDetailView: View {
         }
 
         let leafTitle = DeckTreeBuilder.leafName(deckSummary?.name ?? "Deck")
+        let navigationTitleText: String = {
+            if let icon = DeckIconInput.normalized(deckSummary?.icon) {
+                return "\(icon) \(leafTitle)"
+            }
+            return leafTitle
+        }()
         let rolledUpDueCount = treeNode?.dueCount ?? deckSummary?.dueCount ?? 0
         let rolledUpNewDueCount = treeNode?.newDueCount ?? deckSummary?.newDueCount ?? 0
         let rolledUpTotalCards: Int
@@ -129,6 +136,7 @@ struct DeckDetailView: View {
             directSubdecks: directSubdecks,
             ancestors: ancestors,
             leafTitle: leafTitle,
+            navigationTitleText: navigationTitleText,
             rolledUpDueCount: rolledUpDueCount,
             rolledUpNewDueCount: rolledUpNewDueCount,
             rolledUpTotalCards: rolledUpTotalCards,
@@ -172,7 +180,7 @@ struct DeckDetailView: View {
                 deckListContent(snapshot: snapshot, showStudyInHeader: showStudyInHeader)
             }
         }
-        .navigationTitle(snapshot.leafTitle)
+        .navigationTitle(snapshot.navigationTitleText)
         .navigationBarTitleDisplayMode(isRegularWidth ? .inline : .large)
         .modifier(DeckNavigationSubtitleModifier(subtitle: snapshot.deckSummary != nil ? snapshot.summaryMetadataText : nil))
         .modifier(
@@ -279,11 +287,10 @@ struct DeckDetailView: View {
             Button("Create") {
                 let child = newSubdeckName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !child.isEmpty, let parentName = snapshot.deckSummary?.name else { return }
-                let color = snapshot.deckSummary?.color ?? RemColor.deckPalette[0]
                 Task {
                     _ = await appState.createDeck(
                         name: "\(parentName)\(DeckTreeBuilder.separator)\(child)",
-                        color: color
+                        icon: nil
                     )
                 }
             }
@@ -465,7 +472,6 @@ struct DeckDetailView: View {
             }
 
             if !snapshot.directSubdecks.isEmpty {
-                let subdecksHaveNested = snapshot.directSubdecks.contains { !$0.node.children.isEmpty }
                 Section("Subdecks (\(snapshot.directSubdecks.count))") {
                     ForEach(snapshot.directSubdecks) { entry in
                         let child = entry.node
@@ -485,7 +491,7 @@ struct DeckDetailView: View {
                                         dueOverride: child.dueCount,
                                         newDueOverride: child.newDueCount,
                                         totalOverride: child.totalCards,
-                                        iconSlotWidth: subdecksHaveNested ? 16 : nil
+                                        iconSlotWidth: 20
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -500,7 +506,7 @@ struct DeckDetailView: View {
                                         dueOverride: child.dueCount,
                                         newDueOverride: child.newDueCount,
                                         totalOverride: child.totalCards,
-                                        iconSlotWidth: subdecksHaveNested ? 16 : nil,
+                                        iconSlotWidth: 20,
                                         onStudy: child.dueCount > 0 ? {
                                             appState.startStudy(deckId: sub.id)
                                         } : nil
@@ -763,14 +769,14 @@ struct DeckDetailView: View {
 
     @ViewBuilder
     private func deckIndicatorIcon(snapshot: DeckDetailSnapshot) -> some View {
-        if snapshot.hasSubdecks {
-            Image(systemName: "folder")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(snapshot.deckSummary.map { Color(hexString: $0.color) } ?? RemColor.muted)
-        } else if let colorHex = snapshot.deckSummary?.color {
-            Circle()
-                .fill(Color(hexString: colorHex))
-                .frame(width: 9, height: 9)
+        if DeckIconInput.normalized(snapshot.deckSummary?.icon) == nil {
+            DeckIconView(
+                icon: nil,
+                hasSubdecks: snapshot.hasSubdecks,
+                size: 14,
+                slotWidth: 16,
+                fallbackColor: RemColor.muted
+            )
         }
     }
 

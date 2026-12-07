@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useStorage } from '../../data/StorageContext'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import type { CollectionStatsDaily, Grade } from '../../domain/models'
+import { DeckIcon } from '../../ui/DeckIcon'
 import { EmptyIcon } from '../../ui/EmptyIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { SegToggle } from '../../ui/SegToggle'
@@ -43,7 +44,9 @@ export function StatsPage() {
       >
         <option value="all">All decks</option>
         {(loaded?.decks ?? []).map((deck) => (
-          <option key={deck.id} value={deck.id}>{formatDeckPath(deck.name)}</option>
+          <option key={deck.id} value={deck.id}>
+            {deck.icon ? `${deck.icon} ${formatDeckPath(deck.name)}` : formatDeckPath(deck.name)}
+          </option>
         ))}
       </select>
       <SegToggle
@@ -234,7 +237,10 @@ export function StatsPage() {
                           setHoveredDay(null)
                         }}
                       >
-                        <span className="stats-deck-name" title={label}>{label}</span>
+                        <span className="stats-deck-label">
+                          <DeckIcon icon={item.deckIcon} className="stats-deck-icon" />
+                          <span className="stats-deck-name" title={label}>{label}</span>
+                        </span>
                         <strong>{item.reviews}</strong>
                         <span>{percent(item.recallRate)}</span>
                       </button>

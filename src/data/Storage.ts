@@ -16,7 +16,6 @@ import type {
   ProposalMetadata,
   ProposeDraftsResult,
   ReviewLog,
-  SchedulerKind,
   SchedulingState,
   StartedStudy,
   StudyGradeOutcome,
@@ -45,6 +44,7 @@ export interface CardPatch {
 export interface DeckPatch {
   name?: string
   color?: string
+  icon?: string | null
   settings?: DeckSettings
 }
 
@@ -61,7 +61,7 @@ export interface Storage {
   /** Notify subscribers after external mutations (e.g., cloud sync pulling remote ops). */
   notifyExternalChange?(): void
 
-  createDeck(name: string, kind?: SchedulerKind): Promise<Deck>
+  createDeck(name: string, icon?: string): Promise<Deck>
   listDecks(): Promise<Deck[]>
   getDeck(id: ID): Promise<Deck | undefined>
   deleteDeck(id: ID): Promise<void>

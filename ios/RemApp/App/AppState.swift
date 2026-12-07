@@ -1760,9 +1760,9 @@ final class AppState {
 
     // MARK: - Decks, Capture & Study
 
-    func createDeck(name: String, color: String) async -> DeckDto? {
+    func createDeck(name: String, icon: String? = nil) async -> DeckDto? {
         do {
-            let deck = try await store.createDeck(name: name, color: color)
+            let deck = try await store.createDeck(name: name, color: nil, icon: icon)
             hasDismissedOnboarding = true
             await refreshAll()
             showToast("Deck \"\(deck.name)\" created")
@@ -1776,8 +1776,9 @@ final class AppState {
 
     func updateDeck(
         id: String,
-        name: String?,
-        color: String?,
+        name: String? = nil,
+        color: String? = nil,
+        icon: DeckIconPatchDto? = nil,
         settings: DeckSettingsPatchDto? = nil
     ) async -> DeckDto? {
         do {
@@ -1785,6 +1786,7 @@ final class AppState {
                 id: id,
                 name: name,
                 color: color,
+                icon: icon,
                 settings: settings
             )
             await refreshAll()

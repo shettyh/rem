@@ -419,3 +419,37 @@ test('SearchModal restores focus to the trigger control on Escape and ConfirmDia
   await userEvent.keyboard('{Escape}')
   await expect.element(dialogHeading).not.toBeInTheDocument()
 })
+
+test('renders DeckIcon emoji and neutral SVG fallback instead of colored dots on deck and card results', async () => {
+  const storage = freshStorage()
+  const rust = await storage.createDeck('Rust', '🦀')
+  const sql = await storage.createDeck('SQL')
+  await storage.createCard(rust.id, 'Ownership rules', 'Each value has one owner.')
+  await storage.createCard(sql.id, 'Ownership of locks', 'WAL manages readers and writers.')
+
+  await renderRoute({
+    storage,
+    entry: '/',
+    path: '/',
+    element: <div>Today home</div>,
+  })
+
+  await page.getByRole('button', { name: 'Search', exact: false }).click()
+  const input = page.getByRole('combobox', { name: 'Search all cards' })
+  await expect.element(input).toBeVisible()
+
+  // Quick-jump decks show DeckIcon (emoji for Rust, neutral SVG for SQL, no colored dots)
+  expect(document.querySelector('.search-result-dot')).toBeNull()
+  const rustDeckRow = page.getByRole('option', { name: /Rust/ }).element()
+  const sqlDeckRow = page.getByRole('option', { name: /SQL/ }).element()
+  expect(rustDeckRow.querySelector('.deck-icon--emoji')?.textContent).toBe('🦀')
+  expect(sqlDeckRow.querySelector('.deck-icon svg')).toBeTruthy()
+
+  // Card hits also render deckIcon emoji or neutral SVG fallback
+  await userEvent.type(input.element(), 'Ownership')
+  const results = page.getByRole('listbox', { name: 'Search results' })
+  await expect.element(results).toHaveAttribute('aria-busy', 'false')
+  await expect.element(page.getByText('Ownership rules')).toBeVisible()
+  expect(document.querySelector('.search-result-dot')).toBeNull()
+  expect(document.querySelector('.search-card-deck-icon.deck-icon--emoji')?.textContent).toBe('🦀')
+})

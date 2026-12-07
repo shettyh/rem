@@ -129,6 +129,7 @@ pub fn create_deck(collection: &Collection, args: CreateDeckArgs) -> Result<(), 
     match collection.ensure_deck(
         &full_name,
         validated_color.as_deref(),
+        None,
         args.allow_duplicate,
         now_millis(),
     )? {

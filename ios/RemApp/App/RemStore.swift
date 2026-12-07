@@ -152,18 +152,31 @@ actor RemStore {
         try client.getDeck(id: id)
     }
 
-    func createDeck(name: String, color: String?, nowMs: Int64 = RemStore.nowMs()) throws -> DeckDto {
-        try client.createDeck(name: name, color: color, nowMs: nowMs)
+    func createDeck(
+        name: String,
+        color: String? = nil,
+        icon: String? = nil,
+        nowMs: Int64 = RemStore.nowMs()
+    ) throws -> DeckDto {
+        try client.createDeck(name: name, color: color, icon: icon, nowMs: nowMs)
     }
 
     func updateDeck(
         id: String,
-        name: String?,
-        color: String?,
+        name: String? = nil,
+        color: String? = nil,
+        icon: DeckIconPatchDto? = nil,
         settings: DeckSettingsPatchDto? = nil,
         nowMs: Int64 = RemStore.nowMs()
     ) throws -> DeckDto {
-        try client.updateDeck(id: id, name: name, color: color, settings: settings, nowMs: nowMs)
+        try client.updateDeck(
+            id: id,
+            name: name,
+            color: color,
+            icon: icon,
+            settings: settings,
+            nowMs: nowMs
+        )
     }
 
     func getDeckFsrsStatus(deckId: String) throws -> DeckFsrsStatusDto {
@@ -510,6 +523,7 @@ actor RemStore {
                     id: deck.id,
                     name: deck.name,
                     color: deck.color,
+                    icon: deck.icon,
                     dueCount: Int(deck.dueCount),
                     newDueCount: Int(deck.newDueCount),
                     totalCards: Int(deck.totalCards)
@@ -532,7 +546,7 @@ actor RemStore {
 
         let deckOptions = decks
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            .map { SharedDeckOption(id: $0.id, name: $0.name, color: $0.color) }
+            .map { SharedDeckOption(id: $0.id, name: $0.name, color: $0.color, icon: $0.icon) }
         let deckListSnapshot = DeckListSnapshot(
             generatedAtMs: nowMs,
             defaultDeckId: defaultDeckId,
@@ -749,7 +763,7 @@ actor RemStore {
         }
         let fallbackName = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let createdName = (fallbackName?.isEmpty == false) ? fallbackName! : "Inbox"
-        let created = try client.createDeck(name: createdName, color: "#5a47e8", nowMs: nowMs)
+        let created = try client.createDeck(name: createdName, color: nil, icon: nil, nowMs: nowMs)
         existingDecks.append(created)
         return created.id
     }

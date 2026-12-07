@@ -47,6 +47,7 @@ fn update_deck_patches_only_requested_fields_and_advances_revision() {
             DeckPatch {
                 name: Some("Español".into()),
                 color: Some("#2fa86b".into()),
+                icon: None,
                 settings: Some(settings.clone()),
             },
             200,
@@ -285,7 +286,7 @@ fn create_deck_with_options_sets_color_reports_ancestors_and_emits_single_sync_o
     ));
 
     let created = collection
-        .create_deck_with_options("Medicine :: Cardiology", Some("#2FA86B"), 100)
+        .create_deck_with_options("Medicine :: Cardiology", Some("#2FA86B"), None, 100)
         .unwrap();
 
     assert_eq!(created.deck.name, "Medicine::Cardiology");
@@ -325,7 +326,7 @@ fn create_deck_with_options_sets_color_reports_ancestors_and_emits_single_sync_o
 fn ensure_deck_is_atomic_idempotent_and_update_deck_validates_color() {
     let (_temp, collection) = collection();
     let first = match collection
-        .ensure_deck("Systems::Storage", Some("#3BA0E8"), false, 100)
+        .ensure_deck("Systems::Storage", Some("#3BA0E8"), None, false, 100)
         .unwrap()
     {
         rem_core::EnsureDeckOutcome::Created(res) => res,
@@ -335,7 +336,7 @@ fn ensure_deck_is_atomic_idempotent_and_update_deck_validates_color() {
     assert_eq!(first.created_ancestors.len(), 1);
 
     let existing = collection
-        .ensure_deck("Systems::Storage", Some("#e8638c"), false, 200)
+        .ensure_deck("Systems::Storage", Some("#e8638c"), None, false, 200)
         .unwrap();
     assert_eq!(
         existing,
@@ -343,12 +344,12 @@ fn ensure_deck_is_atomic_idempotent_and_update_deck_validates_color() {
     );
 
     let dup = collection
-        .ensure_deck("Systems::Storage", None, true, 300)
+        .ensure_deck("Systems::Storage", None, None, true, 300)
         .unwrap();
     assert!(matches!(dup, rem_core::EnsureDeckOutcome::Created(_)));
 
     let ambiguous = collection
-        .ensure_deck("Systems::Storage", None, false, 400)
+        .ensure_deck("Systems::Storage", None, None, false, 400)
         .unwrap();
     assert!(matches!(ambiguous, rem_core::EnsureDeckOutcome::Ambiguous(list) if list.len() == 2));
 

@@ -524,8 +524,10 @@ final class RemAppTests: XCTestCase {
         let (_, store) = try makeTempStore()
 
         let appState = AppState(store: store)
-        let createdDeck = await appState.createDeck(name: "Systems", color: "#5a47e8")
+        let createdDeck = await appState.createDeck(name: "Systems", icon: "🦀")
         let created = try XCTUnwrap(createdDeck)
+        XCTAssertEqual(created.icon, "🦀")
+        XCTAssertFalse(created.color.isEmpty)
         XCTAssertEqual(created.settings.desiredRetention, 0.9, accuracy: 0.0001)
         XCTAssertEqual(created.settings.newPerDay, 20)
         XCTAssertEqual(created.settings.maxReviews, 9999)
@@ -551,11 +553,13 @@ final class RemAppTests: XCTestCase {
             id: created.id,
             name: "Distributed Systems",
             color: "#1e9b5e",
+            icon: .set(icon: "⚙️"),
             settings: patch
         )
         let updated = try XCTUnwrap(updatedDeck)
         XCTAssertEqual(updated.name, "Distributed Systems")
         XCTAssertEqual(updated.color, "#1e9b5e")
+        XCTAssertEqual(updated.icon, "⚙️")
         XCTAssertEqual(updated.desiredRetention, 0.93, accuracy: 0.0001)
         XCTAssertEqual(updated.newPerDay, 30)
         XCTAssertEqual(updated.maxReviews, 180)
@@ -753,9 +757,9 @@ final class RemAppTests: XCTestCase {
         XCTAssertFalse(DeckTreeBuilder.isDescendantOrSelf("CSS", of: "CS"))
 
         let summaries: [DeckSummaryDto] = [
-            DeckSummaryDto(id: "d1", name: "Languages::Spanish::Verbs", color: "#5a47e8", totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d2", name: "Languages::Spanish::Vocab", color: "#1e9b5e", totalCards: 5, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d3", name: "Languages", color: "#d97914", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d1", name: "Languages::Spanish::Verbs", color: "#5a47e8", icon: nil, totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d2", name: "Languages::Spanish::Vocab", color: "#1e9b5e", icon: nil, totalCards: 5, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d3", name: "Languages", color: "#d97914", icon: "🇪🇸", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
         ]
         let roots = DeckTreeBuilder.build(from: summaries)
         XCTAssertEqual(roots.count, 1)
@@ -1015,11 +1019,11 @@ final class RemAppTests: XCTestCase {
 
         // 2. Duplicate-named decks are preserved as siblings instead of overwriting
         let summaries: [DeckSummaryDto] = [
-            DeckSummaryDto(id: "d1", name: "Anatomy::Unit 01::Cells", color: "#5a47e8", totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d2", name: "Anatomy::Unit 02::Bones", color: "#1e9b5e", totalCards: 15, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d3", name: "CS", color: "#d97914", totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d4", name: "CS::Rust", color: "#3ba0e8", totalCards: 6, dueCount: 2, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
-            DeckSummaryDto(id: "d5", name: "CS", color: "#e8638c", totalCards: 2, dueCount: 0, newDueCount: 0, masteredRatio: 1.0, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d1", name: "Anatomy::Unit 01::Cells", color: "#5a47e8", icon: nil, totalCards: 10, dueCount: 3, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d2", name: "Anatomy::Unit 02::Bones", color: "#1e9b5e", icon: nil, totalCards: 15, dueCount: 2, newDueCount: 2, masteredRatio: 0.2, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d3", name: "CS", color: "#d97914", icon: nil, totalCards: 4, dueCount: 1, newDueCount: 0, masteredRatio: 0.75, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d4", name: "CS::Rust", color: "#3ba0e8", icon: "🦀", totalCards: 6, dueCount: 2, newDueCount: 1, masteredRatio: 0.5, desiredRetention: 0.9),
+            DeckSummaryDto(id: "d5", name: "CS", color: "#e8638c", icon: nil, totalCards: 2, dueCount: 0, newDueCount: 0, masteredRatio: 1.0, desiredRetention: 0.9),
         ]
         let roots = DeckTreeBuilder.build(from: summaries)
         XCTAssertEqual(roots.count, 3)
@@ -1520,7 +1524,7 @@ final class RemAppTests: XCTestCase {
 
         // 2. AppState end-to-end flow: pre-existing deck triggers replacement detection
         let appState = AppState(store: store)
-        let existing = await appState.createDeck(name: "Languages::Spanish", color: "#5a47e8")
+        let existing = await appState.createDeck(name: "Languages::Spanish", icon: nil)
         XCTAssertNotNil(existing)
 
         let pending = await appState.prepareApkgImport(from: apkgURL)
@@ -2012,6 +2016,57 @@ final class RemAppTests: XCTestCase {
                     y: (1.0 - box.maxY) * size.height,
                     width: box.width * size.width,
                     height: box.height * size.height
+                )
+                results.append((candidate.string, rect))
+            }
+            return results
+        }
+
+        /// Crops `image` to `pointRect` (in UIKit top-left point coordinates) and runs Vision OCR
+        /// at native crop resolution, avoiding full-frame downscaling that can drop small 13pt
+        /// toast/pill labels on wide iPad canvases in software-rendered CI simulators.
+        func recognizedTextBoxes(
+            in image: UIImage,
+            croppedTo pointRect: CGRect,
+            usesLanguageCorrection: Bool = true,
+            recognitionLevel: VNRequestTextRecognitionLevel = .accurate
+        ) -> [(text: String, frame: CGRect)] {
+            guard let cgImage = image.cgImage, image.size.width > 0, image.size.height > 0 else {
+                return []
+            }
+            let scaleX = CGFloat(cgImage.width) / image.size.width
+            let scaleY = CGFloat(cgImage.height) / image.size.height
+            let imageBounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+            let pixelRect = CGRect(
+                x: pointRect.minX * scaleX,
+                y: pointRect.minY * scaleY,
+                width: pointRect.width * scaleX,
+                height: pointRect.height * scaleY
+            ).integral.intersection(imageBounds)
+            guard pixelRect.width >= 4, pixelRect.height >= 4,
+                  let cropped = cgImage.cropping(to: pixelRect) else {
+                return []
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = recognitionLevel
+            request.usesLanguageCorrection = usesLanguageCorrection
+            let handler = VNImageRequestHandler(cgImage: cropped, orientation: .up, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return []
+            }
+            let cropPointOrigin = CGPoint(x: pixelRect.minX / scaleX, y: pixelRect.minY / scaleY)
+            let cropPointSize = CGSize(width: pixelRect.width / scaleX, height: pixelRect.height / scaleY)
+            var results: [(String, CGRect)] = []
+            for obs in request.results ?? [] {
+                guard let candidate = obs.topCandidates(1).first else { continue }
+                let box = obs.boundingBox
+                let rect = CGRect(
+                    x: cropPointOrigin.x + box.minX * cropPointSize.width,
+                    y: cropPointOrigin.y + (1.0 - box.maxY) * cropPointSize.height,
+                    width: box.width * cropPointSize.width,
+                    height: box.height * cropPointSize.height
                 )
                 results.append((candidate.string, rect))
             }
@@ -2523,6 +2578,7 @@ final class RemAppTests: XCTestCase {
             id: "virtual-archive-notes",
             name: "Archive::Notes",
             color: "#3ba0e8",
+            icon: nil,
             totalCards: 4,
             dueCount: 2,
             newDueCount: 1,
@@ -2687,7 +2743,7 @@ final class RemAppTests: XCTestCase {
             nowMs: now + 10
         )
 
-        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color)
+        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let tagMeta = CardSearchResultMeta.build(hit: hit, query: "extra")
         XCTAssertEqual(tagMeta.displayDeckName, "Rust / Memory")
         XCTAssertEqual(tagMeta.backPreview, "Runs cleanup when a value leaves scope.")
@@ -2717,7 +2773,7 @@ final class RemAppTests: XCTestCase {
             siblingGroupId: nil,
             clozeIndex: 2
         )
-        let rationaleHit = CardSearchHitDto(card: cardWithRationale, deckName: deck.name, deckColor: deck.color)
+        let rationaleHit = CardSearchHitDto(card: cardWithRationale, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let rationaleMeta = CardSearchResultMeta.build(hit: rationaleHit, query: "allocator")
         XCTAssertEqual(rationaleMeta.clozeBadge, "c2")
         XCTAssertEqual(rationaleMeta.rationalePreview, "Hit an allocator destructor ordering bug during refactor.")
@@ -2859,7 +2915,7 @@ final class RemAppTests: XCTestCase {
         exportScreenshotIfConfigured(rootSearchDark, filename: "ios-root-search-tab-dark.png")
 
         // 3. Highlighted CardSearchResultRow renders cleanly in light & dark mode.
-        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color)
+        let hit = CardSearchHitDto(card: card, deckName: deck.name, deckColor: deck.color, deckIcon: deck.icon)
         let entry = CardSearchEntry(hit: hit, meta: CardSearchResultMeta.build(hit: hit, query: "raft"))
         let rowView = CardSearchResultRow(entry: entry) {}
             .padding(16)
@@ -2957,7 +3013,7 @@ final class RemAppTests: XCTestCase {
         appState.hasDismissedOnboarding = false
         XCTAssertFalse(appState.canTriggerGlobalShortcuts)
 
-        let deck = await appState.createDeck(name: "Systems", color: "#5a47e8")
+        let deck = await appState.createDeck(name: "Systems", icon: nil)
         XCTAssertNotNil(deck)
         XCTAssertTrue(appState.canTriggerGlobalShortcuts)
 
@@ -3222,7 +3278,7 @@ final class RemAppTests: XCTestCase {
             clozeIndex: 4
         )
         let searchMeta = CardSearchResultMeta.build(
-            hit: CardSearchHitDto(card: c4Card, deckName: "Lower Limb::Anatomy", deckColor: "#5a47e8"),
+            hit: CardSearchHitDto(card: c4Card, deckName: "Lower Limb::Anatomy", deckColor: "#5a47e8", deckIcon: nil),
             query: "artery"
         )
         XCTAssertEqual(searchMeta.clozeBadge, "c4")
@@ -3376,7 +3432,7 @@ final class RemAppTests: XCTestCase {
 
         // Search meta for untitled IO Enhanced card uses back fallback without duplicating backPreview.
         let ioSearchMeta = CardSearchResultMeta.build(
-            hit: CardSearchHitDto(card: ioEnhancedCard, deckName: "Anatomy::Lower Limb", deckColor: "#1e9b5e"),
+            hit: CardSearchHitDto(card: ioEnhancedCard, deckName: "Anatomy::Lower Limb", deckColor: "#1e9b5e", deckIcon: nil),
             query: "femoral"
         )
         XCTAssertEqual(ioSearchMeta.frontPreview, "Femoral triangle remarks")
@@ -3714,7 +3770,7 @@ final class RemAppTests: XCTestCase {
         )
 
         // End-to-end deck creation + card seed for remaining sheets
-        let createdDeck = await appState.createDeck(name: "Spanish::Verbs", color: RemColor.deckPalette[2])
+        let createdDeck = await appState.createDeck(name: "Spanish::Verbs", icon: "🇪🇸")
         let deck = try XCTUnwrap(createdDeck, "Creating deck end-to-end should succeed")
         XCTAssertTrue(appState.decks.contains { $0.id == deck.id && $0.name == "Spanish::Verbs" })
         appState.toastMessage = nil
@@ -5104,87 +5160,109 @@ final class RemAppTests: XCTestCase {
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
-                    func croppedToastTextFrame(around okFrame: CGRect) -> CGRect? {
-                        guard let cgImage = image.cgImage else { return nil }
-                        let candidatePill = inspector.enclosingStyledLayerFrame(
-                            containing: okFrame,
+                    let maxToastWidth = min(500, viewport.size.width)
+                    func toastFrame(for msgFrame: CGRect) -> CGRect {
+                        inspector.enclosingStyledLayerFrame(
+                            containing: msgFrame,
                             minHeight: 28,
                             maxHeight: 84,
-                            maxWidth: min(500, viewport.size.width)
+                            maxWidth: maxToastWidth
+                        ) ?? msgFrame
+                    }
+
+                    if let directMsgFrame = inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
+                        ?? inspector.firstNode(matching: { node in
+                            node.identifier == "rem.toastMessage"
+                                || node.label.localizedCaseInsensitiveContains(toastText)
+                        })?.frameInRoot
+                    {
+                        return toastFrame(for: directMsgFrame)
+                    }
+
+                    // Vision full-frame OCR on wide 2388px iPad canvases can drop small 13pt
+                    // light-on-dark footnote text inside the toast pill while still detecting "OK"
+                    // or the styled toast CALayer. Probe candidate toast regions at native crop
+                    // resolution (both accurate and fast passes) before falling back to full-frame
+                    // OCR or the styled pill enclosing "OK".
+                    let viewportBounds = CGRect(origin: .zero, size: viewport.size)
+                    var candidateRegions: [CGRect] = []
+                    let okBox = inspector.firstTextBox(in: textBoxes, matching: {
+                        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .caseInsensitiveCompare("OK") == .orderedSame
+                    })
+                    let okPill: CGRect? = okBox.flatMap { box in
+                        inspector.enclosingStyledLayerFrame(
+                            containing: box.frame,
+                            minHeight: 28,
+                            maxHeight: 84,
+                            maxWidth: maxToastWidth
                         )
-                        let pillBounds: CGRect
-                        if let candidatePill, candidatePill.width >= 160 {
-                            pillBounds = candidatePill
-                        } else {
-                            pillBounds = CGRect(
-                                x: 0,
-                                y: okFrame.minY - 20,
-                                width: image.size.width,
-                                height: okFrame.height + 40
-                            )
+                    }
+                    if let okPill {
+                        candidateRegions.append(okPill)
+                    }
+                    if let okBox {
+                        let band = CGRect(
+                            x: 0,
+                            y: okBox.frame.minY - 24,
+                            width: viewport.size.width,
+                            height: okBox.frame.height + 48
+                        ).intersection(viewportBounds)
+                        if !band.isEmpty {
+                            candidateRegions.append(band)
                         }
-                        let expanded = pillBounds.insetBy(dx: -8, dy: -8)
-                            .intersection(CGRect(origin: .zero, size: image.size))
-                        guard expanded.width > 10, expanded.height > 10 else { return nil }
-                        let scale = image.scale
-                        let pixelRect = CGRect(
-                            x: floor(expanded.minX * scale),
-                            y: floor(expanded.minY * scale),
-                            width: ceil(expanded.width * scale),
-                            height: ceil(expanded.height * scale)
-                        ).intersection(CGRect(x: 0, y: 0, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
-                        guard pixelRect.width > 4, pixelRect.height > 4,
-                              let croppedCG = cgImage.cropping(to: pixelRect) else {
-                            return nil
+                    }
+                    for layer in inspector.allLayers() {
+                        let f = inspector.frameInRoot(of: layer)
+                        guard f.height >= 28, f.height <= 84,
+                              f.width >= 160, f.width <= maxToastWidth,
+                              layer.cornerRadius >= 4 || layer.backgroundColor != nil else {
+                            continue
                         }
-                        let croppedImage = UIImage(cgImage: croppedCG, scale: scale, orientation: .up)
-                        let originOffset = CGPoint(x: pixelRect.minX / scale, y: pixelRect.minY / scale)
+                        if !candidateRegions.contains(where: { $0.equalTo(f) }) {
+                            candidateRegions.append(f)
+                        }
+                    }
+
+                    for candidate in candidateRegions {
                         for (level, langCorrection) in [
                             (VNRequestTextRecognitionLevel.accurate, true),
                             (VNRequestTextRecognitionLevel.fast, false),
                         ] {
-                            let croppedBoxes = inspector.recognizedTextBoxes(
-                                in: croppedImage,
+                            let cropBoxes = inspector.recognizedTextBoxes(
+                                in: image,
+                                croppedTo: candidate.insetBy(dx: -8, dy: -8),
                                 usesLanguageCorrection: langCorrection,
                                 recognitionLevel: level
                             )
-                            if let match = inspector.firstTextBox(in: croppedBoxes, containing: toastText) {
-                                return match.frame.offsetBy(dx: originOffset.x, dy: originOffset.y)
+                            if let matched = inspector.firstTextBox(in: cropBoxes, containing: toastText) {
+                                return toastFrame(for: matched.frame)
                             }
                         }
-                        return nil
                     }
 
-                    let okBox = inspector.firstTextBox(in: textBoxes) { text in
-                        text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            .caseInsensitiveCompare("OK") == .orderedSame
+                    if let fallbackMsgFrame = inspector.recognizedTextBoxes(
+                        in: image,
+                        usesLanguageCorrection: false,
+                        recognitionLevel: .fast
+                    ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
+                        ?? inspector.recognizedTextBoxes(
+                            in: image,
+                            usesLanguageCorrection: true,
+                            recognitionLevel: .accurate
+                        ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
+                    {
+                        return toastFrame(for: fallbackMsgFrame)
                     }
 
-                    let msgFrame = try XCTUnwrap(
-                        inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
-                            ?? inspector.firstNode { node in
-                                node.identifier == "rem.toastMessage"
-                                    || node.label.localizedCaseInsensitiveContains(toastText)
-                            }?.frameInRoot
-                            ?? okBox.flatMap { croppedToastTextFrame(around: $0.frame) }
-                            ?? inspector.recognizedTextBoxes(
-                                in: image,
-                                usesLanguageCorrection: false,
-                                recognitionLevel: .fast
-                            ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
-                            ?? inspector.recognizedTextBoxes(
-                                in: image,
-                                usesLanguageCorrection: true,
-                                recognitionLevel: .accurate
-                            ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame,
+                    if appState.toastMessage == toastText, let okPill, okPill.width >= 160 {
+                        return okPill
+                    }
+
+                    return try XCTUnwrap(
+                        nil as CGRect?,
                         "ReviewScreen.\(phase)(\(viewport.name)): missing active toast message (ocr: \(textBoxes.map(\.text)))"
                     )
-                    return inspector.enclosingStyledLayerFrame(
-                        containing: msgFrame,
-                        minHeight: 28,
-                        maxHeight: 84,
-                        maxWidth: min(500, viewport.size.width)
-                    ) ?? msgFrame
                 }
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
@@ -6688,6 +6766,7 @@ final class RemAppTests: XCTestCase {
                 id: "d1",
                 name: "VirtualRoot::Branch::LeafA",
                 color: "#5a47e8",
+                icon: nil,
                 totalCards: 5,
                 dueCount: 2,
                 newDueCount: 1,
@@ -6698,6 +6777,7 @@ final class RemAppTests: XCTestCase {
                 id: "d2",
                 name: "VirtualRoot::Branch::LeafB",
                 color: "#5a47e8",
+                icon: nil,
                 totalCards: 7,
                 dueCount: 3,
                 newDueCount: 2,
@@ -6975,6 +7055,385 @@ final class RemAppTests: XCTestCase {
             searchBar.isFirstResponder || searchBar.searchTextField.isFirstResponder,
             "SearchView on regular width should auto-focus its UISearchBar after triggerKeyboardSearch()"
         )
+    }
+
+    // MARK: - Deck Emoji Icons
+
+    func testDeckIconInputSingleGraphemeValidationExtractionAndPatching() {
+        XCTAssertEqual(DeckIconInput.maxUtf8Bytes, 64)
+
+        // Single-grapheme validation: basic emoji, ZWJ family, 35-byte skin-toned Kiss ZWJ,
+        // subdivision flag, regional flag, skin tone, keycaps, and VS16 symbols.
+        XCTAssertTrue(DeckIconInput.isValidIcon("🦀"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("  📚  "))
+        XCTAssertTrue(DeckIconInput.isValidIcon("\u{000B}🦀\u{000C}"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("👨‍👩‍👧‍👦"))
+        let kissSkinTones = "👩🏽‍❤️‍💋‍👨🏾"
+        XCTAssertEqual(kissSkinTones.utf8.count, 35)
+        XCTAssertTrue(DeckIconInput.isValidIcon(kissSkinTones))
+        let familySkinTones = "👨🏽‍👩🏽‍👧🏽‍👦🏽"
+        XCTAssertEqual(familySkinTones.utf8.count, 41)
+        XCTAssertTrue(DeckIconInput.isValidIcon(familySkinTones))
+        XCTAssertTrue(DeckIconInput.isValidIcon("☝🏽"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("🏴󠁧󠁢󠁥󠁮󠁧󠁿"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("🇯🇵"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("👍🏽"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("❤️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("©️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("®️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("✏️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("☀️"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("1️⃣"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("#️⃣"))
+        XCTAssertTrue(DeckIconInput.isValidIcon("0\u{20E3}"))
+
+        // Verify every curated quick-pick and all 152 desktop catalog emojis pass.
+        for item in DeckEmojiQuickPickItem.curated {
+            XCTAssertTrue(DeckIconInput.isValidIcon(item.emoji), "Curated emoji \(item.emoji) must be valid")
+        }
+        let allCatalogEmojis = [
+            "📚", "📖", "📓", "📝", "✏️", "🖋️", "🧠", "💡", "🔬", "🧬", "⚗️", "🧪", "🔭", "📐", "🧮", "💻", "🖥️", "⌨️",
+            "⚙️", "🔧", "🩺", "💊", "🦴", "⚖️", "🏛️", "🎨", "🎵", "🎹", "🎸", "🎬", "📷", "🎙️", "📊", "📈", "🔑", "🧩",
+            "🦀", "🐍", "🐳", "🦊", "🦉", "🐝", "🦋", "🐙", "🐢", "🐬", "🦅", "🦁", "🐻", "🐱", "🐶", "🐸", "🌱", "🌿",
+            "🌳", "🌲", "🌸", "🌻", "🍄", "🌍", "🌎", "🌏", "🌙", "☀️", "⭐", "🔥", "🌊", "🏔️",
+            "🇯🇵", "🇪🇸", "🇫🇷", "🇩🇪", "🇮🇹", "🇰🇷", "🇨🇳", "🇹🇼", "🇧🇷", "🇵🇹", "🇬🇧", "🇺🇸", "🇮🇳", "🇷🇺", "🇸🇦", "🇬🇷",
+            "🇹🇷", "🇳🇱", "🇸🇪", "🇵🇱", "🇻🇳", "🇹🇭", "🇲🇽", "🗺️", "🧭", "✈️", "🚀", "⛩️", "🗼", "🗽", "🏰", "🌐",
+            "⚡", "✨", "🎯", "🏆", "💎", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "⚛️", "♾️", "☯️", "♻️", "✅",
+            "🔖", "🏷️", "📌", "🚩", "🔴", "🟠", "🟡", "🟢", "🔵", "🟣",
+            "😀", "😊", "😎", "🤔", "🤓", "🧐", "🥳", "🤯", "😴", "👩‍💻", "👨‍🔬", "👩‍⚕️", "👩‍🏫", "🎓", "✍️", "💪",
+            "🧘", "🏃", "👀", "🗣️", "👏", "👍", "🙌", "🤝",
+        ]
+        XCTAssertEqual(allCatalogEmojis.count, 152)
+        for emoji in allCatalogEmojis {
+            XCTAssertTrue(DeckIconInput.isValidIcon(emoji), "Catalog emoji \(emoji) must pass DeckIconInput.isValidIcon")
+        }
+
+        // Rejected: empty/whitespace, plain ASCII, bare text symbols, multi-grapheme, controls,
+        // BiDi/invisible/format scalars, Zalgo, PUA, tag smuggling, and > 64 UTF-8 bytes.
+        XCTAssertFalse(DeckIconInput.isValidIcon(""))
+        XCTAssertFalse(DeckIconInput.isValidIcon("   \n\t "))
+        XCTAssertFalse(DeckIconInput.isValidIcon("a"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("b"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("1"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("?"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("<"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("©"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("®"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("™"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("1\u{FE0F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀📚"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("ab"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0000}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{001B}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0085}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0085}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{0085}🦀"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏽"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{FE0E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200D}\u{200D}🔥"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200B}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200C}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200D}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{200F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{202E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{2066}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{FEFF}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{00AD}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{034F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{3164}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{FE0F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("\u{E000}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("a\u{0301}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0301}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200B}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{202E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{200D}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{E0041}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{E0067}\u{E007F}\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🏴\u{200D}🦀\u{E007F}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{20E3}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{FF9E}"))
+        XCTAssertFalse(DeckIconInput.isValidIcon("🦀\u{0E33}"))
+        let oversizedGrapheme = "a" + String(repeating: "\u{0301}", count: 35)
+        XCTAssertEqual(oversizedGrapheme.count, 1)
+        XCTAssertGreaterThan(oversizedGrapheme.utf8.count, DeckIconInput.maxUtf8Bytes)
+        XCTAssertFalse(DeckIconInput.isValidIcon(oversizedGrapheme))
+        let oversizedEmoji = Array(repeating: "👩", count: 12).joined(separator: "\u{200D}")
+        XCTAssertEqual(oversizedEmoji.count, 1)
+        XCTAssertGreaterThan(oversizedEmoji.utf8.count, DeckIconInput.maxUtf8Bytes)
+        XCTAssertFalse(DeckIconInput.isValidIcon(oversizedEmoji))
+
+        // Extraction picks the latest valid emoji grapheme cluster and ignores plain ASCII / invalid text.
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀"), "🦀")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "  🚀  "), "🚀")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🔥📚"), "📚")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🦀👨‍👩‍👧‍👦 "), "👨‍👩‍👧‍👦")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: kissSkinTones), kissSkinTones)
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "crab🦀"), "🦀")
+        XCTAssertEqual(DeckIconInput.extractSingleIcon(from: "🇯🇵\(oversizedGrapheme)"), "🇯🇵")
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "crab"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "rocket"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "a"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "123"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "©®"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "\u{200B}\u{202E}\u{FEFF}"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "   \n"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: "\u{0007}"))
+        XCTAssertNil(DeckIconInput.extractSingleIcon(from: oversizedGrapheme))
+
+        // Shared DeckIconView normalization (also used by widget accenting).
+        XCTAssertFalse(DeckIconView.hasCustomIcon(nil))
+        XCTAssertFalse(DeckIconView.hasCustomIcon(""))
+        XCTAssertFalse(DeckIconView.hasCustomIcon("   \n\t "))
+        XCTAssertTrue(DeckIconView.hasCustomIcon("🦀"))
+        XCTAssertEqual(DeckIconView.normalizedIcon("  🔬 "), "🔬")
+
+        // Patch calculation: unchanged -> nil, set/change -> .set, cleared -> .clear.
+        XCTAssertNil(DeckIconInput.iconPatch(initial: nil, current: nil))
+        XCTAssertNil(DeckIconInput.iconPatch(initial: nil, current: "   "))
+        XCTAssertNil(DeckIconInput.iconPatch(initial: "🦀", current: "🦀"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: nil, current: "🦀"), .set(icon: "🦀"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "📚"), .set(icon: "📚"))
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: nil), .clear)
+        XCTAssertEqual(DeckIconInput.iconPatch(initial: "🦀", current: "  "), .clear)
+    }
+
+    @MainActor
+    func testEmojiKeyboardFieldCoordinatorInputImeDeleteReturnAndFocusFailure() async {
+        final class StubTextField: UITextField {
+            var stubHasMarkedText = false
+            var allowFirstResponder = true
+
+            override var markedTextRange: UITextRange? {
+                if stubHasMarkedText {
+                    return textRange(from: beginningOfDocument, to: endOfDocument)
+                }
+                return nil
+            }
+
+            override var canBecomeFirstResponder: Bool {
+                allowFirstResponder
+            }
+        }
+
+        var icon: String? = nil
+        var isFocused = true
+        var returnCount = 0
+        var focusFailedCount = 0
+        var browseRequestedCount = 0
+
+        let fieldView = EmojiKeyboardField(
+            icon: Binding(get: { icon }, set: { icon = $0 }),
+            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
+            onReturn: { returnCount += 1 },
+            onFocusFailed: { focusFailedCount += 1 },
+            onRequestFallbackPicker: { browseRequestedCount += 1 }
+        )
+        let coordinator = fieldView.makeCoordinator()
+        let stubField = StubTextField(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        coordinator.textField = stubField
+
+        // 1. Accessory toolbar dynamically toggles Remove button based on icon presence.
+        let toolbar = coordinator.makeAccessoryToolbar(hasIcon: false)
+        XCTAssertEqual(toolbar.items?.count, 3)
+        XCTAssertFalse(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? true)
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarDoneButton" } ?? false)
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarBrowseButton" } ?? false)
+
+        // 2. Valid emoji updates icon, clears buffer, and shows Remove button.
+        stubField.text = "🔬"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "")
+        XCTAssertTrue(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? false)
+
+        // 3. Plain ASCII text never overwrites icon.
+        stubField.text = "crab"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "")
+
+        // 4. IME composition (`markedTextRange != nil`) defers extraction and guards deleteBackward.
+        stubField.stubHasMarkedText = true
+        stubField.text = "🚀"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "🔬")
+        XCTAssertEqual(stubField.text, "🚀")
+
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertEqual(icon, "🔬", "deleteBackward must not clear icon during active IME composition")
+
+        // 5. Non-empty uncommitted buffer guards deleteBackward.
+        stubField.stubHasMarkedText = false
+        stubField.text = "x"
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertEqual(icon, "🔬", "deleteBackward must not clear icon when text buffer is non-empty")
+
+        // 6. Empty field with no marked text clears icon on deleteBackward.
+        stubField.text = ""
+        coordinator.handleDeleteBackward(for: stubField)
+        XCTAssertNil(icon)
+        XCTAssertFalse(toolbar.items?.contains { $0.accessibilityIdentifier == "deckEmoji.toolbarRemoveButton" } ?? true)
+
+        // 7. Toolbar Remove / Done / Browse actions work cleanly.
+        stubField.text = "👩🏽‍❤️‍💋‍👨🏾"
+        coordinator.textDidChange(stubField)
+        XCTAssertEqual(icon, "👩🏽‍❤️‍💋‍👨🏾")
+        coordinator.handleRemoveTapped()
+        XCTAssertNil(icon)
+
+        coordinator.handleDoneTapped()
+        XCTAssertFalse(isFocused)
+
+        isFocused = true
+        coordinator.handleBrowseTapped()
+        XCTAssertFalse(isFocused)
+        XCTAssertEqual(browseRequestedCount, 1)
+
+        // 8. Return key resigns, resets isFocused, and invokes onReturn.
+        isFocused = true
+        XCTAssertFalse(coordinator.textFieldShouldReturn(stubField))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(isFocused)
+        XCTAssertEqual(returnCount, 1)
+
+        // 9. becomeFirstResponder() failure resets isFocused and triggers onFocusFailed.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.addSubview(stubField)
+        defer {
+            stubField.removeFromSuperview()
+            window.isHidden = true
+        }
+        stubField.allowFirstResponder = false
+        isFocused = true
+        coordinator.focusIfNeeded(stubField)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(isFocused, "Failed becomeFirstResponder() must reset isFocused so state never wedges true")
+        XCTAssertEqual(focusFailedCount, 1)
+    }
+
+    @MainActor
+    func testDeckEmojiCreateEditClearAndPropagationAcrossDTOs() async throws {
+        let (_, store) = try makeTempStore()
+        let appState = AppState(store: store)
+        let now: Int64 = 1_765_000_000_000
+
+        // 1. Create deck with emoji (color auto-populated by core) and deck without emoji.
+        let createdEmojiDeck = await appState.createDeck(name: "Languages::Japanese", icon: "🇯🇵")
+        let emojiDeck = try XCTUnwrap(createdEmojiDeck)
+        XCTAssertEqual(emojiDeck.icon, "🇯🇵")
+        XCTAssertFalse(emojiDeck.color.isEmpty)
+
+        let createdPlainDeck = await appState.createDeck(name: "Systems::Rust", icon: nil)
+        let plainDeck = try XCTUnwrap(createdPlainDeck)
+        XCTAssertNil(plainDeck.icon)
+        XCTAssertFalse(plainDeck.color.isEmpty)
+
+        // 2. Verify icon propagates to TodaySummary, Search hits, and Stats byDeck.
+        _ = try await store.createCard(
+            deckId: emojiDeck.id,
+            front: "What is 食べる?",
+            back: "To eat",
+            tags: ["jlpt"],
+            nowMs: now
+        )
+        let session = try await store.startStudy(deckId: emojiDeck.id, nowMs: now + 10)
+        _ = try await store.studyReveal(session: session, nowMs: now + 15)
+        _ = try await store.studyGrade(session: session, grade: .easy, nowMs: now + 20)
+
+        await appState.refreshAll()
+        XCTAssertEqual(
+            appState.todaySummary?.decks.first(where: { $0.id == emojiDeck.id })?.icon,
+            "🇯🇵"
+        )
+        XCTAssertNil(
+            appState.todaySummary?.decks.first(where: { $0.id == plainDeck.id })?.icon
+        )
+
+        let hits = try await store.searchCards(query: "食べる")
+        XCTAssertEqual(hits.first?.deckIcon, "🇯🇵")
+
+        let stats = try await store.getStats(deckId: nil, days: 30, nowMs: now + 30)
+        XCTAssertEqual(stats.reviews, 1, "Expected 1 review in stats; byDeck=\(stats.byDeck)")
+        let deckStat = try XCTUnwrap(stats.byDeck.first(where: { $0.deckId == emojiDeck.id }), "Missing deck in byDeck=\(stats.byDeck)")
+        XCTAssertEqual(deckStat.deckIcon, "🇯🇵")
+
+        // 3. Edit deck: nil patch preserves existing icon, .set updates icon, .clear removes icon.
+        let preservedDeck = await appState.updateDeck(id: emojiDeck.id, name: "Languages::Japanese N5", icon: nil)
+        let preserved = try XCTUnwrap(preservedDeck)
+        XCTAssertEqual(preserved.icon, "🇯🇵")
+
+        let updatedDeck = await appState.updateDeck(id: emojiDeck.id, icon: .set(icon: "🎌"))
+        let updated = try XCTUnwrap(updatedDeck)
+        XCTAssertEqual(updated.icon, "🎌")
+        XCTAssertEqual(appState.decks.first(where: { $0.id == emojiDeck.id })?.icon, "🎌")
+
+        let clearedDeck = await appState.updateDeck(id: emojiDeck.id, icon: .clear)
+        let cleared = try XCTUnwrap(clearedDeck)
+        XCTAssertNil(cleared.icon)
+        XCTAssertNil(appState.decks.first(where: { $0.id == emojiDeck.id })?.icon)
+        XCTAssertNil(appState.todaySummary?.decks.first(where: { $0.id == emojiDeck.id })?.icon)
+
+        // 4. Rejecting invalid multi-grapheme icon surfaces toast error and preserves persisted state.
+        let rejected = await appState.updateDeck(id: plainDeck.id, icon: .set(icon: "🦀🔥"))
+        XCTAssertNil(rejected)
+        XCTAssertNotNil(appState.toastMessage)
+        let fetchedPlain = try await store.getDeck(id: plainDeck.id)
+        XCTAssertNil(fetchedPlain?.icon)
+    }
+
+    @MainActor
+    func testDeckEmojiViewsRenderCleanlyInLightAndDark() async throws {
+        let (_, store) = try makeTempStore()
+        let appState = AppState(store: store)
+        let d1 = await appState.createDeck(name: "Systems::Rust", icon: "🦀")
+        let d2 = await appState.createDeck(name: "Medicine::Cardiology", icon: nil)
+        let d3 = await appState.createDeck(name: "Languages::Japanese", icon: "🇯🇵")
+        _ = try XCTUnwrap(d1)
+        _ = try XCTUnwrap(d2)
+        _ = try XCTUnwrap(d3)
+        await appState.refreshAll()
+
+        let phoneSize = CGSize(width: 393, height: 852)
+
+        let decksLight = await renderWithHostingController(DecksView(appState: appState), size: phoneSize, interfaceStyle: .light)
+        let decksDark = await renderWithHostingController(DecksView(appState: appState), size: phoneSize, interfaceStyle: .dark)
+        let lightLum = try inspectRenderedImage(decksLight, expectedSize: phoneSize, label: "DecksView.emoji(light)")
+        let darkLum = try inspectRenderedImage(decksDark, expectedSize: phoneSize, label: "DecksView.emoji(dark)")
+        XCTAssertGreaterThan(lightLum, darkLum + 40)
+        exportScreenshotIfConfigured(decksLight, filename: "ios-decks-emoji-light.png")
+        exportScreenshotIfConfigured(decksDark, filename: "ios-decks-emoji-dark.png")
+
+        let newDeckLight = await renderWithHostingController(NewDeckSheet(appState: appState), size: phoneSize, interfaceStyle: .light)
+        let newDeckDark = await renderWithHostingController(NewDeckSheet(appState: appState), size: phoneSize, interfaceStyle: .dark)
+        _ = try inspectRenderedImage(newDeckLight, expectedSize: phoneSize, label: "NewDeckSheet.emoji(light)")
+        _ = try inspectRenderedImage(newDeckDark, expectedSize: phoneSize, label: "NewDeckSheet.emoji(dark)")
+        exportScreenshotIfConfigured(newDeckLight, filename: "ios-new-deck-emoji-light.png")
+        exportScreenshotIfConfigured(newDeckDark, filename: "ios-new-deck-emoji-dark.png")
+
+        if let rustDeck = d1 {
+            let optionsLight = await renderWithHostingController(
+                DeckOptionsSheet(appState: appState, deckId: rustDeck.id, onDeleted: nil),
+                size: phoneSize,
+                interfaceStyle: .light
+            )
+            _ = try inspectRenderedImage(optionsLight, expectedSize: phoneSize, label: "DeckOptionsSheet.emoji(light)")
+            exportScreenshotIfConfigured(optionsLight, filename: "ios-deck-options-emoji-light.png")
+        }
+
+        // Render DeckIconView for both emoji and neutral SF symbol variants.
+        let iconStrip = HStack(spacing: 16) {
+            DeckIconView(icon: "🦀", hasSubdecks: false, size: 16, slotWidth: 20)
+            DeckIconView(icon: nil, hasSubdecks: false, size: 16, slotWidth: 20)
+            DeckIconView(icon: nil, hasSubdecks: true, size: 16, slotWidth: 20)
+            DeckIconView(icon: "👨‍👩‍👧‍👦", hasSubdecks: true, size: 16, slotWidth: 20)
+        }
+        .padding(20)
+        .background(RemColor.surface)
+        let stripImage = renderWithImageRenderer(iconStrip, size: CGSize(width: 240, height: 64), colorScheme: .light)
+        _ = try inspectRenderedImage(stripImage, expectedSize: CGSize(width: 240, height: 64), label: "DeckIconView")
     }
 }
 

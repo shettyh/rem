@@ -16,13 +16,13 @@ import type {
   ProposalMetadata,
   ProposeDraftsResult,
   ReviewLog,
-  SchedulerKind,
   StartedStudy,
   StudyGradeOutcome,
   StudyRequest,
   StudyView,
   TodaySummary,
 } from '../domain/models'
+import { trimDeckIconWhitespace } from '../domain/deckIcon'
 import type { DeckBackup } from './backup'
 import type {
   CardPatch,
@@ -57,8 +57,14 @@ export class TauriStorage implements Storage {
     this.notify()
   }
 
-  async createDeck(name: string, _kind: SchedulerKind = 'fsrs'): Promise<Deck> {
-    const deck = await this.call<Deck>('storage_create_deck', { name, now: this.now() })
+  async createDeck(name: string, icon?: string): Promise<Deck> {
+    const normalizedIcon =
+      icon !== undefined && trimDeckIconWhitespace(icon).length > 0 ? icon : null
+    const deck = await this.call<Deck>('storage_create_deck', {
+      name,
+      icon: normalizedIcon,
+      now: this.now(),
+    })
     this.notify()
     return deck
   }

@@ -70,11 +70,30 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
                 if let Some(&prev_idx) = deck_upsert_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_mut() {
                         if hlc.as_str() > prev.payload.hlc() {
+                            // If a later DeckUpsert omits `icon` (`None`, e.g. from a legacy payload),
+                            // carry forward an explicit `Some(...)` icon from the superseded op so
+                            // folding never drops an earlier icon set or clear.
+                            let preserved_icon = match (&prev.payload, &payload) {
+                                (
+                                    SyncOp::DeckUpsert {
+                                        icon: Some(prev_icon),
+                                        ..
+                                    },
+                                    SyncOp::DeckUpsert { icon: None, .. },
+                                ) => Some(prev_icon.clone()),
+                                _ => None,
+                            };
+                            let mut next_payload = payload;
+                            if let Some(prev_icon) = preserved_icon {
+                                if let SyncOp::DeckUpsert { icon, .. } = &mut next_payload {
+                                    *icon = Some(prev_icon);
+                                }
+                            }
                             // Update in place at `prev_idx` so the deck still precedes any
                             // `CardCreate` referencing this deck in the same batch.
                             prev.folded_op_ids.push(op_id.clone());
                             prev.op_id = op_id;
-                            prev.payload = payload;
+                            prev.payload = next_payload;
                             continue;
                         }
                     }
@@ -245,6 +264,7 @@ mod tests {
                     id: "d1".into(),
                     name: "Draft Name".into(),
                     color: "#111111".into(),
+                    icon: Some(Some("📝".into())),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(1000, 0),
@@ -274,6 +294,7 @@ mod tests {
                     id: "d1".into(),
                     name: "Final Name".into(),
                     color: "#222222".into(),
+                    icon: Some(Some("🚀".into())),
                     settings: DeckSettings::default(),
                     created_at: 1000,
                     hlc: hlc(1020, 0),
@@ -286,12 +307,153 @@ mod tests {
         assert_eq!(batch.ops[0].op_id, "op-d2");
         assert!(matches!(
             &batch.ops[0].payload,
-            SyncOp::DeckUpsert { name, .. } if name == "Final Name"
+            SyncOp::DeckUpsert {
+                name,
+                icon: Some(Some(icon)),
+                ..
+            } if name == "Final Name" && icon == "🚀"
         ));
         assert_eq!(batch.ops[1].op_id, "op-c1");
 
         let expanded = batch.expand_acked_ids(&["op-d2".into(), "op-c1".into()]);
         assert_eq!(expanded, vec!["op-d1", "op-d2", "op-c1"]);
+    }
+
+    #[test]
+    fn folds_deck_upsert_icon_set_update_clear_and_preserves_icon_on_omitted_later_op() {
+        // 1. Set -> update -> explicit clear folds to `Some(None)`.
+        let cleared_batch = coalesce_outbox_batch(vec![
+            outbox(
+                1,
+                "op-set",
+                SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Rust".into(),
+                    color: "#111111".into(),
+                    icon: Some(Some("🦀".into())),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(1000, 0),
+                },
+            ),
+            outbox(
+                2,
+                "op-update",
+                SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Rust".into(),
+                    color: "#111111".into(),
+                    icon: Some(Some("⚡".into())),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(1010, 0),
+                },
+            ),
+            outbox(
+                3,
+                "op-clear",
+                SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Rust".into(),
+                    color: "#111111".into(),
+                    icon: Some(None),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(1020, 0),
+                },
+            ),
+        ]);
+        assert_eq!(cleared_batch.ops.len(), 1);
+        assert_eq!(cleared_batch.ops[0].op_id, "op-clear");
+        assert!(matches!(
+            &cleared_batch.ops[0].payload,
+            SyncOp::DeckUpsert {
+                icon: Some(None),
+                ..
+            }
+        ));
+        assert_eq!(
+            cleared_batch.expand_acked_ids(&["op-clear".into()]),
+            vec!["op-set", "op-update", "op-clear"]
+        );
+
+        // 2. Explicit `Some(Some("🦀"))` followed by omitted `None` preserves `Some(Some("🦀"))`.
+        let preserved_set = coalesce_outbox_batch(vec![
+            outbox(
+                1,
+                "op-icon",
+                SyncOp::DeckUpsert {
+                    id: "d2".into(),
+                    name: "Rust".into(),
+                    color: "#111111".into(),
+                    icon: Some(Some("🦀".into())),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(2000, 0),
+                },
+            ),
+            outbox(
+                2,
+                "op-omit",
+                SyncOp::DeckUpsert {
+                    id: "d2".into(),
+                    name: "Rust Renamed".into(),
+                    color: "#222222".into(),
+                    icon: None,
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(2010, 0),
+                },
+            ),
+        ]);
+        assert_eq!(preserved_set.ops.len(), 1);
+        assert!(matches!(
+            &preserved_set.ops[0].payload,
+            SyncOp::DeckUpsert {
+                name,
+                icon: Some(Some(icon)),
+                ..
+            } if name == "Rust Renamed" && icon == "🦀"
+        ));
+
+        // 3. Explicit clear `Some(None)` followed by omitted `None` preserves `Some(None)`.
+        let preserved_clear = coalesce_outbox_batch(vec![
+            outbox(
+                1,
+                "op-clear",
+                SyncOp::DeckUpsert {
+                    id: "d3".into(),
+                    name: "Rust".into(),
+                    color: "#111111".into(),
+                    icon: Some(None),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(3000, 0),
+                },
+            ),
+            outbox(
+                2,
+                "op-omit",
+                SyncOp::DeckUpsert {
+                    id: "d3".into(),
+                    name: "Rust Renamed".into(),
+                    color: "#222222".into(),
+                    icon: None,
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(3010, 0),
+                },
+            ),
+        ]);
+        assert_eq!(preserved_clear.ops.len(), 1);
+        assert!(matches!(
+            &preserved_clear.ops[0].payload,
+            SyncOp::DeckUpsert {
+                name,
+                icon: Some(None),
+                ..
+            } if name == "Rust Renamed"
+        ));
     }
 
     #[test]

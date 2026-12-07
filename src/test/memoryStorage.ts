@@ -25,6 +25,7 @@ import type {
   TodaySummary,
 } from '../domain/models'
 import { DEFAULT_DECK_SETTINGS, FSRS_STATE, MS_PER_DAY, initialFsrsState } from '../domain/models'
+import { trimDeckIconWhitespace, validateDeckIcon } from '../domain/deckIcon'
 import type { CardPatch, DeckPatch, ImportResult, Storage } from '../data/Storage'
 import { planImport, type DeckBackup } from '../data/backup'
 import { extractSiblingCardIndices } from '../features/cards/occlusion'
@@ -153,10 +154,14 @@ export class MemoryStorage implements Storage {
     }
   }
 
-  async createDeck(name: string, kind: SchedulerKind = 'fsrs'): Promise<Deck> {
+  async createDeck(name: string, icon?: string): Promise<Deck> {
     const now = Date.now()
     const normalized = normalizeDeckName(name)
-    this.ensureAncestorDecks(normalized, kind, now, now)
+    const validatedIcon =
+      icon !== undefined && trimDeckIconWhitespace(icon).length > 0
+        ? validateDeckIcon(icon)
+        : undefined
+    this.ensureAncestorDecks(normalized, 'fsrs', now, now)
     const id = this.nextId('deck')
     const deck: Deck = {
       id,
@@ -164,7 +169,8 @@ export class MemoryStorage implements Storage {
       createdAt: now,
       updatedAt: now,
       color: deckColor(id),
-      schedulerKind: kind,
+      ...(validatedIcon !== undefined ? { icon: validatedIcon } : {}),
+      schedulerKind: 'fsrs',
       settings: { ...DEFAULT_DECK_SETTINGS },
     }
     this.decks.set(id, deck)
@@ -185,7 +191,23 @@ export class MemoryStorage implements Storage {
     if (!existing) return
     const now = Date.now()
     const nextName = patch.name !== undefined ? normalizeDeckName(patch.name) : existing.name
-    this.decks.set(id, { ...existing, ...patch, name: nextName, updatedAt: now })
+    let nextIcon = existing.icon
+    if (patch.icon !== undefined) {
+      nextIcon = patch.icon === null ? undefined : validateDeckIcon(patch.icon)
+    }
+    const updated: Deck = {
+      ...existing,
+      ...(patch.color !== undefined ? { color: patch.color } : {}),
+      ...(patch.settings !== undefined ? { settings: patch.settings } : {}),
+      name: nextName,
+      updatedAt: now,
+    }
+    if (nextIcon !== undefined) {
+      updated.icon = nextIcon
+    } else {
+      delete updated.icon
+    }
+    this.decks.set(id, updated)
     if (nextName !== existing.name) {
       const prefix = `${existing.name}::`
       for (const child of this.decks.values()) {
@@ -324,7 +346,12 @@ export class MemoryStorage implements Storage {
         .join('\n')
         .toLocaleLowerCase()
       if (tokens.every((t) => hay.includes(t))) {
-        hits.push({ card, deckName: deck.name, deckColor: deck.color })
+        hits.push({
+          card,
+          deckName: deck.name,
+          deckColor: deck.color,
+          ...(deck.icon !== undefined ? { deckIcon: deck.icon } : {}),
+        })
       }
     }
     hits.sort((a, b) => b.card.updatedAt - a.card.updatedAt)
@@ -554,6 +581,7 @@ export class MemoryStorage implements Storage {
         id: deck.id,
         name: deck.name,
         color: deck.color,
+        ...(deck.icon !== undefined ? { icon: deck.icon } : {}),
         totalCards: cards.length,
         dueCount: dueCards.length,
         newDueCount,
@@ -589,12 +617,14 @@ export class MemoryStorage implements Storage {
     const now = Date.now()
     for (const d of normalized) {
       const deckId = this.nextId('deck')
+      const validatedIcon = d.icon !== undefined ? validateDeckIcon(d.icon) : undefined
       this.decks.set(deckId, {
         id: deckId,
         name: d.name,
         createdAt: d.createdAt,
         updatedAt: now,
         color: d.color ?? deckColor(deckId),
+        ...(validatedIcon !== undefined ? { icon: validatedIcon } : {}),
         schedulerKind: d.schedulerKind,
         settings: d.settings,
       })

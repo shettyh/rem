@@ -34,10 +34,11 @@ function renderAt(storage: Storage, path: string) {
 describe('CardEditorPage', () => {
   it('creates a card and navigates back to the deck', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('D', 'fsrs')
+    const deck = await storage.createDeck('D', '🦀')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     await expect.element(screen.getByText('D', { exact: true })).toBeVisible()
+    expect(screen.container.querySelector('.header-deck-chip .deck-icon--emoji')?.textContent).toBe('🦀')
     const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
     front.focus()
     await userEvent.type(front, 'Capital of France')
@@ -55,7 +56,7 @@ describe('CardEditorPage', () => {
 
   it('saves and resets for the next card with Save & add another', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('D', 'fsrs')
+    const deck = await storage.createDeck('D')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
@@ -285,7 +286,7 @@ describe('CardEditorPage', () => {
 
   it('commits comma-separated tag input into chips without losing trailing text', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('Geography', 'fsrs')
+    const deck = await storage.createDeck('Geography')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     const front = screen.container.querySelector('[aria-label="Front"]') as HTMLElement
@@ -317,7 +318,7 @@ describe('CardEditorPage', () => {
 
   it('creates cloze sibling cards with status banner via createCardOrCloze', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('Biology', 'fsrs')
+    const deck = await storage.createDeck('Biology')
     const createClozeSpy = vi.spyOn(storage, 'createCardOrCloze')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
@@ -348,7 +349,7 @@ describe('CardEditorPage', () => {
 
   it('editing an existing cloze card shows sibling-update banner and calls updateClozeNote', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('Biology', 'fsrs')
+    const deck = await storage.createDeck('Biology')
     const [c1, c2] = await storage.createCardOrCloze(
       deck.id,
       'The {{c1::mitochondria}} is the {{c2::powerhouse}}.',
@@ -383,7 +384,7 @@ describe('CardEditorPage', () => {
 
   it('switches into Image Occlusion mode on upload, blocks save at 0 masks, and saves once a mask is drawn', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('Anatomy', 'fsrs')
+    const deck = await storage.createDeck('Anatomy')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     const svgText =
@@ -464,7 +465,7 @@ describe('CardEditorPage', () => {
 
   it('inserts an audio asset markdown link via the audio attachment picker', async () => {
     const storage = freshStorage()
-    const deck = await storage.createDeck('Japanese', 'fsrs')
+    const deck = await storage.createDeck('Japanese')
     const screen = await renderAt(storage, `/decks/${deck.id}/cards/new`)
 
     await expect.element(screen.getByRole('button', { name: 'Audio clip' })).toBeVisible()

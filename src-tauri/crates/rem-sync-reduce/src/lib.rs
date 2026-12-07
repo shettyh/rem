@@ -4,6 +4,7 @@
 //! (depended on by `rem-core`) and `wasm32-unknown-unknown` (executed in Cloudflare Workers).
 
 mod assets;
+mod deck_icon;
 mod deck_name;
 mod error;
 mod hlc;
@@ -14,13 +15,14 @@ mod tags;
 mod wasm;
 
 pub use assets::asset_refs;
+pub use deck_icon::{validate_deck_icon, MAX_DECK_ICON_BYTES};
 pub use deck_name::{normalize_deck_name, DECK_SEPARATOR};
 pub use error::ReduceError;
 pub use hlc::{validate_device_id, Hlc, DEVICE_ID_LEN, MAX_HLC_COUNTER, MAX_HLC_WALL_MS};
 pub use models::{
-    CardProvenance, DeckSettings, DraftSource, FsrsCardState, FsrsState, Grade, Id, InsertionOrder,
-    LeechAction, RemoteSyncOp, SchedulerKind, SchedulingState, SyncOp, TombstoneKind,
-    MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
+    deserialize_double_option, CardProvenance, DeckSettings, DraftSource, FsrsCardState, FsrsState,
+    Grade, Id, InsertionOrder, LeechAction, RemoteSyncOp, SchedulerKind, SchedulingState, SyncOp,
+    TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS, MAX_VALID_TIMESTAMP_MS,
 };
 pub use snapshot::{
     CompactedSnapshot, ReducerOpEnvelope, SnapshotCard, SnapshotDeck, SnapshotReducer,

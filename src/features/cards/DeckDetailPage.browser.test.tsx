@@ -296,3 +296,33 @@ test('windows multi-cloze previews around each active span and renders clean ima
   const content = document.querySelector<HTMLElement>('.content')!
   expect(content.scrollWidth).toBe(content.clientWidth)
 })
+
+test('renders deck emoji in the header when set and on subdeck rows', async () => {
+  const storage = freshStorage()
+  const parent = await storage.createDeck('Japanese', '🇯🇵')
+  const child = await storage.createDeck('Japanese::Kanji', '🌸')
+  await storage.createCard(child.id, '日', 'sun / day')
+
+  await renderRoute({
+    storage,
+    path: '/decks/:deckId',
+    entry: `/decks/${parent.id}`,
+    element: <DeckDetailPage />,
+  })
+
+  await expect.element(page.getByLabelText('Subdecks list').getByText('Kanji')).toBeVisible()
+  expect(document.querySelector('.page-header .header-deck-emoji')?.textContent).toBe('🇯🇵')
+  expect(document.querySelector('.subdecks-rows .deck-icon--emoji')?.textContent).toBe('🌸')
+
+  // Inline + Subdeck form supports picking an emoji for the new subdeck
+  await page.getByRole('button', { name: '+ Subdeck' }).click()
+  await page.getByRole('button', { name: 'Choose subdeck icon' }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('crab')
+  await page.getByRole('button', { name: 'Crab' }).click()
+  await page.getByPlaceholder('Subdeck inside Japanese…').fill('Vocab')
+  await page.getByRole('button', { name: 'Create' }).click()
+
+  await expect
+    .poll(async () => (await storage.listDecks()).find((d) => d.name === 'Japanese::Vocab')?.icon)
+    .toBe('🦀')
+})

@@ -41,6 +41,11 @@ impl Collection {
                     deck.name
                 )));
             }
+            deck.icon = deck
+                .icon
+                .as_deref()
+                .map(crate::validate_deck_icon)
+                .transpose()?;
             crate::validate_deck_settings(&deck.settings)?;
             for card in &deck.cards {
                 if card.front.trim().is_empty() {
@@ -128,14 +133,15 @@ impl Collection {
             };
             transaction.execute(
                 "INSERT INTO decks(
-                    id, name, created_at, updated_at, color, scheduler_kind, settings_json, hlc
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'fsrs', ?6, ?7)",
+                    id, name, created_at, updated_at, color, icon, scheduler_kind, settings_json, hlc
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fsrs', ?7, ?8)",
                 params![
                     deck_id,
                     backup.name,
                     backup.created_at,
                     now,
                     color,
+                    backup.icon,
                     settings_json,
                     deck_hlc,
                 ],
@@ -147,6 +153,7 @@ impl Collection {
                         id: deck_id.clone(),
                         name: backup.name,
                         color,
+                        icon: Some(backup.icon),
                         settings: backup.settings,
                         created_at: backup.created_at,
                         hlc: deck_hlc,

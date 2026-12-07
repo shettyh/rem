@@ -278,3 +278,87 @@ test('toggling buryRelated and showTimer persists to deck settings via updateDec
   await timerSwitch.click()
   await expect.poll(async () => (await storage.getDeck(deck.id))?.settings.showTimer).toBe(false)
 })
+
+test('picks and removes a deck emoji immediately in Deck Options', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Biology')
+  const updateSpy = vi.spyOn(storage, 'updateDeck')
+
+  await renderRoute({
+    storage,
+    path: '/decks/:deckId/options',
+    entry: `/decks/${deck.id}/options`,
+    element: <DeckSettingsPage />,
+  })
+
+  // Pick emoji via search
+  await page.getByRole('button', { name: 'Choose deck icon' }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('dna')
+  await page.getByRole('button', { name: 'DNA' }).click()
+
+  await expect.poll(async () => (await storage.getDeck(deck.id))?.icon).toBe('🧬')
+  expect(updateSpy).toHaveBeenCalledWith(deck.id, { icon: '🧬' })
+
+  // Remove emoji via footer Remove button
+  await page.getByRole('button', { name: /Deck icon 🧬/ }).click()
+  await page.getByRole('button', { name: 'Remove' }).click()
+
+  await expect.poll(async () => (await storage.getDeck(deck.id))?.icon).toBeUndefined()
+  expect(updateSpy).toHaveBeenCalledWith(deck.id, { icon: null })
+  await expect.element(page.getByRole('button', { name: 'Choose deck icon' })).toBeVisible()
+})
+
+test('guards rapid out-of-order icon saves against stale rollback and rolls back latest failure', async () => {
+  localStorage.removeItem('rem:recent-deck-emojis')
+  const storage = freshStorage()
+  const deck = await storage.createDeck('Biology', '📚')
+  const realUpdateDeck = storage.updateDeck.bind(storage)
+
+  let rejectFirst!: (err: Error) => void
+  let callCount = 0
+  vi.spyOn(storage, 'updateDeck').mockImplementation((id, patch) => {
+    callCount += 1
+    if (callCount === 1) {
+      return new Promise<void>((_, reject) => {
+        rejectFirst = reject
+      })
+    }
+    if (callCount === 3) {
+      return Promise.reject(new Error('Disk full'))
+    }
+    return realUpdateDeck(id, patch)
+  })
+
+  await renderRoute({
+    storage,
+    path: '/decks/:deckId/options',
+    entry: `/decks/${deck.id}/options`,
+    element: <DeckSettingsPage />,
+  })
+
+  // First rapid edit (🦀) hangs
+  await page.getByRole('button', { name: /Deck icon 📚/ }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('crab')
+  await page.getByRole('button', { name: 'Crab' }).click()
+  await expect.element(page.getByRole('button', { name: /Deck icon 🦀/ })).toBeVisible()
+
+  // Second rapid edit (🧬) succeeds immediately
+  await page.getByRole('button', { name: /Deck icon 🦀/ }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('dna')
+  await page.getByRole('button', { name: 'DNA' }).click()
+  await expect.poll(async () => (await storage.getDeck(deck.id))?.icon).toBe('🧬')
+
+  // First stale edit now fails — must NOT revert 🧬 or show an error alert
+  rejectFirst(new Error('Stale timeout'))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await expect.element(page.getByRole('button', { name: /Deck icon 🧬/ })).toBeVisible()
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument()
+
+  // Latest edit failing rolls back to persisted icon (🧬) and surfaces alert
+  await page.getByRole('button', { name: /Deck icon 🧬/ }).click()
+  await page.getByRole('textbox', { name: 'Search emoji or paste one' }).fill('fire')
+  await page.getByRole('button', { name: 'Fire' }).click()
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Disk full')
+  await expect.element(page.getByRole('button', { name: /Deck icon 🧬/ })).toBeVisible()
+})

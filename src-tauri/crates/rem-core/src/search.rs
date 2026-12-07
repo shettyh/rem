@@ -17,6 +17,8 @@ pub struct CardSearchHit {
     pub card: Card,
     pub deck_name: String,
     pub deck_color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_icon: Option<String>,
 }
 
 /// Register deterministic SQLite scalar functions used by `cards_fts` triggers and rebuilds
@@ -102,7 +104,7 @@ fn run_fts_search(
     // Non-furigana cards leave reading columns empty so Latin BM25 ranking is preserved,
     // while direct surface matches gently outrank reading-only matches on Japanese cards.
     let sql = format!(
-        "SELECT {CARD_COLUMNS_ALIASED}, d.name AS deck_name, d.color AS deck_color
+        "SELECT {CARD_COLUMNS_ALIASED}, d.name AS deck_name, d.color AS deck_color, d.icon AS deck_icon
          FROM cards_fts
          JOIN cards c ON c.id = cards_fts.card_id
          JOIN decks d ON d.id = c.deck_id
@@ -126,7 +128,7 @@ fn run_like_search(
     let escaped = escape_like(query);
     let pattern = format!("%{escaped}%");
     let sql = format!(
-        "SELECT {CARD_COLUMNS_ALIASED}, d.name AS deck_name, d.color AS deck_color
+        "SELECT {CARD_COLUMNS_ALIASED}, d.name AS deck_name, d.color AS deck_color, d.icon AS deck_icon
          FROM cards c
          JOIN decks d ON d.id = c.deck_id
          WHERE (?2 IS NULL OR c.deck_id = ?2)
@@ -154,6 +156,7 @@ fn hit_from_row(row: &Row<'_>) -> rusqlite::Result<CardSearchHit> {
         card: card_from_row(row)?,
         deck_name: row.get("deck_name")?,
         deck_color: row.get("deck_color")?,
+        deck_icon: row.get("deck_icon")?,
     })
 }
 

@@ -215,8 +215,8 @@ struct RemApp: App {
     }
 
     private static func seedUITestFixture(store: RemStore, dbPath: String) async throws {
-        let rustDeck = try await store.createDeck(name: "Systems::Rust", color: RemColor.deckPalette[0])
-        let cardiologyDeck = try await store.createDeck(name: "Medicine::Cardiology", color: RemColor.deckPalette[2])
+        let rustDeck = try await store.createDeck(name: "Systems::Rust", icon: "🦀")
+        let cardiologyDeck = try await store.createDeck(name: "Medicine::Cardiology", icon: nil)
 
         _ = try await store.createCard(
             deckId: rustDeck.id,

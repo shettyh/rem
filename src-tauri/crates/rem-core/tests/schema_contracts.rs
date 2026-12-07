@@ -321,6 +321,7 @@ fn daily_stats_uuid_pk_survives_all_mutators_without_unique_conflict() {
                 created_at: NOW + 90,
                 scheduler_kind: SchedulerKind::Fsrs,
                 color: None,
+                icon: None,
                 settings: DeckSettings {
                     learn_steps: String::new(),
                     relearn_steps: String::new(),

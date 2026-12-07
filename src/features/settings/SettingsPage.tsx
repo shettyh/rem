@@ -14,6 +14,7 @@ import {
 } from '../../data/SyncClient'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { DeckIcon } from '../../ui/DeckIcon'
 import { PageHeader } from '../../ui/PageHeader'
 import { SegToggle } from '../../ui/SegToggle'
 import { Switch } from '../../ui/Switch'
@@ -1103,7 +1104,8 @@ export function SettingsPage() {
                         checked={selected.has(d.id)}
                         onChange={() => toggle(d.id)}
                       />
-                      {d.name}
+                      <DeckIcon icon={d.icon} size={14} className="settings-deck-icon" />
+                      <span className="settings-deck-name">{d.name}</span>
                     </label>
                   ))}
                 </div>

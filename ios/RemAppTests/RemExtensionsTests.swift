@@ -424,6 +424,96 @@ final class RemExtensionsTests: XCTestCase {
         XCTAssertEqual(deckList.decks.map(\.name), ["Alpha", "Zeta"])
     }
 
+    func testWidgetAndDeckListSnapshotsPersistDeckIconsAndDecodeLegacyV1WithoutIcon() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try makeTempStore(in: root)
+        let container = RemSharedContainer(rootDirectory: root.appendingPathComponent("shared", isDirectory: true))
+        let nowMs: Int64 = 1_765_100_000_000
+        let nowDate = Date(timeIntervalSince1970: TimeInterval(nowMs + 100) / 1000.0)
+
+        let rust = try await store.createDeck(name: "Rust", color: nil, icon: "🦀", nowMs: nowMs)
+        let math = try await store.createDeck(name: "Math", color: nil, icon: nil, nowMs: nowMs + 1)
+        _ = try await store.createCard(deckId: rust.id, front: "Pin?", back: "Pinned", tags: [], nowMs: nowMs + 2)
+        _ = try await store.createCard(deckId: math.id, front: "2+2?", back: "4", tags: [], nowMs: nowMs + 3)
+
+        let summary1 = try await store.getTodaySummary(nowMs: nowMs + 100)
+        let decks1 = try await store.listDecks()
+        let changed1 = await store.publishSharedSnapshots(
+            summary: summary1,
+            decks: decks1,
+            defaultDeckId: rust.id,
+            container: container,
+            now: nowDate,
+            reloadWidgets: false
+        )
+        XCTAssertTrue(changed1)
+
+        let widgetSnap1 = try XCTUnwrap(WidgetSnapshotStore.read(from: container))
+        XCTAssertEqual(widgetSnap1.topDecks.first(where: { $0.id == rust.id })?.icon, "🦀")
+        XCTAssertNil(widgetSnap1.topDecks.first(where: { $0.id == math.id })?.icon)
+
+        let deckList1 = try XCTUnwrap(DeckListSnapshotStore.read(from: container))
+        XCTAssertEqual(deckList1.decks.first(where: { $0.id == rust.id })?.icon, "🦀")
+        XCTAssertNil(deckList1.decks.first(where: { $0.id == math.id })?.icon)
+
+        // Updating a deck's icon invalidates the widget snapshot fingerprint and updates both JSON files.
+        _ = try await store.updateDeck(id: math.id, icon: .set(icon: "📐"), nowMs: nowMs + 200)
+        let summary2 = try await store.getTodaySummary(nowMs: nowMs + 200)
+        let decks2 = try await store.listDecks()
+        let changed2 = await store.publishSharedSnapshots(
+            summary: summary2,
+            decks: decks2,
+            defaultDeckId: rust.id,
+            container: container,
+            now: nowDate.addingTimeInterval(5),
+            reloadWidgets: false
+        )
+        XCTAssertTrue(changed2, "Changing a deck's emoji icon must trigger widget snapshot refresh")
+        let widgetSnap2 = try XCTUnwrap(WidgetSnapshotStore.read(from: container))
+        XCTAssertEqual(widgetSnap2.topDecks.first(where: { $0.id == math.id })?.icon, "📐")
+        let deckList2 = try XCTUnwrap(DeckListSnapshotStore.read(from: container))
+        XCTAssertEqual(deckList2.decks.first(where: { $0.id == math.id })?.icon, "📐")
+
+        // Backward compatibility: legacy JSON snapshots written without the `"icon"` key still decode cleanly.
+        let legacyWidgetJSON = """
+        {
+          "schemaVersion": 1,
+          "generatedAtMs": 1765100000000,
+          "calendarDay": "2026-12-06",
+          "totalDue": 5,
+          "newDue": 2,
+          "reviewDue": 3,
+          "estimatedMinutes": 2,
+          "reviewedToday": 1,
+          "recallTodayPercent": 100,
+          "currentStreakDays": 3,
+          "totalDecks": 1,
+          "topDecks": [
+            { "id": "legacy-1", "name": "Legacy", "color": "#5a47e8", "dueCount": 5, "newDueCount": 2, "totalCards": 10 }
+          ]
+        }
+        """
+        let decodedLegacyWidget = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyWidgetJSON.utf8))
+        XCTAssertEqual(decodedLegacyWidget.topDecks.count, 1)
+        XCTAssertNil(decodedLegacyWidget.topDecks[0].icon)
+
+        let legacyDeckListJSON = """
+        {
+          "schemaVersion": 1,
+          "generatedAtMs": 1765100000000,
+          "defaultDeckId": "legacy-1",
+          "decks": [
+            { "id": "legacy-1", "name": "Legacy", "color": "#5a47e8" }
+          ]
+        }
+        """
+        let decodedLegacyDecks = try JSONDecoder().decode(DeckListSnapshot.self, from: Data(legacyDeckListJSON.utf8))
+        XCTAssertEqual(decodedLegacyDecks.decks.count, 1)
+        XCTAssertNil(decodedLegacyDecks.decks[0].icon)
+    }
+
     // MARK: - Deep-Link Routing
 
     func testDeepLinkParsingHandlesTodayReviewAndIgnoresOAuthAndFiles() {

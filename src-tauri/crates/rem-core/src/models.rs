@@ -1,5 +1,6 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
+use rem_sync_reduce::deserialize_double_option;
 pub use rem_sync_reduce::{
     CardProvenance, DeckSettings, DraftSource, FsrsCardState, FsrsState, Grade, Id, InsertionOrder,
     LeechAction, SchedulerKind, SchedulingState, TombstoneKind, MAX_MAXIMUM_INTERVAL_DAYS,
@@ -21,14 +22,6 @@ pub fn validate_deck_settings(settings: &DeckSettings) -> Result<(), CollectionE
     Ok(())
 }
 
-fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deck {
@@ -37,6 +30,8 @@ pub struct Deck {
     pub created_at: i64,
     pub updated_at: i64,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub scheduler_kind: SchedulerKind,
     pub settings: DeckSettings,
 }
@@ -46,6 +41,12 @@ pub struct Deck {
 pub struct DeckPatch {
     pub name: Option<String>,
     pub color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon: Option<Option<String>>,
     pub settings: Option<DeckSettings>,
 }
 
@@ -278,6 +279,8 @@ pub struct DeckBackup {
     pub scheduler_kind: SchedulerKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub settings: DeckSettings,
     pub cards: Vec<CardBackup>,
 }

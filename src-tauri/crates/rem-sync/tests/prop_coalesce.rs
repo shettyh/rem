@@ -218,6 +218,7 @@ fn build_outbox(deck_created_at: [i64; 3], steps: Vec<(Action, HlcStep)>) -> Vec
                     id: format!("d{deck}"),
                     name: format!("Deck {deck} v{name_ver}"),
                     color: deck_color(color_idx),
+                    icon: None,
                     settings: deck_settings(settings_ver),
                     created_at: deck_created_at[deck],
                     hlc,

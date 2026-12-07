@@ -5,6 +5,7 @@ import type { CardSearchHit, DeckTodaySummary } from '../domain/models'
 import { stripClozeMarkup } from '../features/cards/cloze'
 import { hasImageOcclusion, stripOcclusionMarkup } from '../features/cards/occlusion'
 import { stripRubyMarkup } from '../features/cards/ruby'
+import { DeckIcon } from './DeckIcon'
 
 interface SearchModalProps {
   open: boolean
@@ -222,6 +223,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                 id: d.id,
                 name: d.name,
                 color: d.color,
+                ...(d.icon ? { icon: d.icon } : {}),
                 totalCards: 0,
                 dueCount: 0,
                 newDueCount: 0,
@@ -580,11 +582,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                           onClick={() => openDeck(deck)}
                         >
                           <span className="search-deck-main">
-                            <span
-                              className="search-result-dot"
-                              style={{ backgroundColor: deck.color }}
-                              aria-hidden="true"
-                            />
+                            <DeckIcon icon={deck.icon} className="search-deck-icon" />
                             <span className="search-deck-name">
                               {renderHighlighted(formatDeckPath(deck.name), deckHighlightRegex)}
                             </span>
@@ -657,11 +655,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                         >
                           <div className="search-result-top">
                             <span className="search-result-deck">
-                              <span
-                                className="search-result-dot"
-                                style={{ backgroundColor: hit.deckColor }}
-                                aria-hidden="true"
-                              />
+                              <DeckIcon icon={hit.deckIcon} className="search-card-deck-icon" />
                               <span className="search-result-deck-name">
                                 {formatDeckPath(hit.deckName)}
                               </span>
