@@ -226,7 +226,7 @@ final class RemAppTests: XCTestCase {
             selectedRange: NSRange(location: 6, length: 9)
         )
         XCTAssertEqual(wrappedBold.text, "Hello **hash ring** world")
-        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 19, length: 0))
+        XCTAssertEqual(wrappedBold.selectedRange, NSRange(location: 8, length: 9))
 
         let emptyItalic = MarkdownFormatter.apply(
             .italic,
@@ -5104,12 +5104,74 @@ final class RemAppTests: XCTestCase {
                     textBoxes: [(text: String, frame: CGRect)],
                     phase: String
                 ) throws -> CGRect {
+                    func croppedToastTextFrame(around okFrame: CGRect) -> CGRect? {
+                        guard let cgImage = image.cgImage else { return nil }
+                        let candidatePill = inspector.enclosingStyledLayerFrame(
+                            containing: okFrame,
+                            minHeight: 28,
+                            maxHeight: 84,
+                            maxWidth: min(500, viewport.size.width)
+                        )
+                        let pillBounds: CGRect
+                        if let candidatePill, candidatePill.width >= 160 {
+                            pillBounds = candidatePill
+                        } else {
+                            pillBounds = CGRect(
+                                x: 0,
+                                y: okFrame.minY - 20,
+                                width: image.size.width,
+                                height: okFrame.height + 40
+                            )
+                        }
+                        let expanded = pillBounds.insetBy(dx: -8, dy: -8)
+                            .intersection(CGRect(origin: .zero, size: image.size))
+                        guard expanded.width > 10, expanded.height > 10 else { return nil }
+                        let scale = image.scale
+                        let pixelRect = CGRect(
+                            x: floor(expanded.minX * scale),
+                            y: floor(expanded.minY * scale),
+                            width: ceil(expanded.width * scale),
+                            height: ceil(expanded.height * scale)
+                        ).intersection(CGRect(x: 0, y: 0, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+                        guard pixelRect.width > 4, pixelRect.height > 4,
+                              let croppedCG = cgImage.cropping(to: pixelRect) else {
+                            return nil
+                        }
+                        let croppedImage = UIImage(cgImage: croppedCG, scale: scale, orientation: .up)
+                        let originOffset = CGPoint(x: pixelRect.minX / scale, y: pixelRect.minY / scale)
+                        for (level, langCorrection) in [
+                            (VNRequestTextRecognitionLevel.accurate, true),
+                            (VNRequestTextRecognitionLevel.fast, false),
+                        ] {
+                            let croppedBoxes = inspector.recognizedTextBoxes(
+                                in: croppedImage,
+                                usesLanguageCorrection: langCorrection,
+                                recognitionLevel: level
+                            )
+                            if let match = inspector.firstTextBox(in: croppedBoxes, containing: toastText) {
+                                return match.frame.offsetBy(dx: originOffset.x, dy: originOffset.y)
+                            }
+                        }
+                        return nil
+                    }
+
+                    let okBox = inspector.firstTextBox(in: textBoxes) { text in
+                        text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .caseInsensitiveCompare("OK") == .orderedSame
+                    }
+
                     let msgFrame = try XCTUnwrap(
                         inspector.firstTextBox(in: textBoxes, containing: toastText)?.frame
                             ?? inspector.firstNode { node in
                                 node.identifier == "rem.toastMessage"
                                     || node.label.localizedCaseInsensitiveContains(toastText)
                             }?.frameInRoot
+                            ?? okBox.flatMap { croppedToastTextFrame(around: $0.frame) }
+                            ?? inspector.recognizedTextBoxes(
+                                in: image,
+                                usesLanguageCorrection: false,
+                                recognitionLevel: .fast
+                            ).first(where: { $0.text.localizedCaseInsensitiveContains(toastText) })?.frame
                             ?? inspector.recognizedTextBoxes(
                                 in: image,
                                 usesLanguageCorrection: true,

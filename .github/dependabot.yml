@@ -16,6 +16,9 @@ updates:
       tiptap:
         patterns:
           - "@tiptap/*"
+      tauri:
+        patterns:
+          - "@tauri-apps/*"
       vitest:
         patterns:
           - "vitest"
@@ -30,6 +33,7 @@ updates:
           - "@types/react"
           - "@types/react-dom"
           - "@tiptap/*"
+          - "@tauri-apps/*"
           - "vitest"
           - "@vitest/*"
           - "vitest-browser-*"

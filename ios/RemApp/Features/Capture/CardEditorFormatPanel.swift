@@ -11,19 +11,31 @@ struct CardEditorFormatPanel: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ScaledMetric(relativeTo: .title3) private var closeIconSize: CGFloat = 24
+    @ScaledMetric(relativeTo: .headline) private var titleCardFontSize: CGFloat = 17
+    @ScaledMetric(relativeTo: .subheadline) private var headingCardFontSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .footnote) private var subheadCardFontSize: CGFloat = 13.5
+    @ScaledMetric(relativeTo: .body) private var inlineIconSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var clozeHintIconSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption2) private var clozeSyntaxFontSize: CGFloat = 11.5
+    @ScaledMetric(relativeTo: .subheadline) private var tileIconSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .caption2) private var tileTitleFontSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var sectionHeaderFontSize: CGFloat = 10.5
+
     private var targetField: CardEditorField {
-        viewModel.activeEditorField ?? viewModel.lastActiveField
+        viewModel.effectiveEditorField ?? viewModel.lastActiveField
     }
 
     private var targetController: MarkdownFieldController {
-        targetField == .front ? viewModel.frontController : viewModel.backController
+        viewModel.effectiveController ?? (targetField == .front ? viewModel.frontController : viewModel.backController)
     }
 
     private var activeMarks: MarkdownActiveMarks {
-        viewModel.activeController?.activeMarks ?? targetController.activeMarks
+        targetController.activeMarks
     }
 
     private var currentHeadingLevel: Int? {
+        guard !activeMarks.contains(.codeBlock) else { return nil }
         let text = targetField == .front ? viewModel.front : viewModel.back
         let ns = text as NSString
         guard ns.length > 0 else { return nil }
@@ -41,42 +53,46 @@ struct CardEditorFormatPanel: View {
     }
 
     private var nextClozeIndex: UInt32 {
-        ClozeRenderer.nextIndex(in: viewModel.front)
+        viewModel.nextClozeIndex
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                headerBar
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
 
-                // Row 1: Text Style Cards (Title, Heading, Subhead, Body)
-                textStyleRow
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Row 1: Text Style Cards (Title, Heading, Subhead, Body)
+                    textStyleRow
 
-                // Row 2: Inline Formatting Segmented Pill Row (Bold, Italic, Strike, Code)
-                inlineFormattingRow
+                    // Row 2: Inline Formatting Segmented Pill Row (Bold, Italic, Strike, Code)
+                    inlineFormattingRow
 
-                // Row 3: Lists & Blocks
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader("LISTS & BLOCKS")
-                    listsAndBlocksRow
-                }
+                    // Row 3: Lists & Blocks
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("LISTS & BLOCKS")
+                        listsAndBlocksRow
+                    }
 
-                // Row 4: Study & Rich Insert
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader("STUDY & INSERT")
-                    studyAndInsertRow
+                    // Row 4: Study & Rich Insert
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("STUDY & INSERT")
+                        studyAndInsertRow
 
-                    if showClozeWithHint {
-                        clozeHintButton
-                            .padding(.top, 2)
+                        if showClozeWithHint {
+                            clozeHintButton
+                                .padding(.top, 2)
+                        }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(RemColor.groupedBg.ignoresSafeArea())
         .dynamicTypeSize(.medium ... .xxLarge)
@@ -100,15 +116,16 @@ struct CardEditorFormatPanel: View {
                 }
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 24))
+                    .font(.system(size: closeIconSize))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(RemColor.muted)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Circle())
+                    .frame(minWidth: 36, minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .accessibilityLabel("Close formatting")
+            .accessibilityIdentifier("capture.formatPanelCloseButton")
         }
     }
 
@@ -119,7 +136,7 @@ struct CardEditorFormatPanel: View {
         return HStack(spacing: 8) {
             textStyleCard(
                 title: "Title",
-                font: .system(size: 17, weight: .bold),
+                font: .system(size: titleCardFontSize, weight: .bold),
                 isSelected: level == 1,
                 accessibilityHint: "Heading 1"
             ) {
@@ -128,7 +145,7 @@ struct CardEditorFormatPanel: View {
 
             textStyleCard(
                 title: "Heading",
-                font: .system(size: 14.5, weight: .semibold),
+                font: .system(size: headingCardFontSize, weight: .semibold),
                 isSelected: level == 2,
                 accessibilityHint: "Heading 2"
             ) {
@@ -137,7 +154,7 @@ struct CardEditorFormatPanel: View {
 
             textStyleCard(
                 title: "Subhead",
-                font: .system(size: 13.5, weight: .semibold),
+                font: .system(size: subheadCardFontSize, weight: .semibold),
                 isSelected: level == 3,
                 accessibilityHint: "Heading 3"
             ) {
@@ -146,7 +163,7 @@ struct CardEditorFormatPanel: View {
 
             textStyleCard(
                 title: "Body",
-                font: .system(size: 13.5, weight: .regular),
+                font: .system(size: subheadCardFontSize, weight: .regular),
                 isSelected: level == nil,
                 accessibilityHint: "Plain body text"
             ) {
@@ -169,6 +186,7 @@ struct CardEditorFormatPanel: View {
                 .minimumScaleFactor(0.75)
                 .foregroundStyle(isSelected ? RemColor.accent : RemColor.text)
                 .padding(.horizontal, 6)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 44)
                 .background(
@@ -253,7 +271,7 @@ struct CardEditorFormatPanel: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: inlineIconSize, weight: .semibold))
                 .foregroundStyle(isActive ? RemColor.accent : RemColor.text)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 44)
@@ -373,21 +391,25 @@ struct CardEditorFormatPanel: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "text.badge.plus")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: clozeHintIconSize, weight: .semibold))
                     .foregroundStyle(RemColor.accent)
 
                 Text("Cloze + Hint")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: subheadCardFontSize, weight: .semibold))
                     .foregroundStyle(RemColor.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
 
                 Spacer(minLength: 4)
 
                 Text("{{c\(nextClozeIndex)::…::hint}}")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: clozeSyntaxFontSize, weight: .medium, design: .monospaced))
                     .foregroundStyle(RemColor.accent.opacity(0.78))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 42)
             .background(
@@ -416,15 +438,16 @@ struct CardEditorFormatPanel: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: systemName)
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: tileIconSize, weight: .semibold))
                     .foregroundStyle(isActive ? RemColor.accent : RemColor.text)
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: tileTitleFontSize, weight: .medium))
                     .foregroundStyle(isActive ? RemColor.accent : RemColor.muted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
             }
             .padding(.horizontal, 4)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 46)
             .background(
@@ -444,7 +467,7 @@ struct CardEditorFormatPanel: View {
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .bold))
+            .font(.system(size: sectionHeaderFontSize, weight: .bold))
             .tracking(0.75)
             .foregroundStyle(RemColor.muted)
             .padding(.leading, 2)
@@ -467,14 +490,8 @@ struct CardEditorFormatPanel: View {
     }
 
     private func clearHeadingIfActive() {
-        guard let level = currentHeadingLevel else { return }
-        if (1...3).contains(level) {
-            viewModel.applyFormat(.heading(level: level))
-        } else {
-            // Headings deeper than H3 (e.g. ####) normalize to H1 first, then toggle cleanly to Body.
-            viewModel.applyFormat(.heading(level: 1))
-            viewModel.applyFormat(.heading(level: 1))
-        }
+        guard currentHeadingLevel != nil else { return }
+        viewModel.applyFormat(.heading(level: 0))
     }
 }
 

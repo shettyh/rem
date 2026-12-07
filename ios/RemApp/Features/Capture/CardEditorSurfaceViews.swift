@@ -17,14 +17,18 @@ struct CardEditorFlowLayout: Layout {
         var usedWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            if currentX > 0 && currentX + size.width > maxWidth {
+            let measured = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let clampedWidth = min(measured.width, maxWidth)
+            let size = clampedWidth < measured.width
+                ? subview.sizeThatFits(ProposedViewSize(width: clampedWidth, height: nil))
+                : measured
+            if currentX > 0 && currentX + clampedWidth > maxWidth {
                 currentY += rowHeight + verticalSpacing
                 currentX = 0
                 rowHeight = 0
             }
-            usedWidth = max(usedWidth, currentX + size.width)
-            currentX += size.width + horizontalSpacing
+            usedWidth = max(usedWidth, currentX + clampedWidth)
+            currentX += clampedWidth + horizontalSpacing
             rowHeight = max(rowHeight, size.height)
         }
         return CGSize(width: min(maxWidth, usedWidth), height: currentY + rowHeight)
@@ -36,8 +40,12 @@ struct CardEditorFlowLayout: Layout {
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+            let measured = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            let clampedWidth = min(measured.width, bounds.width)
+            let size = clampedWidth < measured.width
+                ? subview.sizeThatFits(ProposedViewSize(width: clampedWidth, height: nil))
+                : measured
+            if currentX > bounds.minX && currentX + clampedWidth > bounds.maxX {
                 currentY += rowHeight + verticalSpacing
                 currentX = bounds.minX
                 rowHeight = 0
@@ -45,9 +53,9 @@ struct CardEditorFlowLayout: Layout {
             subview.place(
                 at: CGPoint(x: currentX, y: currentY),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+                proposal: ProposedViewSize(width: clampedWidth, height: nil)
             )
-            currentX += size.width + horizontalSpacing
+            currentX += clampedWidth + horizontalSpacing
             rowHeight = max(rowHeight, size.height)
         }
     }
@@ -62,6 +70,7 @@ struct CardEditorPaperSurface: View {
     let appState: AppState
     let compactHeight: Bool
     var isOcclusionHeaderFocused: FocusState<Bool>.Binding
+    var onPrepareFrontFocus: (() -> Void)? = nil
     let onOpenOcclusion: (OcclusionDocument) -> Void
     let onStartNewOcclusion: () -> Void
 
@@ -306,9 +315,7 @@ struct CardEditorPaperSurface: View {
             CardEditorFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 ForEach(viewModel.clozeIndices, id: \.self) { idx in
                     Button {
-                        viewModel.activeEditorField = .front
-                        viewModel.lastActiveField = .front
-                        viewModel.insertCloze(index: idx)
+                        focusFrontAndInsertCloze(index: idx)
                     } label: {
                         Text("c\(idx)")
                             .font(.caption2.weight(.bold).monospaced())
@@ -325,11 +332,9 @@ struct CardEditorPaperSurface: View {
                 }
 
                 if viewModel.canInsertCloze {
-                    let nextIdx = ClozeRenderer.nextIndex(in: viewModel.front)
+                    let nextIdx = viewModel.nextClozeIndex
                     Button {
-                        viewModel.activeEditorField = .front
-                        viewModel.lastActiveField = .front
-                        viewModel.insertCloze(index: nextIdx)
+                        focusFrontAndInsertCloze(index: nextIdx)
                     } label: {
                         Label("c\(nextIdx)", systemImage: "plus")
                             .font(.caption2.weight(.semibold).monospaced())
@@ -358,6 +363,16 @@ struct CardEditorPaperSurface: View {
                 .font(.caption2)
                 .foregroundStyle(RemColor.muted)
         }
+    }
+
+    private func focusFrontAndInsertCloze(index: UInt32) {
+        viewModel.backController.blur()
+        isOcclusionHeaderFocused.wrappedValue = false
+        onPrepareFrontFocus?()
+        viewModel.frontController.focus()
+        viewModel.activeEditorField = .front
+        viewModel.lastActiveField = .front
+        viewModel.insertCloze(index: index)
     }
 }
 
@@ -393,6 +408,7 @@ struct CardEditorTagsSection: View {
                             Text("#\(tag)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(RemColor.text)
+                                .lineLimit(1)
                             Button {
                                 viewModel.removeTag(tag)
                             } label: {
@@ -412,26 +428,35 @@ struct CardEditorTagsSection: View {
                         .overlay(Capsule().strokeBorder(RemColor.border, lineWidth: 0.75))
                     }
 
+                    let tagPlaceholder = viewModel.userTags.isEmpty ? "add tag" : "add another"
+                    let tagSizingText = viewModel.newTagText.isEmpty ? tagPlaceholder : viewModel.newTagText
                     HStack(spacing: 3) {
                         Text(viewModel.newTagText.isEmpty ? "+" : "#")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(RemColor.faint)
-                        TextField(
-                            viewModel.userTags.isEmpty ? "add tag" : "add another",
-                            text: Binding(
-                                get: { viewModel.newTagText },
-                                set: { viewModel.handleTagDraftChanged($0) }
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(RemColor.text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .focused(isTagFieldFocused)
-                        .onSubmit { viewModel.commitTagDraft() }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(minWidth: 68)
+                        Text(tagSizingText)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .padding(.trailing, 10)
+                            .frame(minWidth: 68, alignment: .leading)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                            .overlay(alignment: .leading) {
+                                TextField(
+                                    tagPlaceholder,
+                                    text: Binding(
+                                        get: { viewModel.newTagText },
+                                        set: { viewModel.handleTagDraftChanged($0) }
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(RemColor.text)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.done)
+                                .focused(isTagFieldFocused)
+                                .onSubmit { viewModel.commitTagDraft() }
+                            }
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -441,6 +466,7 @@ struct CardEditorTagsSection: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RemColor.surface, in: shape)
+            .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
                     isTagFieldFocused.wrappedValue
@@ -525,27 +551,14 @@ struct CardEditorInteractivePreview: View {
                     .font(.caption2.weight(.bold))
                     .tracking(0.85)
                     .foregroundStyle(RemColor.muted)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 if viewModel.previewAvailableIndices.count > 1 {
-                    HStack(spacing: 4) {
-                        ForEach(viewModel.previewAvailableIndices, id: \.self) { idx in
-                            let isSelected = idx == activeIndex
-                            Button {
-                                viewModel.previewSelectedIndex = idx
-                                viewModel.previewRevealed = false
-                            } label: {
-                                Text(viewModel.isOcclusionNote ? "#\(idx)" : "c\(idx)")
-                                    .font(.caption2.weight(.bold).monospaced())
-                                    .foregroundStyle(isSelected ? RemColor.onAccent : RemColor.muted)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        isSelected ? RemColor.accent : RemColor.bgInset,
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Preview card \(idx)")
+                    ViewThatFits(in: .horizontal) {
+                        previewIndexPillsRow
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            previewIndexPillsRow
                         }
                     }
                 }
@@ -568,7 +581,7 @@ struct CardEditorInteractivePreview: View {
             )
 
             // Interactive Show / Hide Answer bar
-            if hasBackContent || activeIndex != nil {
+            if hasBackContent || activeIndex != nil || viewModel.previewRevealed {
                 HStack {
                     Button {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
@@ -629,21 +642,48 @@ struct CardEditorInteractivePreview: View {
         }
         .padding(isSplitPane ? 16 : 18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape
-                .fill(RemColor.surface)
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.04),
-                    radius: 8,
-                    y: 2
-                )
-        }
+        .background(RemColor.surface)
+        .clipShape(shape)
         .overlay(
             shape.strokeBorder(
                 RemColor.border.opacity(colorScheme == .dark ? 0.72 : 0.65),
                 lineWidth: 0.5
             )
         )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.04),
+            radius: 8,
+            y: 2
+        )
+        .onChange(of: hasBackContent) { _, hasBack in
+            if !hasBack && activeIndex == nil && viewModel.previewRevealed {
+                viewModel.previewRevealed = false
+            }
+        }
+    }
+
+    private var previewIndexPillsRow: some View {
+        HStack(spacing: 4) {
+            ForEach(viewModel.previewAvailableIndices, id: \.self) { idx in
+                let isSelected = idx == activeIndex
+                Button {
+                    viewModel.previewSelectedIndex = idx
+                    viewModel.previewRevealed = false
+                } label: {
+                    Text(viewModel.isOcclusionNote ? "#\(idx)" : "c\(idx)")
+                        .font(.caption2.weight(.bold).monospaced())
+                        .foregroundStyle(isSelected ? RemColor.onAccent : RemColor.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            isSelected ? RemColor.accent : RemColor.bgInset,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview card \(idx)")
+            }
+        }
     }
 }
 
