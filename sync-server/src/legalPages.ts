@@ -1,4 +1,8 @@
+import { applySecurityHeaders } from './http'
+
 const SUPPORT_EMAIL = 'manjunathshetty@live.com'
+export const LEGAL_PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 function renderLegalDocument(title: string, subtitle: string, bodyHtml: string): Response {
   const html = `<!doctype html>
@@ -107,9 +111,13 @@ function renderLegalDocument(title: string, subtitle: string, bodyHtml: string):
     </main>
   </body>
 </html>`
-  return new Response(html, {
+  const response = new Response(html, {
     status: 200,
     headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  })
+  return applySecurityHeaders(response, {
+    csp: LEGAL_PAGE_CSP,
+    frameOptions: 'DENY',
   })
 }
 

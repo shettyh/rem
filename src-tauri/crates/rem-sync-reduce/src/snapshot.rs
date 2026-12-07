@@ -229,16 +229,61 @@ impl SnapshotReducer {
         &self.max_hlc
     }
 
+    /// Fold a JSON array chunk of `{ "seq"?: number, "payload": SyncOp }` records.
+    ///
+    /// Legacy uncompacted ops persisted before strict ingest validation are skipped individually
+    /// (while still advancing `snapshot_seq` past their `seq`) so compaction is never wedged.
+    /// Malformed JSON, non-array inputs, or non-envelope elements still return an error.
+    /// Returns the number of valid ops processed in this chunk.
     pub fn push_ops_chunk_json(&mut self, ops_chunk_json: &str) -> Result<usize, ReduceError> {
-        let ops: Vec<ReducerOpEnvelope> = serde_json::from_str(ops_chunk_json)?;
-        let count = ops.len();
-        for entry in &ops {
-            self.apply_op(entry.seq, &entry.payload)?;
+        // Fast path: deserialize the entire chunk directly without intermediate `Value` trees.
+        match serde_json::from_str::<Vec<ReducerOpEnvelope>>(ops_chunk_json) {
+            Ok(ops) => {
+                let mut processed = 0usize;
+                for entry in &ops {
+                    match self.apply_op(entry.seq, &entry.payload) {
+                        Ok(_) => processed += 1,
+                        Err(_) => {
+                            if let Some(seq) = entry.seq {
+                                self.snapshot_seq = self.snapshot_seq.max(seq);
+                            }
+                        }
+                    }
+                }
+                Ok(processed)
+            }
+            Err(err) => {
+                let raw_entries: Vec<serde_json::Value> =
+                    serde_json::from_str(ops_chunk_json).map_err(|_| err)?;
+                if !raw_entries.iter().all(|entry| {
+                    entry
+                        .as_object()
+                        .is_some_and(|obj| obj.contains_key("payload"))
+                }) {
+                    return Err(ReduceError::InvalidInput(
+                        "ops chunk entries must be JSON objects containing a payload field".into(),
+                    ));
+                }
+                let mut processed = 0usize;
+                for raw_entry in raw_entries {
+                    let seq = raw_entry.get("seq").and_then(serde_json::Value::as_u64);
+                    if let Ok(entry) = serde_json::from_value::<ReducerOpEnvelope>(raw_entry) {
+                        if self.apply_op(entry.seq, &entry.payload).is_ok() {
+                            processed += 1;
+                            continue;
+                        }
+                    }
+                    if let Some(seq) = seq {
+                        self.snapshot_seq = self.snapshot_seq.max(seq);
+                    }
+                }
+                Ok(processed)
+            }
         }
-        Ok(count)
     }
 
     pub fn apply_op(&mut self, seq: Option<u64>, op: &SyncOp) -> Result<bool, ReduceError> {
+        op.validate()?;
         let parsed_hlc = Hlc::parse(op.hlc())?;
         let op_hlc = parsed_hlc.to_string();
         if op_hlc > self.max_hlc {
@@ -609,6 +654,68 @@ impl SnapshotReducer {
         self.to_snapshot()
     }
 
+    /// Serialize the current snapshot state directly from borrowed references without
+    /// cloning all decks, cards, review logs, and tombstones into an owned `CompactedSnapshot`.
+    pub fn to_snapshot_json(&self) -> Result<String, ReduceError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BorrowedCompactedSnapshot<'a> {
+            schema_version: u32,
+            snapshot_seq: u64,
+            max_hlc: &'a str,
+            decks: Vec<&'a SnapshotDeck>,
+            cards: Vec<&'a SnapshotCard>,
+            review_logs: Vec<&'a SnapshotReviewLog>,
+            tombstones: Vec<&'a SnapshotTombstone>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            review_log_tombstones: Vec<&'a SnapshotReviewLogTombstone>,
+        }
+
+        let mut decks: Vec<&SnapshotDeck> = self.decks.values().collect();
+        decks.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut cards: Vec<&SnapshotCard> = self.cards.values().collect();
+        cards.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut review_logs: Vec<&SnapshotReviewLog> = self.review_logs.values().collect();
+        review_logs.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+
+        let mut tombstones: Vec<&SnapshotTombstone> = self.tombstones.values().collect();
+        tombstones.sort_by(|a, b| {
+            a.deleted_at
+                .cmp(&b.deleted_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut review_log_tombstones: Vec<&SnapshotReviewLogTombstone> =
+            self.review_log_tombstones.values().collect();
+        review_log_tombstones.sort_by(|a, b| {
+            a.deleted_at
+                .cmp(&b.deleted_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let borrowed = BorrowedCompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: self.snapshot_seq,
+            max_hlc: &self.max_hlc,
+            decks,
+            cards,
+            review_logs,
+            tombstones,
+            review_log_tombstones,
+        };
+        Ok(serde_json::to_string(&borrowed)?)
+    }
+
     fn put_tombstone(&mut self, id: &str, kind: TombstoneKind, deleted_at: i64, hlc: &str) -> bool {
         match self.tombstones.get_mut(id) {
             None => {
@@ -822,10 +929,15 @@ mod tests {
         .unwrap();
         assert_eq!(chunk2.push_ops_chunk_json(&chunk2_json).unwrap(), 5);
         let actual_refs = chunk2.referenced_assets();
+        let borrowed_json = chunk2.to_snapshot_json().unwrap();
         let actual_snap = chunk2.finish();
 
         assert_eq!(actual_snap, expected_snap);
         assert_eq!(actual_refs, expected_refs);
+        assert_eq!(
+            borrowed_json,
+            serde_json::to_string(&expected_snap).unwrap()
+        );
 
         assert_eq!(actual_snap.schema_version, 1);
         assert_eq!(actual_snap.snapshot_seq, 9);
@@ -858,5 +970,377 @@ mod tests {
         assert_eq!(json, r#"["log-1","deck-1","card-1",1700000000000,"good"]"#);
         let parsed: SnapshotReviewLog = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, log);
+    }
+
+    #[test]
+    fn apply_op_rejects_out_of_bounds_deck_settings_and_invalid_fsrs_state() {
+        let mut reducer = SnapshotReducer::new();
+
+        // Out-of-bounds desired_retention
+        let bad_settings = DeckSettings {
+            desired_retention: 0.5,
+            ..Default::default()
+        };
+        let bad_deck = SyncOp::DeckUpsert {
+            id: "d-bad".into(),
+            name: "Bad".into(),
+            color: "#ffffff".into(),
+            settings: bad_settings,
+            created_at: 1000,
+            hlc: hlc(1000, 0, "dev00001"),
+        };
+        assert!(reducer.apply_op(Some(1), &bad_deck).is_err());
+        assert_eq!(reducer.snapshot_seq(), 0);
+        assert!(reducer.max_hlc().is_empty());
+
+        // Non-finite desired_retention (NaN / Infinity)
+        let nan_settings = DeckSettings {
+            desired_retention: f64::NAN,
+            ..Default::default()
+        };
+        let nan_deck = SyncOp::DeckUpsert {
+            id: "d-nan".into(),
+            name: "NaN".into(),
+            color: "#ffffff".into(),
+            settings: nan_settings,
+            created_at: 1000,
+            hlc: hlc(1000, 1, "dev00001"),
+        };
+        assert!(reducer.apply_op(Some(2), &nan_deck).is_err());
+
+        // Overflowing fsrs_weights (f64 finite but f32 infinite)
+        let inf_weights = DeckSettings {
+            fsrs_weights: Some(vec![1e300]),
+            ..Default::default()
+        };
+        let inf_deck = SyncOp::DeckUpsert {
+            id: "d-inf".into(),
+            name: "Inf".into(),
+            color: "#ffffff".into(),
+            settings: inf_weights,
+            created_at: 1000,
+            hlc: hlc(1000, 2, "dev00001"),
+        };
+        assert!(reducer.apply_op(Some(3), &inf_deck).is_err());
+
+        // Valid deck + card
+        let good_deck = SyncOp::DeckUpsert {
+            id: "d1".into(),
+            name: "Good".into(),
+            color: "#ffffff".into(),
+            settings: DeckSettings::default(),
+            created_at: 1000,
+            hlc: hlc(1000, 3, "dev00001"),
+        };
+        reducer.apply_op(Some(4), &good_deck).unwrap();
+
+        let good_card = SyncOp::CardCreate {
+            id: "c1".into(),
+            deck_id: "d1".into(),
+            front: "Q".into(),
+            back: "A".into(),
+            tags: vec![],
+            created_at: 1001,
+            initial_due: 1001,
+            provenance: CardProvenance::default(),
+            sibling_group_id: None,
+            cloze_index: None,
+            hlc: hlc(1001, 0, "dev00001"),
+        };
+        reducer.apply_op(Some(5), &good_card).unwrap();
+
+        // Invalid FSRS state (state > 3, NaN stability, negative difficulty, reps > 0 with stability 0)
+        for bad_sched in [
+            FsrsState {
+                state: 9,
+                ..FsrsState::initial(1001)
+            },
+            FsrsState {
+                stability: f32::NAN,
+                ..FsrsState::initial(1001)
+            },
+            FsrsState {
+                difficulty: -1.0,
+                ..FsrsState::initial(1001)
+            },
+            FsrsState {
+                reps: 1,
+                stability: 0.0,
+                ..FsrsState::initial(1001)
+            },
+        ] {
+            let bad_review = SyncOp::CardReview {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                reviewed_at: 2000,
+                grade: Some(Grade::Good),
+                scheduling: bad_sched.clone(),
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: Some("rl-bad".into()),
+                hlc: hlc(2000, 0, "dev00001"),
+            };
+            assert!(reducer.apply_op(Some(6), &bad_review).is_err());
+
+            let bad_undo = SyncOp::CardReviewUndo {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                undone_at: 2001,
+                scheduling: bad_sched,
+                last_again_at: None,
+                remove_leech_tag: false,
+                restore_suspended: None,
+                removed_review_log_id: None,
+                hlc: hlc(2001, 0, "dev00001"),
+            };
+            assert!(reducer.apply_op(Some(7), &bad_undo).is_err());
+        }
+        assert_eq!(reducer.snapshot_seq(), 5);
+    }
+
+    #[test]
+    fn validate_tightens_timestamps_fsrs_weight_lengths_and_entity_ids() {
+        let valid_hlc = hlc(1000, 0, "dev00001");
+        let oob_ts = crate::MAX_VALID_TIMESTAMP_MS + 1;
+
+        // Valid FSRS-4.5/5/6/7 parameter counts pass; empty, short, and oversized lengths fail.
+        for len in [17, 19, 21, 34] {
+            let settings = DeckSettings {
+                fsrs_weights: Some(vec![0.5; len]),
+                ..Default::default()
+            };
+            assert!(
+                settings.validate_bounds().is_ok(),
+                "expected weight len {len} to be valid"
+            );
+        }
+        for bad_len in [0, 1, 2, 16, 18, 20, 22, 33, 35, 65] {
+            let settings = DeckSettings {
+                fsrs_weights: Some(vec![0.5; bad_len]),
+                ..Default::default()
+            };
+            assert!(
+                settings.validate_bounds().is_err(),
+                "expected weight len {bad_len} to fail"
+            );
+        }
+        // Valid-length vector with f32-overflowing value still fails finiteness check.
+        assert!(DeckSettings {
+            fsrs_weights: Some(vec![1e300; 21]),
+            ..Default::default()
+        }
+        .validate_bounds()
+        .is_err());
+
+        // Out-of-bounds timestamps fail validation across DeckUpsert, CardCreate, CardReview, CardReviewUndo.
+        let bad_timestamp_ops = vec![
+            SyncOp::DeckUpsert {
+                id: "d1".into(),
+                name: "Deck".into(),
+                color: "#ffffff".into(),
+                settings: DeckSettings::default(),
+                created_at: oob_ts,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::DeckUpsert {
+                id: "d1".into(),
+                name: "Deck".into(),
+                color: "#ffffff".into(),
+                settings: DeckSettings::default(),
+                created_at: -oob_ts,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::CardCreate {
+                id: "c1".into(),
+                deck_id: "d1".into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec![],
+                created_at: oob_ts,
+                initial_due: 1000,
+                provenance: CardProvenance::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::CardReview {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                reviewed_at: oob_ts,
+                grade: Some(Grade::Good),
+                scheduling: FsrsState::initial(1000),
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: None,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::CardReview {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                reviewed_at: 1000,
+                grade: Some(Grade::Again),
+                scheduling: FsrsState::initial(1000),
+                last_again_at: Some(-oob_ts),
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: None,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::CardReviewUndo {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                undone_at: oob_ts,
+                scheduling: FsrsState::initial(1000),
+                last_again_at: None,
+                remove_leech_tag: false,
+                restore_suspended: None,
+                removed_review_log_id: None,
+                hlc: valid_hlc.clone(),
+            },
+            SyncOp::CardReviewUndo {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                undone_at: 1000,
+                scheduling: FsrsState::initial(1000),
+                last_again_at: Some(oob_ts),
+                remove_leech_tag: false,
+                restore_suspended: None,
+                removed_review_log_id: None,
+                hlc: valid_hlc.clone(),
+            },
+        ];
+        for op in bad_timestamp_ops {
+            assert!(op.validate().is_err(), "expected invalid timestamp: {op:?}");
+        }
+
+        // Empty or NUL-containing entity IDs fail validation.
+        for bad_id in ["", "abc\0def"] {
+            assert!(SyncOp::DeckDelete {
+                id: bad_id.into(),
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardDelete {
+                id: bad_id.into(),
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardCreate {
+                id: "c1".into(),
+                deck_id: bad_id.into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec![],
+                created_at: 1000,
+                initial_due: 1000,
+                provenance: CardProvenance::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardContentPatch {
+                id: bad_id.into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec![],
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardSuspendPatch {
+                id: bad_id.into(),
+                suspended: true,
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardReview {
+                card_id: bad_id.into(),
+                deck_id: "d1".into(),
+                reviewed_at: 1000,
+                grade: None,
+                scheduling: FsrsState::initial(1000),
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: None,
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn push_ops_chunk_json_skips_legacy_invalid_ops_while_rejecting_malformed_json() {
+        let mut reducer = SnapshotReducer::new();
+        let good_deck = SyncOp::DeckUpsert {
+            id: "d1".into(),
+            name: "Valid".into(),
+            color: "#ffffff".into(),
+            settings: DeckSettings::default(),
+            created_at: 1000,
+            hlc: hlc(1000, 0, "dev00001"),
+        };
+        let invalid_bounds_deck = SyncOp::DeckUpsert {
+            id: "d-bad".into(),
+            name: "Invalid Bounds".into(),
+            color: "#ffffff".into(),
+            settings: DeckSettings {
+                desired_retention: 0.25,
+                ..Default::default()
+            },
+            created_at: 1001,
+            hlc: hlc(1001, 0, "dev00001"),
+        };
+        // Chunk with a typed-but-invalid op (fast path skips invalid entry, advances seq).
+        let chunk1 = serde_json::json!([
+            { "seq": 1, "payload": good_deck },
+            { "seq": 2, "payload": invalid_bounds_deck }
+        ])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&chunk1).unwrap(), 1);
+        assert_eq!(reducer.snapshot_seq(), 2);
+
+        // Chunk containing an unknown legacy op variant alongside a valid cardCreate (fallback path).
+        let good_card = SyncOp::CardCreate {
+            id: "c1".into(),
+            deck_id: "d1".into(),
+            front: "Q".into(),
+            back: "A".into(),
+            tags: vec![],
+            created_at: 1002,
+            initial_due: 1002,
+            provenance: CardProvenance::default(),
+            sibling_group_id: None,
+            cloze_index: None,
+            hlc: hlc(1002, 0, "dev00001"),
+        };
+        let chunk2 = serde_json::json!([
+            { "seq": 3, "payload": { "type": "legacyRemovedOp", "hlc": hlc(1002, 0, "dev00001") } },
+            { "seq": 4, "payload": good_card }
+        ])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&chunk2).unwrap(), 1);
+        assert_eq!(reducer.snapshot_seq(), 4);
+
+        let snap = reducer.to_snapshot();
+        assert_eq!(snap.decks.len(), 1);
+        assert_eq!(snap.decks[0].id, "d1");
+        assert_eq!(snap.cards.len(), 1);
+        assert_eq!(snap.cards[0].id, "c1");
+
+        // Structurally malformed chunks still return Err.
+        assert!(reducer.push_ops_chunk_json("{not-json").is_err());
+        assert!(reducer.push_ops_chunk_json("{}").is_err());
+        assert!(reducer.push_ops_chunk_json("[null]").is_err());
+        assert!(reducer.push_ops_chunk_json(r#"[{"seq": 5}]"#).is_err());
+        assert_eq!(reducer.snapshot_seq(), 4);
     }
 }

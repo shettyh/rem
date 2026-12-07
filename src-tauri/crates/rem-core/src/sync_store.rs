@@ -4,7 +4,7 @@ use rusqlite::{params, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::asset_store::asset_refs;
+use crate::asset_store::{asset_refs, resolve_remote_asset_mime};
 use crate::collection::{generate_device_id, write_transaction};
 use crate::hlc::Hlc;
 use crate::review_store::{grade_name, review_log_from_row};
@@ -13,8 +13,76 @@ use crate::tags::{normalize_card_tags, normalize_user_tags};
 use crate::{
     ApplyBootstrapResult, ApplyRemoteResult, Asset, Card, Collection, CollectionError,
     CompactedSnapshot, Deck, FsrsState, OutboxOp, RemoteSyncOp, SyncMode, SyncOp, SyncState,
-    Tombstone, TombstoneKind, COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+    Tombstone, TombstoneKind, COMPACTED_SNAPSHOT_SCHEMA_VERSION, MAX_VALID_TIMESTAMP_MS,
 };
+
+const MAX_REMOTE_HLC_DRIFT_MS: u64 = 86_400_000;
+
+fn current_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn maybe_advance_max_hlc(
+    max_hlc: &mut String,
+    raw: &str,
+    max_allowed_wall_ms: u64,
+) -> Result<Hlc, CollectionError> {
+    let parsed = Hlc::parse(raw)?;
+    let canonical = parsed.to_string();
+    if parsed.wall_ms <= max_allowed_wall_ms && canonical > *max_hlc {
+        *max_hlc = canonical;
+    }
+    Ok(parsed)
+}
+
+fn clamp_hlc_for_storage(parsed: &Hlc, max_allowed_wall_ms: u64) -> Hlc {
+    let clamped_wall_ms = parsed
+        .wall_ms
+        .min(max_allowed_wall_ms)
+        .min(rem_sync_reduce::MAX_HLC_WALL_MS);
+    if clamped_wall_ms == parsed.wall_ms {
+        parsed.clone()
+    } else {
+        Hlc {
+            wall_ms: clamped_wall_ms,
+            counter: parsed.counter,
+            device_id: parsed.device_id.clone(),
+        }
+    }
+}
+
+fn effective_snapshot_hlc(
+    max_hlc: &mut String,
+    raw: &str,
+    max_allowed_wall_ms: u64,
+) -> Result<String, CollectionError> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = maybe_advance_max_hlc(max_hlc, raw, max_allowed_wall_ms)?;
+    Ok(clamp_hlc_for_storage(&parsed, max_allowed_wall_ms).to_string())
+}
+
+fn validate_snapshot_id(value: &str, field: &str) -> Result<(), CollectionError> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(CollectionError::InvalidInput(format!(
+            "{field} must be non-empty and must not contain NUL bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_snapshot_timestamp(value: i64, field: &str) -> Result<(), CollectionError> {
+    if !(-MAX_VALID_TIMESTAMP_MS..=MAX_VALID_TIMESTAMP_MS).contains(&value) {
+        return Err(CollectionError::InvalidInput(format!(
+            "{field} timestamp is outside the supported range"
+        )));
+    }
+    Ok(())
+}
 
 impl Collection {
     pub fn sync_state(&self) -> Result<SyncState, CollectionError> {
@@ -161,6 +229,7 @@ impl Collection {
         let transaction = write_transaction(&mut connection)?;
 
         let local_device_id = get_or_init_device_id(&transaction)?;
+        let max_allowed_wall_ms = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
         let mut max_hlc = get_sync_meta(&transaction, "last_hlc")?.unwrap_or_default();
         let current_last_seq: u64 = get_sync_meta(&transaction, "last_seq")?
             .and_then(|value| value.parse().ok())
@@ -171,15 +240,14 @@ impl Collection {
         let mut referenced_assets = HashSet::new();
 
         for remote in remote_ops {
-            let parsed_hlc = Hlc::parse(remote.payload.hlc())?;
-            let op_hlc = parsed_hlc.to_string();
-            if op_hlc > max_hlc {
-                max_hlc = op_hlc;
-            }
+            remote.payload.validate()?;
+            let parsed_hlc =
+                maybe_advance_max_hlc(&mut max_hlc, remote.payload.hlc(), max_allowed_wall_ms)?;
             if remote.device_id == local_device_id {
                 continue;
             }
-            if apply_one_remote_op(&transaction, &remote.payload, &parsed_hlc)? {
+            let effective_hlc = clamp_hlc_for_storage(&parsed_hlc, max_allowed_wall_ms);
+            if apply_one_remote_op(&transaction, &remote.payload, &effective_hlc)? {
                 applied_ops += 1;
                 mutated = true;
                 referenced_assets.extend(remote.payload.referenced_assets());
@@ -240,9 +308,10 @@ impl Collection {
         let current_last_seq: u64 = get_sync_meta(&transaction, "last_seq")?
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        let max_allowed_wall_ms = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
         let mut max_hlc = get_sync_meta(&transaction, "last_hlc")?.unwrap_or_default();
-        if snapshot.max_hlc > max_hlc {
-            max_hlc = snapshot.max_hlc.clone();
+        if !snapshot.max_hlc.is_empty() {
+            maybe_advance_max_hlc(&mut max_hlc, &snapshot.max_hlc, max_allowed_wall_ms)?;
         }
 
         let mut mutated = false;
@@ -253,12 +322,10 @@ impl Collection {
 
         // 1. Tombstones first (tombstones dominate live decks/cards and cascade child rows).
         for tombstone in &snapshot.tombstones {
-            if !tombstone.hlc.is_empty() {
-                Hlc::parse(&tombstone.hlc)?;
-                if tombstone.hlc > max_hlc {
-                    max_hlc = tombstone.hlc.clone();
-                }
-            }
+            validate_snapshot_id(&tombstone.id, "tombstone.id")?;
+            validate_snapshot_timestamp(tombstone.deleted_at, "tombstone.deleted_at")?;
+            let tombstone_hlc =
+                effective_snapshot_hlc(&mut max_hlc, &tombstone.hlc, max_allowed_wall_ms)?;
             let deleted = match tombstone.kind {
                 TombstoneKind::Deck => {
                     transaction.execute("DELETE FROM decks WHERE id = ?1", [&tombstone.id])?
@@ -272,7 +339,7 @@ impl Collection {
                 &tombstone.id,
                 tombstone.kind,
                 tombstone.deleted_at,
-                &tombstone.hlc,
+                &tombstone_hlc,
             )?;
             if deleted > 0 || tombstoned {
                 mutated = true;
@@ -297,12 +364,11 @@ impl Collection {
             if is_tombstoned(&transaction, &deck.id)? {
                 continue;
             }
-            if !deck.hlc.is_empty() {
-                Hlc::parse(&deck.hlc)?;
-                if deck.hlc > max_hlc {
-                    max_hlc = deck.hlc.clone();
-                }
-            }
+            validate_snapshot_id(&deck.id, "deck.id")?;
+            validate_snapshot_timestamp(deck.created_at, "deck.created_at")?;
+            validate_snapshot_timestamp(deck.updated_at, "deck.updated_at")?;
+            deck.settings.validate_bounds()?;
+            let deck_hlc = effective_snapshot_hlc(&mut max_hlc, &deck.hlc, max_allowed_wall_ms)?;
             let existing_hlc: Option<String> = transaction
                 .query_row("SELECT hlc FROM decks WHERE id = ?1", [&deck.id], |row| {
                     row.get(0)
@@ -324,13 +390,13 @@ impl Collection {
                             deck.updated_at,
                             deck.color,
                             settings_json,
-                            deck.hlc,
+                            deck_hlc,
                         ],
                     )?;
                     mutated = true;
                     applied_decks += 1;
                 }
-                Some(current_hlc) if deck.hlc.as_str() > current_hlc.as_str() => {
+                Some(current_hlc) if deck_hlc.as_str() > current_hlc.as_str() => {
                     transaction.execute(
                         "UPDATE decks SET
                             name = ?2,
@@ -345,7 +411,7 @@ impl Collection {
                             deck.color,
                             settings_json,
                             deck.updated_at,
-                            deck.hlc,
+                            deck_hlc,
                         ],
                     )?;
                     mutated = true;
@@ -365,19 +431,27 @@ impl Collection {
             if !deck_exists(&transaction, &snap_card.deck_id)? {
                 continue;
             }
-            for hlc in [
-                &snap_card.content_hlc,
-                &snap_card.suspended_hlc,
-                &snap_card.scheduling_hlc,
-                &snap_card.leech_hlc,
-            ] {
-                if !hlc.is_empty() {
-                    Hlc::parse(hlc)?;
-                    if *hlc > max_hlc {
-                        max_hlc = hlc.clone();
-                    }
-                }
+            validate_snapshot_id(&snap_card.id, "card.id")?;
+            validate_snapshot_timestamp(snap_card.created_at, "card.created_at")?;
+            validate_snapshot_timestamp(snap_card.updated_at, "card.updated_at")?;
+            if let Some(last_again_at) = snap_card.last_again_at {
+                validate_snapshot_timestamp(last_again_at, "card.last_again_at")?;
             }
+            snap_card.scheduling.validate()?;
+            let snap_content_hlc =
+                effective_snapshot_hlc(&mut max_hlc, &snap_card.content_hlc, max_allowed_wall_ms)?;
+            let snap_suspended_hlc = effective_snapshot_hlc(
+                &mut max_hlc,
+                &snap_card.suspended_hlc,
+                max_allowed_wall_ms,
+            )?;
+            let snap_scheduling_hlc = effective_snapshot_hlc(
+                &mut max_hlc,
+                &snap_card.scheduling_hlc,
+                max_allowed_wall_ms,
+            )?;
+            let snap_leech_hlc =
+                effective_snapshot_hlc(&mut max_hlc, &snap_card.leech_hlc, max_allowed_wall_ms)?;
 
             match find_card_with_hlcs(&transaction, &snap_card.id)? {
                 None => {
@@ -416,10 +490,10 @@ impl Collection {
                             snap_card.last_again_at,
                             scheduling_json,
                             snap_card.scheduling.due,
-                            snap_card.content_hlc,
-                            snap_card.suspended_hlc,
-                            snap_card.scheduling_hlc,
-                            snap_card.leech_hlc,
+                            snap_content_hlc,
+                            snap_suspended_hlc,
+                            snap_scheduling_hlc,
+                            snap_leech_hlc,
                             normalized_provenance.rationale,
                             sources_json,
                             normalized_provenance.proposed_by,
@@ -446,29 +520,29 @@ impl Collection {
                     let mut has_leech = card.tags.iter().any(|tag| tag == "leech");
                     let snap_has_leech = snap_card.tags.iter().any(|tag| tag == "leech");
 
-                    if snap_card.leech_hlc.as_str() > leech_hlc.as_str() {
+                    if snap_leech_hlc.as_str() > leech_hlc.as_str() {
                         has_leech = snap_has_leech;
-                        leech_hlc = snap_card.leech_hlc.clone();
+                        leech_hlc = snap_leech_hlc;
                         card_dirty = true;
                     }
-                    if snap_card.content_hlc.as_str() > content_hlc.as_str() {
+                    if snap_content_hlc.as_str() > content_hlc.as_str() {
                         card.front = snap_card.front.clone();
                         card.back = snap_card.back.clone();
                         card.tags = normalize_user_tags(&snap_card.tags);
-                        content_hlc = snap_card.content_hlc.clone();
+                        content_hlc = snap_content_hlc;
                         referenced_assets.extend(asset_refs(&card.front));
                         referenced_assets.extend(asset_refs(&card.back));
                         card_dirty = true;
                     }
-                    if snap_card.suspended_hlc.as_str() > suspended_hlc.as_str() {
+                    if snap_suspended_hlc.as_str() > suspended_hlc.as_str() {
                         card.suspended = snap_card.suspended;
-                        suspended_hlc = snap_card.suspended_hlc.clone();
+                        suspended_hlc = snap_suspended_hlc;
                         card_dirty = true;
                     }
-                    if snap_card.scheduling_hlc.as_str() > scheduling_hlc.as_str() {
+                    if snap_scheduling_hlc.as_str() > scheduling_hlc.as_str() {
                         card.scheduling = snap_card.scheduling.clone();
                         card.last_again_at = snap_card.last_again_at;
-                        scheduling_hlc = snap_card.scheduling_hlc.clone();
+                        scheduling_hlc = snap_scheduling_hlc;
                         card_dirty = true;
                     }
 
@@ -546,6 +620,8 @@ impl Collection {
             if card_deck.as_deref() != Some(deck_id) {
                 continue;
             }
+            validate_snapshot_id(log_id, "review_log.id")?;
+            validate_snapshot_timestamp(log.reviewed_at(), "review_log.reviewed_at")?;
             let inserted = transaction.execute(
                 "INSERT OR IGNORE INTO review_logs(id, deck_id, card_id, reviewed_at, grade)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -674,6 +750,7 @@ impl Collection {
                 "asset hash mismatch: expected {expected_hash}, got {actual_hash}"
             )));
         }
+        let resolved_mime = resolve_remote_asset_mime(mime, bytes);
         let mut connection = self
             .connection
             .lock()
@@ -682,7 +759,7 @@ impl Collection {
         transaction.execute(
             "INSERT OR IGNORE INTO assets(hash, mime, bytes, created_at)
              VALUES (?1, ?2, ?3, ?4)",
-            params![expected_hash, mime, bytes, now],
+            params![expected_hash, resolved_mime, bytes, now],
         )?;
         transaction.execute(
             "INSERT INTO synced_assets(hash, uploaded_at) VALUES (?1, ?2)
@@ -868,9 +945,10 @@ fn delete_deck_ids_in_tx(
 fn apply_one_remote_op(
     transaction: &Transaction<'_>,
     op: &SyncOp,
-    parsed_hlc: &Hlc,
+    effective_hlc: &Hlc,
 ) -> Result<bool, CollectionError> {
-    let wall_ms = parsed_hlc.wall_ms_i64();
+    let wall_ms = effective_hlc.wall_ms_i64();
+    let hlc = effective_hlc.to_string();
     match op {
         SyncOp::DeckUpsert {
             id,
@@ -878,7 +956,7 @@ fn apply_one_remote_op(
             color,
             settings,
             created_at,
-            hlc,
+            hlc: _,
         } => {
             if is_tombstoned(transaction, id)? {
                 return Ok(false);
@@ -926,10 +1004,10 @@ fn apply_one_remote_op(
                 Some(_) => Ok(false),
             }
         }
-        SyncOp::DeckDelete { id, hlc } => {
+        SyncOp::DeckDelete { id, hlc: _ } => {
             let deleted = transaction.execute("DELETE FROM decks WHERE id = ?1", [id])?;
             let tombstoned =
-                put_tombstone_with_hlc(transaction, id, TombstoneKind::Deck, wall_ms, hlc)?;
+                put_tombstone_with_hlc(transaction, id, TombstoneKind::Deck, wall_ms, &hlc)?;
             Ok(deleted > 0 || tombstoned)
         }
         SyncOp::CardCreate {
@@ -943,7 +1021,7 @@ fn apply_one_remote_op(
             provenance,
             sibling_group_id,
             cloze_index,
-            hlc,
+            hlc: _,
         } => {
             if is_tombstoned(transaction, id)? || is_tombstoned(transaction, deck_id)? {
                 return Ok(false);
@@ -1003,7 +1081,7 @@ fn apply_one_remote_op(
             front,
             back,
             tags,
-            hlc,
+            hlc: _,
         } => {
             if is_tombstoned(transaction, id)? {
                 return Ok(false);
@@ -1041,7 +1119,11 @@ fn apply_one_remote_op(
             )?;
             Ok(true)
         }
-        SyncOp::CardSuspendPatch { id, suspended, hlc } => {
+        SyncOp::CardSuspendPatch {
+            id,
+            suspended,
+            hlc: _,
+        } => {
             if is_tombstoned(transaction, id)? {
                 return Ok(false);
             }
@@ -1080,7 +1162,7 @@ fn apply_one_remote_op(
             leech_suspended,
             leech_tag_added,
             review_log_id,
-            hlc,
+            hlc: _,
         } => {
             if is_tombstoned(transaction, card_id)? || is_tombstoned(transaction, deck_id)? {
                 return Ok(false);
@@ -1191,7 +1273,7 @@ fn apply_one_remote_op(
             remove_leech_tag,
             restore_suspended,
             removed_review_log_id,
-            hlc,
+            hlc: _,
         } => {
             if is_tombstoned(transaction, card_id)? || is_tombstoned(transaction, deck_id)? {
                 return Ok(false);
@@ -1281,10 +1363,10 @@ fn apply_one_remote_op(
 
             Ok(changed)
         }
-        SyncOp::CardDelete { id, hlc } => {
+        SyncOp::CardDelete { id, hlc: _ } => {
             let deleted = transaction.execute("DELETE FROM cards WHERE id = ?1", [id])?;
             let tombstoned =
-                put_tombstone_with_hlc(transaction, id, TombstoneKind::Card, wall_ms, hlc)?;
+                put_tombstone_with_hlc(transaction, id, TombstoneKind::Card, wall_ms, &hlc)?;
             Ok(deleted > 0 || tombstoned)
         }
     }
@@ -1905,4 +1987,325 @@ fn reconcile_pending_asset_downloads(
 /// Extract all `asset:<sha256>` hashes referenced in a markdown string.
 pub fn extract_asset_refs(markdown: &str) -> HashSet<String> {
     asset_refs(markdown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::DeckSettings;
+    use tempfile::tempdir;
+
+    #[test]
+    fn remote_extreme_future_hlc_does_not_poison_last_hlc_or_brick_tick() {
+        let temp = tempdir().unwrap();
+        let collection = Collection::open(temp.path().join("collection.sqlite3")).unwrap();
+        let now = current_wall_ms() as i64;
+        collection
+            .enable_cloud_sync("https://sync.example.com", "acct-1", now)
+            .unwrap();
+
+        // A normal remote HLC within drift window advances `last_hlc`.
+        let normal_hlc = Hlc::new(now as u64 + 1_000, 0, "bbbbbbbb")
+            .unwrap()
+            .to_string();
+        let normal_op = RemoteSyncOp {
+            seq: 1,
+            op_id: "op-normal".into(),
+            device_id: "bbbbbbbb".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d-normal".into(),
+                name: "Normal".into(),
+                color: "#4f46e5".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                hlc: normal_hlc.clone(),
+            },
+        };
+        collection.apply_remote_ops(&[normal_op], &[], 1).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, normal_hlc);
+
+        // An extreme future HLC (max possible HLC) must NOT advance `last_hlc`.
+        let extreme_hlc = "9999999999999-9999-bbbbbbbb".to_string();
+        let poisoned_op = RemoteSyncOp {
+            seq: 2,
+            op_id: "op-extreme".into(),
+            device_id: "bbbbbbbb".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d-future".into(),
+                name: "Future".into(),
+                color: "#4f46e5".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                hlc: extreme_hlc.clone(),
+            },
+        };
+        collection.apply_remote_ops(&[poisoned_op], &[], 2).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, normal_hlc);
+
+        // Stored deck register HLC must also be clamped so LWW is not frozen until year 2286.
+        let stored_deck_hlc: String = {
+            let conn = collection.connection.lock().unwrap();
+            conn.query_row("SELECT hlc FROM decks WHERE id = 'd-future'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        let parsed_stored_deck_hlc = Hlc::parse(&stored_deck_hlc).unwrap();
+        let drift_bound = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
+        assert!(
+            parsed_stored_deck_hlc.wall_ms <= drift_bound,
+            "expected clamped deck HLC, got {stored_deck_hlc}"
+        );
+        assert_ne!(stored_deck_hlc, extreme_hlc);
+
+        // Local mutations must still succeed cleanly without Hlc::tick failing.
+        let local_deck = collection
+            .create_deck("Local After Future Op", now + 2_000)
+            .unwrap();
+        assert_eq!(local_deck.name, "Local After Future Op");
+
+        // Populated bootstrap snapshot containing extreme future HLCs across max_hlc, tombstone,
+        // deck, and all 4 card registers (both INSERT and UPDATE paths) must NOT poison last_hlc
+        // or freeze stored register HLCs.
+        let prev_hlc = collection.sync_state().unwrap().last_hlc;
+        let poisoned_snap = CompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: 3,
+            max_hlc: extreme_hlc.clone(),
+            tombstones: vec![rem_sync_reduce::SnapshotTombstone {
+                id: "t-deleted".into(),
+                kind: TombstoneKind::Card,
+                deleted_at: now,
+                hlc: extreme_hlc.clone(),
+            }],
+            decks: vec![rem_sync_reduce::SnapshotDeck {
+                id: "d-snap-future".into(),
+                name: "Snap Future".into(),
+                color: "#4f46e5".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                updated_at: now,
+                hlc: extreme_hlc.clone(),
+            }],
+            cards: vec![rem_sync_reduce::SnapshotCard {
+                id: "c-snap-future".into(),
+                deck_id: "d-snap-future".into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec!["leech".into(), "tag1".into()],
+                suspended: true,
+                last_again_at: Some(now),
+                scheduling: FsrsState::initial(now),
+                created_at: now,
+                updated_at: now,
+                content_hlc: extreme_hlc.clone(),
+                suspended_hlc: extreme_hlc.clone(),
+                scheduling_hlc: extreme_hlc.clone(),
+                leech_hlc: extreme_hlc.clone(),
+                provenance: Default::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+            }],
+            ..CompactedSnapshot::default()
+        };
+        collection.apply_bootstrap_snapshot(&poisoned_snap).unwrap();
+        assert_eq!(collection.sync_state().unwrap().last_hlc, prev_hlc);
+
+        // Also cover the existing-card UPDATE merge path with poisoned HLCs.
+        let existing_card = collection
+            .create_card(&local_deck.id, "Old Q", "Old A", vec![], now + 2_500)
+            .unwrap();
+        let prev_hlc_before_merge = collection.sync_state().unwrap().last_hlc;
+        let merge_snap = CompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: 4,
+            max_hlc: extreme_hlc.clone(),
+            cards: vec![rem_sync_reduce::SnapshotCard {
+                id: existing_card.id.clone(),
+                deck_id: local_deck.id.clone(),
+                front: "New Q".into(),
+                back: "New A".into(),
+                tags: vec!["leech".into()],
+                suspended: true,
+                last_again_at: None,
+                scheduling: FsrsState::initial(now + 2_500),
+                created_at: now + 2_500,
+                updated_at: now + 2_500,
+                content_hlc: extreme_hlc.clone(),
+                suspended_hlc: extreme_hlc.clone(),
+                scheduling_hlc: extreme_hlc.clone(),
+                leech_hlc: extreme_hlc.clone(),
+                provenance: Default::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+            }],
+            ..CompactedSnapshot::default()
+        };
+        collection.apply_bootstrap_snapshot(&merge_snap).unwrap();
+        assert_eq!(
+            collection.sync_state().unwrap().last_hlc,
+            prev_hlc_before_merge
+        );
+
+        let upper_bound = current_wall_ms().saturating_add(MAX_REMOTE_HLC_DRIFT_MS);
+        {
+            let conn = collection.connection.lock().unwrap();
+            let tomb_hlc: String = conn
+                .query_row(
+                    "SELECT hlc FROM tombstones WHERE id = 't-deleted'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let snap_deck_hlc: String = conn
+                .query_row(
+                    "SELECT hlc FROM decks WHERE id = 'd-snap-future'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(Hlc::parse(&tomb_hlc).unwrap().wall_ms <= upper_bound);
+            assert!(Hlc::parse(&snap_deck_hlc).unwrap().wall_ms <= upper_bound);
+            for card_id in ["c-snap-future", existing_card.id.as_str()] {
+                let (c_hlc, s_hlc, sc_hlc, l_hlc): (String, String, String, String) = conn
+                    .query_row(
+                        "SELECT content_hlc, suspended_hlc, scheduling_hlc, leech_hlc FROM cards WHERE id = ?1",
+                        [card_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .unwrap();
+                for raw in [c_hlc, s_hlc, sc_hlc, l_hlc] {
+                    assert!(
+                        Hlc::parse(&raw).unwrap().wall_ms <= upper_bound,
+                        "expected clamped card HLC for {card_id}, got {raw}"
+                    );
+                }
+            }
+        }
+
+        let local_deck_2 = collection
+            .create_deck("Local After Future Snapshot", now + 3_000)
+            .unwrap();
+        assert_eq!(local_deck_2.name, "Local After Future Snapshot");
+    }
+
+    #[test]
+    fn apply_remote_ops_and_bootstrap_reject_invalid_payloads_atomically() {
+        let temp = tempdir().unwrap();
+        let collection = Collection::open(temp.path().join("collection.sqlite3")).unwrap();
+        let now = current_wall_ms() as i64;
+        collection
+            .enable_cloud_sync("https://sync.example.com", "acct-1", now)
+            .unwrap();
+
+        let hlc = Hlc::new(now as u64, 0, "bbbbbbbb").unwrap().to_string();
+        let bad_remote_deck = RemoteSyncOp {
+            seq: 1,
+            op_id: "op-bad-settings".into(),
+            device_id: "bbbbbbbb".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d-bad".into(),
+                name: "Bad".into(),
+                color: "#ffffff".into(),
+                settings: DeckSettings {
+                    desired_retention: 0.4,
+                    ..DeckSettings::default()
+                },
+                created_at: now,
+                hlc: hlc.clone(),
+            },
+        };
+        assert!(collection
+            .apply_remote_ops(&[bad_remote_deck], &[], 1)
+            .is_err());
+        assert_eq!(collection.sync_state().unwrap().last_seq, 0);
+        assert!(collection.get_deck("d-bad").unwrap().is_none());
+
+        // Bad bootstrap deck settings fails atomically.
+        let bad_snap_deck = CompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: 5,
+            decks: vec![rem_sync_reduce::SnapshotDeck {
+                id: "d-snap-bad".into(),
+                name: "Bad Snap".into(),
+                color: "#ffffff".into(),
+                settings: DeckSettings {
+                    fsrs_weights: Some(vec![1.0, 2.0]),
+                    ..DeckSettings::default()
+                },
+                created_at: now,
+                updated_at: now,
+                hlc: hlc.clone(),
+            }],
+            ..CompactedSnapshot::default()
+        };
+        assert!(collection.apply_bootstrap_snapshot(&bad_snap_deck).is_err());
+        assert_eq!(collection.sync_state().unwrap().last_seq, 0);
+
+        // Bad bootstrap card scheduling fails atomically (including rolling back deck insert).
+        let bad_snap_card = CompactedSnapshot {
+            schema_version: COMPACTED_SNAPSHOT_SCHEMA_VERSION,
+            snapshot_seq: 6,
+            decks: vec![rem_sync_reduce::SnapshotDeck {
+                id: "d-snap-ok".into(),
+                name: "OK Snap".into(),
+                color: "#ffffff".into(),
+                settings: DeckSettings::default(),
+                created_at: now,
+                updated_at: now,
+                hlc: hlc.clone(),
+            }],
+            cards: vec![rem_sync_reduce::SnapshotCard {
+                id: "c-snap-bad".into(),
+                deck_id: "d-snap-ok".into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec![],
+                suspended: false,
+                last_again_at: None,
+                scheduling: FsrsState {
+                    reps: 1,
+                    stability: 0.0,
+                    ..FsrsState::initial(now)
+                },
+                created_at: now,
+                updated_at: now,
+                content_hlc: hlc.clone(),
+                suspended_hlc: String::new(),
+                scheduling_hlc: hlc,
+                leech_hlc: String::new(),
+                provenance: Default::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+            }],
+            ..CompactedSnapshot::default()
+        };
+        assert!(collection.apply_bootstrap_snapshot(&bad_snap_card).is_err());
+        assert_eq!(collection.sync_state().unwrap().last_seq, 0);
+        assert!(collection.get_deck("d-snap-ok").unwrap().is_none());
+    }
+
+    #[test]
+    fn put_remote_asset_infers_svg_mime_when_server_returns_octet_stream() {
+        let temp = tempdir().unwrap();
+        let collection = Collection::open(temp.path().join("collection.sqlite3")).unwrap();
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>";
+        let hash = crate::sha256_hex(svg);
+
+        let asset = collection
+            .put_remote_asset(&hash, "application/octet-stream", svg, 1_000)
+            .unwrap();
+        assert_eq!(asset.mime, "image/svg+xml");
+        assert_eq!(
+            collection.get_asset(&hash).unwrap().unwrap().mime,
+            "image/svg+xml"
+        );
+
+        let svg_empty_mime = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let hash2 = crate::sha256_hex(svg_empty_mime);
+        let asset2 = collection
+            .put_remote_asset(&hash2, "", svg_empty_mime, 1_001)
+            .unwrap();
+        assert_eq!(asset2.mime, "image/svg+xml");
+    }
 }

@@ -1,11 +1,62 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
+import worker from '../src/index'
 import type { Env } from '../src/types'
+import { applyAllMigrations } from './migrationsHelper'
 
 const TEST_ENV = env as unknown as Env
 
 const DEV_SECRET = 'test-dev-secret'
 const JWT_SECRET = 'test-jwt-secret-key'
+
+const DEFAULT_DECK_SETTINGS = {
+  newPerDay: 20,
+  maxReviews: 200,
+  learnSteps: '1m 10m',
+  insertionOrder: 'sequential',
+  relearnSteps: '10m',
+  minimumInterval: 1,
+  leechThreshold: 8,
+  leechAction: 'tag',
+  buryRelated: true,
+  showTimer: false,
+  desiredRetention: 0.9,
+  maximumInterval: 36500,
+  fsrsWeights: null,
+}
+
+function makeDeckUpsertPayload(id: string, name: string, hlc: string, createdAt = 1000) {
+  return {
+    type: 'deckUpsert',
+    id,
+    name,
+    color: '#4f46e5',
+    settings: DEFAULT_DECK_SETTINGS,
+    createdAt,
+    hlc,
+  }
+}
+
+function makeCardCreatePayload(
+  id: string,
+  deckId: string,
+  front: string,
+  back: string,
+  hlc: string,
+  createdAt = 1001,
+) {
+  return {
+    type: 'cardCreate',
+    id,
+    deckId,
+    front,
+    back,
+    tags: [],
+    createdAt,
+    initialDue: createdAt,
+    hlc,
+  }
+}
 
 function authHeader(userId: string): Record<string, string> {
   return { Authorization: `Bearer ${DEV_SECRET}:${userId}` }
@@ -40,6 +91,10 @@ async function mintJwt(payload: Record<string, unknown>, secret = JWT_SECRET): P
 }
 
 describe('rem-sync-server', () => {
+  beforeAll(async () => {
+    await applyAllMigrations(TEST_ENV.DB!)
+  })
+
   it('exposes an unauthenticated /health endpoint and rejects missing or bad tokens', async () => {
     const health = await SELF.fetch('https://sync.example.com/health')
     expect(health.status).toBe(200)
@@ -68,7 +123,12 @@ describe('rem-sync-server', () => {
 
   it('verifies HS256 JWTs and rejects expired or tampered tokens', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
-    const validJwt = await mintJwt({ sub: 'jwt-user-1', exp: nowSec + 300 })
+    await TEST_ENV.DB!.prepare(
+      'INSERT OR REPLACE INTO users(id, email, email_verified, created_at) VALUES (?1, ?2, 1, ?3)',
+    )
+      .bind('jwt-user-1', 'jwt-user-1@example.com', Date.now())
+      .run()
+    const validJwt = await mintJwt({ sub: 'jwt-user-1', typ: 'access', exp: nowSec + 300 })
     const ok = await SELF.fetch('https://sync.example.com/v1/sync', {
       method: 'POST',
       headers: {
@@ -85,7 +145,7 @@ describe('rem-sync-server', () => {
       ops: [],
     })
 
-    const expiredJwt = await mintJwt({ sub: 'jwt-user-1', exp: nowSec - 10 })
+    const expiredJwt = await mintJwt({ sub: 'jwt-user-1', typ: 'access', exp: nowSec - 10 })
     const expired = await SELF.fetch('https://sync.example.com/v1/sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${expiredJwt}` },
@@ -93,7 +153,10 @@ describe('rem-sync-server', () => {
     })
     expect(expired.status).toBe(401)
 
-    const wrongSigJwt = await mintJwt({ sub: 'jwt-user-1', exp: nowSec + 300 }, 'other-secret')
+    const wrongSigJwt = await mintJwt(
+      { sub: 'jwt-user-1', typ: 'access', exp: nowSec + 300 },
+      'other-secret',
+    )
     const tampered = await SELF.fetch('https://sync.example.com/v1/sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${wrongSigJwt}` },
@@ -106,11 +169,11 @@ describe('rem-sync-server', () => {
     const user = 'sync-user-seq'
     const op1 = {
       opId: 'op-1',
-      payload: { type: 'deckUpsert', id: 'd1', name: 'Rust', hlc: '0000000001000-0000-aaaaaaaa' },
+      payload: makeDeckUpsertPayload('d1', 'Rust', '0000000001000-0000-aaaaaaaa', 1000),
     }
     const op2 = {
       opId: 'op-2',
-      payload: { type: 'cardCreate', id: 'c1', deckId: 'd1', hlc: '0000000001001-0000-aaaaaaaa' },
+      payload: makeCardCreatePayload('c1', 'd1', 'Q1', 'A1', '0000000001001-0000-aaaaaaaa', 1001),
     }
     const op3 = {
       opId: 'op-3',
@@ -195,7 +258,7 @@ describe('rem-sync-server', () => {
         ops: [
           {
             opId: 'alice-op-1',
-            payload: { type: 'deckUpsert', id: 'd-alice', hlc: '0000000001000-0000-aaaaaaaa' },
+            payload: makeDeckUpsertPayload('d-alice', 'Alice Deck', '0000000001000-0000-aaaaaaaa'),
           },
         ],
       }),
@@ -288,14 +351,14 @@ describe('rem-sync-server', () => {
     })
     expect(await missingAfter.json()).toEqual({ missing: [hash2] })
 
-    // Download streams exact bytes with private immutable cache header.
+    // Download streams exact bytes with private no-store cache header.
     const get1 = await SELF.fetch(`https://sync.example.com/v1/assets/${hash1}`, {
       method: 'GET',
       headers: authHeader(user),
     })
     expect(get1.status).toBe(200)
     expect(get1.headers.get('Content-Type')).toBe('image/png')
-    expect(get1.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable')
+    expect(get1.headers.get('Cache-Control')).toBe('no-store')
     expect(new Uint8Array(await get1.arrayBuffer())).toEqual(bytes1)
 
     // Upload second 900B asset (total 1800 <= 2048 quota) -> ok; third 900B asset (2700 > 2048) -> 413 quota_exceeded.
@@ -404,6 +467,7 @@ describe('rem-sync-server', () => {
           const coldPre = await instance.checkAssetQuota('c'.repeat(64), 10, 1_000_000)
           expect(coldPre).toEqual({ status: 'allowed' })
           const coldRows = cursors.reduce((sum, c) => sum + c.rowsRead, 0)
+          await instance.releaseAssetReservation('c'.repeat(64))
 
           return {
             totalStatements: warmCount,
@@ -531,7 +595,11 @@ describe('rem-sync-server', () => {
       expect(put.status).toBe(200)
     }
 
-    // Simulate R2 drift: delete both objects from R2 while DO still has both rows.
+    // Simulate R2 drift on a stale (>60s old) asset: delete both objects from R2 while DO still has both rows.
+    const driftStub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    await runInDurableObject(driftStub, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE assets SET uploaded_at = ?', Date.now() - 120_000)
+    })
     await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hashA}`)
     await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hashB}`)
 
@@ -567,15 +635,15 @@ describe('rem-sync-server', () => {
   it('normalizes trailing/duplicate slashes on API routes and redirects browser GET / and /sync to /premium', async () => {
     const rootResp = await SELF.fetch('https://sync.example.com/', { redirect: 'manual' })
     expect(rootResp.status).toBe(302)
-    expect(rootResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+    expect(rootResp.headers.get('Location')).toBe('/premium')
 
     const syncPageResp = await SELF.fetch('https://sync.example.com/sync', { redirect: 'manual' })
     expect(syncPageResp.status).toBe(302)
-    expect(syncPageResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+    expect(syncPageResp.headers.get('Location')).toBe('/premium')
 
     const syncSlashResp = await SELF.fetch('https://sync.example.com/sync/', { redirect: 'manual' })
     expect(syncSlashResp.status).toBe(302)
-    expect(syncSlashResp.headers.get('Location')).toBe('https://sync.example.com/premium')
+    expect(syncSlashResp.headers.get('Location')).toBe('/premium')
 
     const healthSlash = await SELF.fetch('https://sync.example.com/health/')
     expect(healthSlash.status).toBe(200)
@@ -592,5 +660,714 @@ describe('rem-sync-server', () => {
       body: JSON.stringify({ deviceId: 'dev-slash', sinceSeq: 0, ops: [] }),
     })
     expect(syncDoubleSlash.status).toBe(200)
+  })
+
+  it('protects forgetAsset against GET/PUT quota-bypass races (fresh upload, R2 head present, and concurrent re-upload)', async () => {
+    const user = 'forget-race-user'
+    const bytes = new Uint8Array(512).fill(0x42)
+    const hash = await sha256Hex(bytes)
+
+    const putResp = await SELF.fetch(`https://sync.example.com/v1/assets/${hash}`, {
+      method: 'PUT',
+      headers: { ...authHeader(user), 'Content-Type': 'image/png' },
+      body: bytes,
+    })
+    expect(putResp.status).toBe(200)
+
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+
+    // 1. Fresh upload (<60s old) MUST NOT be forgotten even if R2 object is absent!
+    await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hash}`)
+    await stub.forgetAsset(user, hash, Date.now())
+    await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .toArray()
+      const usage = state.storage.sql
+        .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
+        .one()
+      expect(row).toHaveLength(1)
+      expect(usage.total_bytes).toBe(512)
+    })
+
+    // 2. Old row (>60s) whose R2 object IS present MUST NOT be forgotten!
+    await TEST_ENV.ASSETS.put(`users/${user}/assets/${hash}`, bytes)
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', Date.now() - 120_000, hash)
+    })
+    await stub.forgetAsset(user, hash, Date.now())
+    await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .toArray()
+      const usage = state.storage.sql
+        .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
+        .one()
+      expect(row).toHaveLength(1)
+      expect(usage.total_bytes).toBe(512)
+    })
+
+    // 3. Concurrent refresh during ASSETS.head() await prevents stale forgetAsset from wiping row/quota!
+    await TEST_ENV.ASSETS.delete(`users/${user}/assets/${hash}`)
+    await runInDurableObject(stub, async (instance, state) => {
+      const mutable = instance as unknown as { env: Env }
+      const origHead = mutable.env.ASSETS.head.bind(mutable.env.ASSETS)
+      mutable.env = {
+        ...mutable.env,
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          head: async (key: string) => {
+            const res = await origHead(key)
+            // Simulate concurrent PUT refreshing uploaded_at while R2.head() was in flight.
+            state.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', Date.now(), hash)
+            return res
+          },
+        } as unknown as R2Bucket,
+      }
+      await instance.forgetAsset(user, hash, Date.now())
+      const row = state.storage.sql
+        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .toArray()
+      const usage = state.storage.sql
+        .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
+        .one()
+      expect(row).toHaveLength(1)
+      expect(usage.total_bytes).toBe(512)
+    })
+
+    // 4. Stale row (>60s) with genuinely missing R2 object IS forgotten and quota decremented cleanly.
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', Date.now() - 120_000, hash)
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, ASSETS: TEST_ENV.ASSETS }
+      await instance.forgetAsset(user, hash, Date.now())
+      const row = state.storage.sql
+        .exec<{ size_bytes: number }>('SELECT size_bytes FROM assets WHERE hash = ?', hash)
+        .toArray()
+      const usage = state.storage.sql
+        .exec<{ total_bytes: number }>('SELECT total_bytes FROM asset_usage WHERE id = 1')
+        .one()
+      expect(row).toHaveLength(0)
+      expect(usage.total_bytes).toBe(0)
+    })
+  })
+
+  it('paginates pull responses by cumulative byte budget (hasMore=true well below 500 rows)', async () => {
+    const user = 'pull-byte-budget-user'
+    const bigFront = 'X'.repeat(220 * 1024)
+    const now = Date.now()
+
+    // Push 12 ops of ~220 KiB each (~2.64 MiB total) across 2 batches of 6 ops (< 2 MiB per push batch).
+    for (let batch = 0; batch < 2; batch++) {
+      const ops = Array.from({ length: 6 }, (_, i) => {
+        const idx = batch * 6 + i
+        const hlc = `${String(now - 10_000 + idx).padStart(13, '0')}-0000-aaaaaaaa`
+        return {
+          opId: `big-op-${idx}`,
+          payload: makeCardCreatePayload(`c-${idx}`, 'd1', bigFront, 'back', hlc, now - 10_000 + idx),
+        }
+      })
+      const push = await SELF.fetch('https://sync.example.com/v1/sync', {
+        method: 'POST',
+        headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops }),
+      })
+      expect(push.status).toBe(200)
+    }
+
+    // Pull with limit=500 from another device: byte budget (2 MiB) MUST cap page 1 well below 12 ops!
+    const pull1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: 0, limit: 500, ops: [] }),
+    })
+    expect(pull1.status).toBe(200)
+    const page1 = (await pull1.json()) as {
+      latestSeq: number
+      hasMore: boolean
+      ops: Array<{ seq: number; opId: string }>
+    }
+    expect(page1.latestSeq).toBe(12)
+    expect(page1.hasMore).toBe(true)
+    expect(page1.ops.length).toBeGreaterThanOrEqual(1)
+    expect(page1.ops.length).toBeLessThan(12)
+
+    // Page 2 delivers the remaining ops cleanly with hasMore=false.
+    const lastSeq1 = page1.ops[page1.ops.length - 1].seq
+    const pull2 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: lastSeq1, limit: 500, ops: [] }),
+    })
+    expect(pull2.status).toBe(200)
+    const page2 = (await pull2.json()) as {
+      latestSeq: number
+      hasMore: boolean
+      ops: Array<{ seq: number; opId: string }>
+    }
+    expect(page2.hasMore).toBe(false)
+    expect(page1.ops.length + page2.ops.length).toBe(12)
+    expect([...page1.ops, ...page2.ops].map((o) => o.seq)).toEqual(
+      Array.from({ length: 12 }, (_, i) => i + 1),
+    )
+  })
+
+  it('enforces per-user DO storage quota (413 storage_quota_exceeded) while allowing idempotent retries and pulls', async () => {
+    const user = 'do-storage-quota-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, MAX_DO_STORAGE_BYTES: '1500' }
+    })
+
+    const now = Date.now()
+    const op1 = {
+      opId: 'q-op-1',
+      payload: makeCardCreatePayload(
+        'c1',
+        'd1',
+        'A'.repeat(700),
+        'B',
+        `${String(now - 5000).padStart(13, '0')}-0000-aaaaaaaa`,
+        now - 5000,
+      ),
+    }
+    const op2 = {
+      opId: 'q-op-2',
+      payload: makeCardCreatePayload(
+        'c2',
+        'd1',
+        'C'.repeat(900),
+        'D',
+        `${String(now - 4000).padStart(13, '0')}-0000-aaaaaaaa`,
+        now - 4000,
+      ),
+    }
+
+    // First op (~850B) fits within 1500B quota -> 200.
+    const resp1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops: [op1] }),
+    })
+    expect(resp1.status).toBe(200)
+
+    // Second op (~1050B) would push total > 1500B -> 413 storage_quota_exceeded!
+    const resp2 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 1, ops: [op2] }),
+    })
+    expect(resp2.status).toBe(413)
+    expect(await resp2.json()).toMatchObject({ error: 'storage_quota_exceeded' })
+
+    // Idempotent retry of op1 still succeeds (0 new bytes) and pull from device B works.
+    const retry1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops: [op1] }),
+    })
+    expect(retry1.status).toBe(200)
+    const retryBody = (await retry1.json()) as { latestSeq: number; ackedOpIds: string[] }
+    expect(retryBody.latestSeq).toBe(1)
+    expect(retryBody.ackedOpIds).toEqual(['q-op-1'])
+  })
+
+  it('rejects invalid SyncOp schemas, out-of-bounds DeckSettings/FsrsState, and future HLC clock drift at ingest (400)', async () => {
+    const user = 'ingest-validation-user'
+    const now = Date.now()
+    const goodHlc = `${String(now - 1000).padStart(13, '0')}-0000-aaaaaaaa`
+
+    const invalidOps: Array<{ label: string; op: unknown; expectedError: string }> = [
+      {
+        label: 'unknown op type',
+        op: { opId: 'inv-1', payload: { type: 'bogusOpType', id: 'x', hlc: goodHlc } },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'incomplete deckUpsert missing settings',
+        op: { opId: 'inv-2', payload: { type: 'deckUpsert', id: 'd1', name: 'Bad', hlc: goodHlc } },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'deckUpsert out-of-bounds desiredRetention',
+        op: {
+          opId: 'inv-3',
+          payload: {
+            ...makeDeckUpsertPayload('d-bad', 'Bad Retention', goodHlc),
+            settings: { ...DEFAULT_DECK_SETTINGS, desiredRetention: 0.42 },
+          },
+        },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'deckUpsert overflowing fsrsWeights (f32 inf)',
+        op: {
+          opId: 'inv-4',
+          payload: {
+            ...makeDeckUpsertPayload('d-inf', 'Inf Weights', goodHlc),
+            settings: { ...DEFAULT_DECK_SETTINGS, fsrsWeights: [1e300] },
+          },
+        },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'cardReview invalid FsrsState state > 3',
+        op: {
+          opId: 'inv-5',
+          payload: {
+            type: 'cardReview',
+            cardId: 'c1',
+            deckId: 'd1',
+            reviewedAt: now - 1000,
+            grade: 'good',
+            scheduling: {
+              kind: 'fsrs',
+              stability: 2.0,
+              difficulty: 5.0,
+              reps: 1,
+              lapses: 0,
+              state: 9,
+              step: 0,
+              lastReview: now - 1000,
+              due: now,
+            },
+            lastAgainAt: null,
+            leechSuspended: false,
+            leechTagAdded: false,
+            reviewLogId: 'rl-bad-1',
+            hlc: goodHlc,
+          },
+        },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'cardReview invalid FsrsState reps > 0 with stability 0',
+        op: {
+          opId: 'inv-6',
+          payload: {
+            type: 'cardReview',
+            cardId: 'c1',
+            deckId: 'd1',
+            reviewedAt: now - 1000,
+            grade: 'good',
+            scheduling: {
+              kind: 'fsrs',
+              stability: 0.0,
+              difficulty: 5.0,
+              reps: 2,
+              lapses: 0,
+              state: 2,
+              step: 0,
+              lastReview: now - 1000,
+              due: now,
+            },
+            lastAgainAt: null,
+            leechSuspended: false,
+            leechTagAdded: false,
+            reviewLogId: 'rl-bad-2',
+            hlc: goodHlc,
+          },
+        },
+        expectedError: 'invalid_op_payload',
+      },
+      {
+        label: 'future HLC clock drift beyond 24h',
+        op: {
+          opId: 'inv-7',
+          payload: makeDeckUpsertPayload(
+            'd-future',
+            'Future',
+            `${String(now + 2 * 86_400_000).padStart(13, '0')}-0000-aaaaaaaa`,
+          ),
+        },
+        expectedError: 'hlc_clock_drift',
+      },
+      {
+        label: 'extreme max HLC 9999999999999',
+        op: {
+          opId: 'inv-8',
+          payload: { type: 'cardDelete', id: 'c1', hlc: '9999999999999-9999-aaaaaaaa' },
+        },
+        expectedError: 'hlc_clock_drift',
+      },
+    ]
+
+    for (const tc of invalidOps) {
+      const resp = await SELF.fetch('https://sync.example.com/v1/sync', {
+        method: 'POST',
+        headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops: [tc.op] }),
+      })
+      expect(resp.status, tc.label).toBe(400)
+      expect(await resp.json(), tc.label).toMatchObject({ error: tc.expectedError })
+    }
+
+    // Zero ops written to DO after all rejected payloads.
+    const verify = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: 0, ops: [] }),
+    })
+    expect(verify.status).toBe(200)
+    expect(await verify.json()).toEqual({
+      latestSeq: 0,
+      hasMore: false,
+      ackedOpIds: [],
+      ops: [],
+    })
+
+    // Custom MAX_CLOCK_DRIFT_MS override works via worker.fetch / DO env.
+    const driftUser = 'custom-drift-user'
+    const driftStub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(driftUser))
+    await runInDurableObject(driftStub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, MAX_CLOCK_DRIFT_MS: '5000' }
+    })
+    const tooFarResp = await worker.fetch(
+      new Request('https://sync.example.com/v1/sync', {
+        method: 'POST',
+        headers: { ...authHeader(driftUser), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'aaaaaaaa',
+          sinceSeq: 0,
+          ops: [
+            {
+              opId: 'drift-too-far',
+              payload: {
+                type: 'cardDelete',
+                id: 'c1',
+                hlc: `${String(Date.now() + 30_000).padStart(13, '0')}-0000-aaaaaaaa`,
+              },
+            },
+          ],
+        }),
+      }),
+      TEST_ENV,
+    )
+    expect(tooFarResp.status).toBe(400)
+    expect(await tooFarResp.json()).toMatchObject({ error: 'hlc_clock_drift' })
+  })
+
+  it('enforces two-phase asset reservations, release/deleteUnrecorded/touch RPCs, and max asset row cap', async () => {
+    const user = 'asset-reservation-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const hashA = '1'.repeat(64)
+    const hashB = '2'.repeat(64)
+    const hashC = '3'.repeat(64)
+
+    // Populate user_id meta so cross-user guards can be exercised.
+    const initResp = await stub.sync({ deviceId: 'dev1', sinceSeq: 0, ops: [] }, user)
+    expect(initResp.status).toBe('ok')
+
+    // 1. Reserve 700B of 1000B quota for hashA -> competing 500B hashB rejected, duplicate hashA allowed.
+    expect(await stub.checkAssetQuota(hashA, 700, 1000)).toEqual({ status: 'allowed' })
+    expect(await stub.checkAssetQuota(hashB, 500, 1000)).toEqual({ status: 'quota_exceeded' })
+    expect(await stub.checkAssetQuota(hashA, 700, 1000)).toEqual({ status: 'allowed' })
+    expect(await stub.checkAssetQuota(hashC, 300, 1000)).toEqual({ status: 'allowed' })
+
+    // 2. deleteUnrecordedAsset refuses to delete an actively reserved R2 object.
+    const r2KeyA = `users/${user}/assets/${hashA}`
+    await TEST_ENV.ASSETS.put(r2KeyA, new Uint8Array([1, 2, 3]))
+    await stub.deleteUnrecordedAsset(user, hashA)
+    expect(await TEST_ENV.ASSETS.get(r2KeyA)).not.toBeNull()
+
+    // 3. Releasing hashA frees quota for hashB and allows deleteUnrecordedAsset (only for matching userId).
+    await stub.releaseAssetReservation(hashA)
+    await stub.releaseAssetReservation(hashC)
+    await stub.deleteUnrecordedAsset('wrong-user', hashA)
+    expect(await TEST_ENV.ASSETS.get(r2KeyA)).not.toBeNull()
+    await stub.deleteUnrecordedAsset(user, hashA)
+    expect(await TEST_ENV.ASSETS.get(r2KeyA)).toBeNull()
+    expect(await stub.checkAssetQuota(hashB, 500, 1000)).toEqual({ status: 'allowed' })
+
+    // 4. Expired reservation is purged automatically by checkAssetQuota.
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE asset_reservations SET expires_at = ? WHERE hash = ?',
+        Date.now() - 1000,
+        hashB,
+      )
+    })
+    expect(await stub.checkAssetQuota(hashA, 900, 1000)).toEqual({ status: 'allowed' })
+    await stub.releaseAssetReservation(hashA)
+
+    // 5. Committed asset is protected from deleteUnrecordedAsset, and touchAsset refreshes uploaded_at.
+    const r2KeyB = `users/${user}/assets/${hashB}`
+    await TEST_ENV.ASSETS.put(r2KeyB, new Uint8Array([4, 5]))
+    expect(await stub.recordAsset(hashB, 2, 'image/png', 1000)).toEqual({ status: 'allowed' })
+    await stub.deleteUnrecordedAsset(user, hashB)
+    expect(await TEST_ENV.ASSETS.get(r2KeyB)).not.toBeNull()
+
+    const oldTs = Date.now() - 120_000
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE assets SET uploaded_at = ? WHERE hash = ?', oldTs, hashB)
+    })
+    await stub.touchAsset(hashB)
+    await stub.touchAsset('9'.repeat(64)) // no-op for missing hash
+    await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ uploaded_at: number }>('SELECT uploaded_at FROM assets WHERE hash = ?', hashB)
+        .one()
+      expect(row.uploaded_at).toBeGreaterThan(oldTs)
+    })
+
+    // 6. maxAssetRows cap enforced across committed assets + active reservations.
+    await runInDurableObject(stub, async (instance) => {
+      ;(instance as unknown as { maxAssetRows: number }).maxAssetRows = 2
+      expect(await instance.checkAssetQuota(hashA, 1, 1000)).toEqual({ status: 'allowed' })
+      // 1 committed + 1 reserved = 2 -> 3rd distinct hash rejected.
+      expect(await instance.checkAssetQuota(hashC, 1, 1000)).toEqual({ status: 'quota_exceeded' })
+      expect(await instance.recordAsset(hashA, 1, 'image/png', 1000)).toEqual({ status: 'allowed' })
+      // 2 committed -> recordAsset also rejects 3rd distinct hash.
+      expect(await instance.recordAsset(hashC, 1, 'image/png', 1000)).toEqual({
+        status: 'quota_exceeded',
+      })
+    })
+
+    // 7. deleteUnrecordedAsset serializes concurrent checkAssetQuota behind its in-flight R2 delete.
+    const hashD = '8'.repeat(64)
+    const r2KeyD = `users/${user}/assets/${hashD}`
+    await TEST_ENV.ASSETS.put(r2KeyD, new Uint8Array([9]))
+    await runInDurableObject(stub, async (instance) => {
+      ;(instance as unknown as { maxAssetRows: number }).maxAssetRows = 50_000
+      let releaseDel!: () => void
+      const delGate = new Promise<void>((resolve) => {
+        releaseDel = resolve
+      })
+      let startedDel!: () => void
+      const delStarted = new Promise<void>((resolve) => {
+        startedDel = resolve
+      })
+      const mutable = instance as unknown as { env: Env }
+      const origDelete = TEST_ENV.ASSETS.delete.bind(TEST_ENV.ASSETS)
+      mutable.env = {
+        ...mutable.env,
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          delete: async (keys: string | string[]) => {
+            startedDel()
+            await delGate
+            return origDelete(keys)
+          },
+        } as unknown as R2Bucket,
+      }
+      const delPromise = instance.deleteUnrecordedAsset(user, hashD)
+      await delStarted
+      let quotaDone = false
+      const quotaPromise = instance.checkAssetQuota(hashD, 1, 1000).then((r) => {
+        quotaDone = true
+        return r
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(quotaDone).toBe(false)
+      releaseDel()
+      await delPromise
+      expect(await quotaPromise).toEqual({ status: 'allowed' })
+      await instance.releaseAssetReservation(hashD)
+      mutable.env = { ...mutable.env, ASSETS: TEST_ENV.ASSETS }
+    })
+    expect(await TEST_ENV.ASSETS.get(r2KeyD)).toBeNull()
+
+    // 8. Post-deleteAllData cleanup RPCs do not recreate empty SQLite tables.
+    await stub.deleteAllData()
+    await stub.releaseAssetReservation(hashA)
+    await stub.touchAsset(hashB)
+    await stub.forgetAsset(user, hashB)
+    await runInDurableObject(stub, async (_instance, state) => {
+      const tables = state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ops', 'assets', 'asset_usage', 'asset_reservations', 'sync_meta')",
+        )
+        .toArray()
+      expect(tables).toEqual([])
+    })
+  })
+
+  it('accounts for op_id/device_id/row overhead in op_storage_bytes, reserves delete headroom, and schedules compaction on quota exceeded', async () => {
+    const user = 'op-bytes-and-delete-headroom-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const now = Date.now()
+
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = { ...mutable.env, MAX_DO_STORAGE_BYTES: '1200' }
+    })
+
+    const op1 = {
+      opId: 'op-utf8-é-1',
+      payload: makeCardCreatePayload(
+        'c1',
+        'd1',
+        'A'.repeat(600),
+        'B',
+        `${String(now - 5000).padStart(13, '0')}-0000-aaaaaaaa`,
+        now - 5000,
+      ),
+    }
+    const push1 = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops: [op1] }),
+    })
+    expect(push1.status).toBe(200)
+
+    // Verify op_storage_bytes matches payload + op_id*2 + device_id + 64 and legacy v1 backfill works.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const expected = state.storage.sql
+        .exec<{ total: number }>(
+          'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(op_id AS BLOB)) * 2 + LENGTH(CAST(device_id AS BLOB)) + 64), 0) AS total FROM ops',
+        )
+        .one().total
+      const recorded = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'op_storage_bytes'")
+          .one().value,
+        10,
+      )
+      expect(recorded).toBe(expected)
+
+      // Clear any alarm scheduled by byte pressure and simulate a stale v1 counter.
+      await state.storage.deleteAlarm()
+      state.storage.sql.exec("DELETE FROM sync_meta WHERE key IN ('op_storage_bytes_v', 'compaction_scheduled')")
+      state.storage.sql.exec("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('op_storage_bytes', '1')")
+    })
+
+    // Non-delete op pushes total past 1200B (after v1->v2 backfill) -> 413 AND schedules compaction alarm!
+    const overOp = {
+      opId: 'op-over-2',
+      payload: makeCardCreatePayload(
+        'c2',
+        'd1',
+        'C'.repeat(400),
+        'D',
+        `${String(now - 4000).padStart(13, '0')}-0000-aaaaaaaa`,
+        now - 4000,
+      ),
+    }
+    const overResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 1, ops: [overOp] }),
+    })
+    expect(overResp.status).toBe(413)
+    expect(await overResp.json()).toMatchObject({ error: 'storage_quota_exceeded' })
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull()
+    })
+
+    // Mixed batch (new cardDelete + new cardCreate) is still rejected at quota.
+    const mixedDel = {
+      opId: 'op-del-mixed',
+      payload: {
+        type: 'cardDelete',
+        id: 'c1',
+        hlc: `${String(now - 3000).padStart(13, '0')}-0000-aaaaaaaa`,
+      },
+    }
+    const mixedResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 1, ops: [mixedDel, overOp] }),
+    })
+    expect(mixedResp.status).toBe(413)
+
+    // Delete-only batch (cardDelete + deckDelete) succeeds using the 256 KiB delete headroom even when over maxDoStorageBytes!
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('op_storage_bytes', '1200')")
+    })
+    const delBatch = [
+      {
+        opId: 'op-del-c1',
+        payload: {
+          type: 'cardDelete',
+          id: 'c1',
+          hlc: `${String(now - 2000).padStart(13, '0')}-0000-aaaaaaaa`,
+        },
+      },
+      {
+        opId: 'op-del-d1',
+        payload: {
+          type: 'deckDelete',
+          id: 'd1',
+          hlc: `${String(now - 1000).padStart(13, '0')}-0000-aaaaaaaa`,
+        },
+      },
+    ]
+    const delResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 1, ops: delBatch }),
+    })
+    expect(delResp.status).toBe(200)
+
+    // Exceeding the 256 KiB delete headroom is rejected with 413.
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('op_storage_bytes', ?)",
+        String(1200 + 256 * 1024),
+      )
+    })
+    const delOverResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 3,
+        ops: [
+          {
+            opId: 'op-del-over',
+            payload: {
+              type: 'cardDelete',
+              id: 'c9',
+              hlc: `${String(now - 500).padStart(13, '0')}-0000-aaaaaaaa`,
+            },
+          },
+        ],
+      }),
+    })
+    expect(delOverResp.status).toBe(413)
+  })
+
+  it('clamps future notFoundBeforeMs and checks userId in forgetAsset', async () => {
+    const user = 'forget-hardening-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const hash = '7'.repeat(64)
+
+    await stub.sync({ deviceId: 'dev1', sinceSeq: 0, ops: [] }, user)
+    expect(await stub.recordAsset(hash, 128, 'image/png', 4096)).toEqual({ status: 'allowed' })
+
+    // Fresh upload must NOT be forgotten even if caller passes a far-future notFoundBeforeMs.
+    await stub.forgetAsset(user, hash, Date.now() + 10 * 60_000)
+    expect(await stub.missingAssets([hash])).toEqual([])
+
+    // Backdate row past 60s grace: mismatched userId must NOT forget it or probe R2.
+    let headCalled = false
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE assets SET uploaded_at = ? WHERE hash = ?',
+        Date.now() - 120_000,
+        hash,
+      )
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = {
+        ...mutable.env,
+        ASSETS: {
+          ...mutable.env.ASSETS,
+          head: async () => {
+            headCalled = true
+            return null
+          },
+        } as unknown as R2Bucket,
+      }
+      await instance.forgetAsset('other-user', hash, Date.now())
+      const rows = state.storage.sql
+        .exec<{ hash: string }>('SELECT hash FROM assets WHERE hash = ?', hash)
+        .toArray()
+      expect(rows).toHaveLength(1)
+    })
+    expect(headCalled).toBe(false)
   })
 })

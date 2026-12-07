@@ -1,6 +1,8 @@
 name = "rem-sync-server"
 main = "src/index.ts"
 compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
 
 [vars]
 MAX_ASSET_BYTES = "10485760"
