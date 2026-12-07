@@ -1207,7 +1207,7 @@ fn deck_settings_fsrs_state_and_provenance_validation_edges() {
         minimum_interval: 1,
         maximum_interval: 1,
         leech_threshold: 1,
-        fsrs_weights: Some(vec![0.4, 0.6]),
+        fsrs_weights: Some(vec![0.4; 17]),
         ..DeckSettings::default()
     };
     assert!(lower.validate_bounds().is_ok());
@@ -1241,7 +1241,9 @@ fn deck_settings_fsrs_state_and_provenance_validation_edges() {
     assert!(settings.validate_bounds().is_err());
     settings.leech_threshold = 8;
 
-    settings.fsrs_weights = Some(vec![f64::MAX]); // finite in f64, overflows f32 to inf
+    settings.fsrs_weights = Some(vec![0.4, 0.6]); // unsupported parameter count
+    assert!(settings.validate_bounds().is_err());
+    settings.fsrs_weights = Some(vec![f64::MAX; 17]); // finite in f64, overflows f32 to inf
     assert!(settings.validate_bounds().is_err());
 
     // Valid FsrsState boundary timestamps & positive stability_fast.

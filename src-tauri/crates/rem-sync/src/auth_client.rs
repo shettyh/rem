@@ -289,6 +289,26 @@ struct ApiErrorBody {
     message: Option<String>,
 }
 
+fn format_api_error_body(body: &str) -> String {
+    let parsed = serde_json::from_str::<ApiErrorBody>(body).ok();
+    let code = parsed
+        .as_ref()
+        .and_then(|p| p.error.as_deref())
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let message = parsed
+        .as_ref()
+        .and_then(|p| p.message.as_deref())
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    match (message, code) {
+        (Some(msg), Some(code)) if !msg.contains(code) => format!("{msg} [{code}]"),
+        (Some(msg), _) => msg.to_owned(),
+        (None, Some(code)) => code.to_owned(),
+        (None, None) => body.to_owned(),
+    }
+}
+
 fn check_auth_status(
     response: reqwest::blocking::Response,
 ) -> Result<reqwest::blocking::Response, SyncError> {
@@ -297,12 +317,7 @@ fn check_auth_status(
         return Ok(response);
     }
     let body = response.text().unwrap_or_default();
-    let parsed = serde_json::from_str::<ApiErrorBody>(&body).ok();
-    let clean_message = parsed
-        .as_ref()
-        .and_then(|p| p.message.clone().or_else(|| p.error.clone()))
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or(body);
+    let clean_message = format_api_error_body(&body);
     match status {
         StatusCode::UNAUTHORIZED => Err(SyncError::Unauthorized),
         _ => Err(SyncError::Http {
@@ -573,4 +588,44 @@ where
     let auth_client = HttpAuthClient::new(server_url)?;
     let tokens = auth_client.exchange_code(&code, &pkce.verifier, &redirect_uri, device_id)?;
     Ok(StoredCredentials::from_oauth_response(tokens, now_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_api_error_body;
+
+    #[test]
+    fn format_api_error_body_preserves_machine_error_codes() {
+        assert_eq!(
+            format_api_error_body(
+                r#"{"error":"transaction_revoked","message":"This App Store transaction has been refunded or revoked."}"#
+            ),
+            "This App Store transaction has been refunded or revoked. [transaction_revoked]"
+        );
+        assert_eq!(
+            format_api_error_body(
+                r#"{"error":"transaction_expired","message":"This App Store subscription has expired."}"#
+            ),
+            "This App Store subscription has expired. [transaction_expired]"
+        );
+        assert_eq!(
+            format_api_error_body(
+                r#"{"error":"stale_transaction","message":"This App Store transaction is older than the latest billing state."}"#
+            ),
+            "This App Store transaction is older than the latest billing state. [stale_transaction]"
+        );
+        assert_eq!(
+            format_api_error_body(r#"{"error":"transaction_revoked"}"#),
+            "transaction_revoked"
+        );
+        assert_eq!(
+            format_api_error_body(r#"{"message":"Human only"}"#),
+            "Human only"
+        );
+        assert_eq!(
+            format_api_error_body(r#"{"error":"rate_limited","message":"rate_limited"}"#),
+            "rate_limited"
+        );
+        assert_eq!(format_api_error_body("raw body"), "raw body");
+    }
 }

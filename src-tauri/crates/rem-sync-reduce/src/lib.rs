@@ -31,4 +31,4 @@ pub use snapshot::{
 };
 pub use tags::{normalize_card_tags, normalize_user_tags};
 #[cfg(feature = "wasm")]
-pub use wasm::{extract_asset_refs_json, ReducerHandle};
+pub use wasm::{extract_asset_refs_json, validate_ops_chunk_json, ReducerHandle};

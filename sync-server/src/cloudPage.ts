@@ -1,5 +1,9 @@
 import { getPriceDisplay, getTrialDays } from './entitlements'
+import { applySecurityHeaders } from './http'
 import type { Env } from './types'
+
+const TEXT_ENCODER = new TextEncoder()
+const scriptHashCache = new Map<string, string>()
 
 function escapeHtml(raw: string): string {
   return raw
@@ -10,7 +14,501 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function buildCloudPageHtml(trialDays: number, priceDisplay: string): string {
+function serializeJsString(raw: string): string {
+  return JSON.stringify(raw)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
+async function sha256Base64(input: string): Promise<string> {
+  const cached = scriptHashCache.get(input)
+  if (cached) return cached
+  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(input))
+  const bytes = new Uint8Array(digest)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  const hash = btoa(binary)
+  if (scriptHashCache.size >= 64) {
+    scriptHashCache.clear()
+  }
+  scriptHashCache.set(input, hash)
+  return hash
+}
+
+function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
+  const safeTrialDays = Number.isFinite(trialDays) && trialDays > 0 ? Math.floor(trialDays) : 30
+  const safePriceJs = serializeJsString(priceDisplay)
+  return `
+      ;(() => {
+        const SESSION_KEY = 'rem_web_session_v1'
+        const PKCE_KEY = 'rem_web_pkce_v1'
+        const DEVICE_ID_KEY = 'rem_web_device_id_v1'
+        const DEFAULT_PRICE_DISPLAY = ${safePriceJs}
+        const DEFAULT_TRIAL_DAYS = ${safeTrialDays}
+        const ALLOWED_OAUTH_ERRORS = {
+          access_denied: 'Sign-in was canceled.',
+          user_cancelled_authorize: 'Sign-in was canceled.',
+          oauth_failed: 'Sign-in could not be completed. Please try again.',
+          invalid_state: 'Sign-in session expired or mismatched. Please try again.',
+          invalid_code: 'Sign-in code expired. Please try again.',
+          missing_code: 'Sign-in code was missing. Please try again.',
+          invalid_request: 'Sign-in request was invalid. Please try again.',
+          unauthorized_client: 'Sign-in client is not authorized. Please try again.',
+          unsupported_response_type: 'Sign-in configuration error. Please try again.',
+          invalid_scope: 'Sign-in permissions were not granted. Please try again.',
+          provider_error: 'The sign-in provider returned an error. Please try again.',
+          server_error: 'Sign-in is temporarily unavailable. Please try again.',
+          temporarily_unavailable: 'Sign-in is temporarily unavailable. Please try again.',
+        }
+
+        const signedOutPanel = document.getElementById('signed-out-panel')
+        const signedInPanel = document.getElementById('signed-in-panel')
+        const btnGoogle = document.getElementById('btn-google')
+        const btnApple = document.getElementById('btn-apple')
+        const noProvidersMsg = document.getElementById('no-providers-msg')
+        const accountEmail = document.getElementById('account-email')
+        const statusBadge = document.getElementById('status-badge')
+        const statusDetail = document.getElementById('status-detail')
+        const btnStartTrial = document.getElementById('btn-start-trial')
+        const btnSubscribePolar = document.getElementById('btn-subscribe-polar')
+        const btnManageBilling = document.getElementById('btn-manage-billing')
+        const btnSignOut = document.getElementById('btn-sign-out')
+        const feedback = document.getElementById('account-feedback')
+
+        function setFeedback(text, kind) {
+          feedback.textContent = text || ''
+          feedback.className = kind ? 'feedback is-' + kind : 'feedback'
+        }
+
+        function base64Url(bytes) {
+          let bin = ''
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+          return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '')
+        }
+
+        function randomBase64Url(len) {
+          const buf = new Uint8Array(len)
+          crypto.getRandomValues(buf)
+          return base64Url(buf)
+        }
+
+        function getOrCreateDeviceId() {
+          try {
+            const existing = sessionStorage.getItem(DEVICE_ID_KEY)
+            if (existing && /^web-[0-9a-f]{16,32}$/.test(existing)) {
+              return existing
+            }
+          } catch {
+            // Fall through to ephemeral device ID.
+          }
+          const buf = new Uint8Array(16)
+          crypto.getRandomValues(buf)
+          let hex = ''
+          for (let i = 0; i < buf.length; i++) {
+            hex += buf[i].toString(16).padStart(2, '0')
+          }
+          const id = 'web-' + hex
+          try {
+            sessionStorage.setItem(DEVICE_ID_KEY, id)
+          } catch {
+            // Ignore storage write failure.
+          }
+          return id
+        }
+
+        function isSafeHttpsUrl(raw) {
+          if (typeof raw !== 'string' || !raw) return false
+          try {
+            return new URL(raw).protocol === 'https:'
+          } catch {
+            return false
+          }
+        }
+
+        async function pkceChallenge(verifier) {
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+          return base64Url(new Uint8Array(digest))
+        }
+
+        function getCanonicalRedirectUri() {
+          const path = location.pathname.replace(/\\/{2,}/g, '/').replace(/\\/+$/, '') || '/premium'
+          return location.origin + (path === '/cloud' ? '/cloud' : '/premium')
+        }
+
+        function loadSession() {
+          try {
+            const raw = sessionStorage.getItem(SESSION_KEY)
+            return raw ? JSON.parse(raw) : null
+          } catch {
+            return null
+          }
+        }
+
+        function saveSession(session) {
+          if (!session) {
+            sessionStorage.removeItem(SESSION_KEY)
+          } else {
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+          }
+        }
+
+        function daysLeft(expiresAt) {
+          if (!expiresAt) return null
+          return Math.max(1, Math.ceil((expiresAt - Date.now()) / 86400000))
+        }
+
+        async function authedFetch(path, init = {}) {
+          let session = loadSession()
+          if (!session || !session.accessToken) throw new Error('Please sign in first.')
+
+          const doFetch = (token) =>
+            fetch(path, {
+              ...init,
+              headers: {
+                ...(init.headers || {}),
+                Authorization: 'Bearer ' + token,
+              },
+            })
+
+          let resp = await doFetch(session.accessToken)
+          if (resp.status === 401 && session.refreshToken) {
+            const refreshResp = await fetch('/v1/auth/refresh', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                refreshToken: session.refreshToken,
+                deviceId: getOrCreateDeviceId(),
+              }),
+            })
+            if (refreshResp.ok) {
+              session = await refreshResp.json()
+              saveSession(session)
+              resp = await doFetch(session.accessToken)
+            } else {
+              saveSession(null)
+              renderSignedOut()
+              throw new Error('Your session expired. Please sign in again.')
+            }
+          }
+          return resp
+        }
+
+        function renderSignedOut() {
+          signedInPanel.classList.add('hidden')
+          signedOutPanel.classList.remove('hidden')
+        }
+
+        function renderAccount(account) {
+          signedOutPanel.classList.add('hidden')
+          signedInPanel.classList.remove('hidden')
+          accountEmail.textContent = account.email || account.id
+
+          const ent = account.entitlement || {}
+          const state = ent.state || 'none'
+          const dLeft = daysLeft(ent.expiresAt)
+
+          btnStartTrial.classList.toggle('hidden', !ent.canStartTrial)
+          btnSubscribePolar.classList.toggle('hidden', !ent.canSubscribePolar)
+          btnSubscribePolar.textContent =
+            'Upgrade to Premium — ' + (ent.priceDisplay || DEFAULT_PRICE_DISPLAY)
+          btnSubscribePolar.className =
+            'btn' +
+            (ent.canStartTrial ? ' btn-secondary' : '') +
+            (ent.canSubscribePolar ? '' : ' hidden')
+          btnManageBilling.classList.toggle('hidden', !ent.canManageBilling)
+          btnManageBilling.className =
+            'btn' +
+            (state === 'past_due' ? '' : ' btn-secondary') +
+            (ent.canManageBilling ? '' : ' hidden')
+
+          if (state === 'self_hosted') {
+            statusBadge.textContent = 'Self-hosted'
+            statusBadge.className = 'badge is-ok'
+            statusDetail.textContent = 'Sync is enabled on this self-hosted server.'
+          } else if (state === 'trialing') {
+            statusBadge.textContent = 'Trial · ' + (dLeft || 1) + 'd left'
+            statusBadge.className = 'badge is-ok'
+            statusDetail.textContent =
+              'Your free trial is active across all your devices.'
+          } else if (state === 'active') {
+            statusBadge.textContent = ent.provider === 'allowlist' ? 'Active' : 'Premium active'
+            statusBadge.className = 'badge is-ok'
+            if (ent.provider === 'apple') {
+              statusDetail.textContent =
+                'Active via Apple App Store. Manage renewal in iOS Subscriptions.'
+            } else if (ent.provider === 'allowlist') {
+              statusDetail.textContent =
+                'Cloud Sync is active for your account across all your devices.'
+            } else {
+              const dateLabel = ent.expiresAt
+                ? new Date(ent.expiresAt).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })
+                : null
+              const renewalNote = dateLabel
+                ? (ent.cancelAtPeriodEnd ? ' Ends ' : ' Renews ') + dateLabel + '.'
+                : ''
+              statusDetail.textContent =
+                'Your rem Premium subscription is active across all devices.' + renewalNote
+            }
+          } else if (state === 'past_due') {
+            statusBadge.textContent = 'Payment issue'
+            statusBadge.className = 'badge is-warn'
+            statusDetail.textContent =
+              'There was a renewal issue. Please update your payment method to keep syncing.'
+          } else if (state === 'expired') {
+            statusBadge.textContent = 'Sync paused'
+            statusBadge.className = 'badge is-warn'
+            statusDetail.textContent =
+              'Your trial or plan ended. Your local cards remain safe on your devices.'
+          } else {
+            statusBadge.textContent = 'Not active yet'
+            statusBadge.className = 'badge is-neutral'
+            statusDetail.textContent =
+              'Start your ' +
+              (ent.trialDays || DEFAULT_TRIAL_DAYS) +
+              '-day free trial (no card required) or upgrade to Premium below.'
+          }
+        }
+
+        async function startOAuth(provider) {
+          setFeedback('', '')
+          const verifier = randomBase64Url(48)
+          const challenge = await pkceChallenge(verifier)
+          const state = randomBase64Url(16)
+          const redirectUri = getCanonicalRedirectUri()
+          sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, redirectUri }))
+
+          const url = new URL('/v1/auth/' + provider + '/start', location.origin)
+          url.searchParams.set('redirect_uri', redirectUri)
+          url.searchParams.set('code_challenge', challenge)
+          url.searchParams.set('code_challenge_method', 'S256')
+          url.searchParams.set('state', state)
+          location.assign(url.toString())
+        }
+
+        async function handleOAuthCallbackIfPresent(callbackParams) {
+          const code = callbackParams.code
+          const state = callbackParams.state
+          const err = callbackParams.err
+          if (!code && !err) return false
+
+          let pkce = null
+          try {
+            pkce = JSON.parse(sessionStorage.getItem(PKCE_KEY) || 'null')
+          } catch {
+            pkce = null
+            sessionStorage.removeItem(PKCE_KEY)
+          }
+
+          if (err) {
+            if (!pkce || typeof pkce.state !== 'string' || pkce.state !== state) {
+              return false
+            }
+            sessionStorage.removeItem(PKCE_KEY)
+            const message = Object.prototype.hasOwnProperty.call(ALLOWED_OAUTH_ERRORS, err)
+              ? ALLOWED_OAUTH_ERRORS[err]
+              : 'Sign-in could not be completed. Please try again.'
+            setFeedback(message, 'error')
+            return false
+          }
+
+          if (!pkce || !pkce.verifier || typeof pkce.state !== 'string' || pkce.state !== state) {
+            setFeedback('Sign-in session mismatch. Please try signing in again.', 'error')
+            return false
+          }
+          sessionStorage.removeItem(PKCE_KEY)
+
+          const resp = await fetch('/v1/auth/exchange', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              code,
+              codeVerifier: pkce.verifier,
+              redirectUri: pkce.redirectUri,
+              deviceId: getOrCreateDeviceId(),
+            }),
+          })
+          const data = await resp.json().catch(() => ({}))
+          if (!resp.ok) {
+            setFeedback(data.error || 'Could not complete sign-in.', 'error')
+            return false
+          }
+          saveSession(data)
+          return true
+        }
+
+        async function refreshAccount() {
+          const resp = await authedFetch('/v1/account')
+          if (!resp.ok) throw new Error('Could not load account status.')
+          const account = await resp.json()
+          renderAccount(account)
+          return account
+        }
+
+        btnGoogle.addEventListener('click', () => startOAuth('google'))
+        btnApple.addEventListener('click', () => startOAuth('apple'))
+
+        btnSubscribePolar.addEventListener('click', async () => {
+          btnSubscribePolar.disabled = true
+          setFeedback('', '')
+          try {
+            const resp = await authedFetch('/v1/billing/polar/checkout', { method: 'POST' })
+            const data = await resp.json().catch(() => ({}))
+            if (!resp.ok || !data.checkoutUrl) {
+              throw new Error(data.message || data.error || 'Could not start Polar checkout.')
+            }
+            if (!isSafeHttpsUrl(data.checkoutUrl)) {
+              throw new Error('Invalid checkout URL returned by server.')
+            }
+            location.assign(data.checkoutUrl)
+          } catch (err) {
+            setFeedback(err instanceof Error ? err.message : 'Failed to start checkout.', 'error')
+            btnSubscribePolar.disabled = false
+          }
+        })
+
+        btnManageBilling.addEventListener('click', async () => {
+          btnManageBilling.disabled = true
+          setFeedback('', '')
+          try {
+            const resp = await authedFetch('/v1/billing/polar/portal', { method: 'POST' })
+            const data = await resp.json().catch(() => ({}))
+            if (!resp.ok || !data.portalUrl) {
+              throw new Error(data.message || data.error || 'Could not open billing portal.')
+            }
+            if (!isSafeHttpsUrl(data.portalUrl)) {
+              throw new Error('Invalid billing portal URL returned by server.')
+            }
+            location.assign(data.portalUrl)
+          } catch (err) {
+            setFeedback(
+              err instanceof Error ? err.message : 'Failed to open billing portal.',
+              'error',
+            )
+            btnManageBilling.disabled = false
+          }
+        })
+
+        btnStartTrial.addEventListener('click', async () => {
+          btnStartTrial.disabled = true
+          setFeedback('', '')
+          try {
+            const resp = await authedFetch('/v1/trial/start', { method: 'POST' })
+            const data = await resp.json().catch(() => ({}))
+            if (!resp.ok) {
+              throw new Error(data.message || data.error || 'Could not start free trial.')
+            }
+            renderAccount(data)
+            setFeedback(
+              'Your free trial is now active. Return to rem on Desktop or iPhone to sync.',
+              'success',
+            )
+          } catch (err) {
+            setFeedback(err instanceof Error ? err.message : 'Failed to start trial.', 'error')
+          } finally {
+            btnStartTrial.disabled = false
+          }
+        })
+
+        btnSignOut.addEventListener('click', async () => {
+          const session = loadSession()
+          saveSession(null)
+          renderSignedOut()
+          setFeedback('Signed out.', '')
+          if (session && session.refreshToken) {
+            fetch('/v1/auth/logout', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ refreshToken: session.refreshToken }),
+            }).catch(() => {})
+          }
+        })
+
+        ;(async () => {
+          const initialParams = new URLSearchParams(location.search)
+          const oauthCode = initialParams.get('code')
+          const oauthState = initialParams.get('state')
+          const oauthError = initialParams.get('error')
+          const billingSuccess = initialParams.get('billing') === 'success'
+          if (oauthCode || oauthState || oauthError || billingSuccess) {
+            try {
+              history.replaceState({}, '', getCanonicalRedirectUri())
+            } catch {
+              // Ignore History API errors in restricted browsing contexts.
+            }
+          }
+
+          try {
+            const providersResp = await fetch('/v1/auth/providers')
+            if (providersResp.ok) {
+              const providers = await providersResp.json()
+              if (providers.google) btnGoogle.classList.remove('hidden')
+              if (providers.apple) btnApple.classList.remove('hidden')
+              if (!providers.google && !providers.apple) {
+                noProvidersMsg.classList.remove('hidden')
+              }
+            }
+          } catch {
+            // Keep default state on transient network failure.
+          }
+
+          await handleOAuthCallbackIfPresent({
+            code: oauthCode,
+            state: oauthState,
+            err: oauthError,
+          })
+          if (loadSession()) {
+            try {
+              let account = await refreshAccount()
+              if (billingSuccess) {
+                if (account.entitlement && account.entitlement.state === 'active') {
+                  setFeedback(
+                    'rem Premium is active! Return to rem on Desktop or iPhone — sync activates automatically.',
+                    'success',
+                  )
+                } else {
+                  setFeedback(
+                    'Payment received! Updating your rem Premium status…',
+                    'success',
+                  )
+                  for (let attempt = 0; attempt < 4; attempt++) {
+                    await new Promise((r) => setTimeout(r, 1500))
+                    account = await refreshAccount()
+                    if (account.entitlement && account.entitlement.state === 'active') {
+                      setFeedback(
+                        'rem Premium is active! Return to rem on Desktop or iPhone — sync activates automatically.',
+                        'success',
+                      )
+                      break
+                    }
+                  }
+                }
+              }
+            } catch (err) {
+              setFeedback(err instanceof Error ? err.message : 'Could not load account.', 'error')
+            }
+          } else {
+            renderSignedOut()
+            if (billingSuccess) {
+              setFeedback(
+                'Thank you for subscribing to rem Premium! Return to rem on Desktop or iPhone — Cloud Sync will activate automatically.',
+                'success',
+              )
+            }
+          }
+        })()
+      })()
+    `
+}
+
+function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody: string): string {
   const safePrice = escapeHtml(priceDisplay)
   return `<!doctype html>
 <html lang="en">
@@ -223,6 +721,10 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string): string {
         color: var(--muted);
         font-size: 14px;
         line-height: 1.65;
+      }
+
+      .card-desc-flush {
+        margin-top: 0;
       }
 
       .stack {
@@ -587,7 +1089,7 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string): string {
               <span class="badge is-neutral" id="status-badge">Loading…</span>
             </div>
 
-            <p class="card-desc" id="status-detail" style="margin-top: 0"></p>
+            <p class="card-desc card-desc-flush" id="status-detail"></p>
 
             <button type="button" class="btn hidden" id="btn-start-trial">
               Start ${trialDays}-day free trial
@@ -684,408 +1186,39 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string): string {
       </div>
     </footer>
 
-    <script>
-      ;(() => {
-        const SESSION_KEY = 'rem_web_session_v1'
-        const PKCE_KEY = 'rem_web_pkce_v1'
-
-        const signedOutPanel = document.getElementById('signed-out-panel')
-        const signedInPanel = document.getElementById('signed-in-panel')
-        const btnGoogle = document.getElementById('btn-google')
-        const btnApple = document.getElementById('btn-apple')
-        const noProvidersMsg = document.getElementById('no-providers-msg')
-        const accountEmail = document.getElementById('account-email')
-        const statusBadge = document.getElementById('status-badge')
-        const statusDetail = document.getElementById('status-detail')
-        const btnStartTrial = document.getElementById('btn-start-trial')
-        const btnSubscribePolar = document.getElementById('btn-subscribe-polar')
-        const btnManageBilling = document.getElementById('btn-manage-billing')
-        const btnSignOut = document.getElementById('btn-sign-out')
-        const feedback = document.getElementById('account-feedback')
-
-        function setFeedback(text, kind) {
-          feedback.textContent = text || ''
-          feedback.className = kind ? 'feedback is-' + kind : 'feedback'
-        }
-
-        function base64Url(bytes) {
-          let bin = ''
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
-          return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '')
-        }
-
-        function randomBase64Url(len) {
-          const buf = new Uint8Array(len)
-          crypto.getRandomValues(buf)
-          return base64Url(buf)
-        }
-
-        async function pkceChallenge(verifier) {
-          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
-          return base64Url(new Uint8Array(digest))
-        }
-
-        function getCanonicalRedirectUri() {
-          const path = location.pathname.replace(/\\/+$/, '') || '/premium'
-          return location.origin + (path === '/cloud' ? '/cloud' : '/premium')
-        }
-
-        function loadSession() {
-          try {
-            const raw = sessionStorage.getItem(SESSION_KEY)
-            return raw ? JSON.parse(raw) : null
-          } catch {
-            return null
-          }
-        }
-
-        function saveSession(session) {
-          if (!session) {
-            sessionStorage.removeItem(SESSION_KEY)
-          } else {
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
-          }
-        }
-
-        function daysLeft(expiresAt) {
-          if (!expiresAt) return null
-          return Math.max(1, Math.ceil((expiresAt - Date.now()) / 86400000))
-        }
-
-        async function authedFetch(path, init = {}) {
-          let session = loadSession()
-          if (!session || !session.accessToken) throw new Error('Please sign in first.')
-
-          const doFetch = (token) =>
-            fetch(path, {
-              ...init,
-              headers: {
-                ...(init.headers || {}),
-                Authorization: 'Bearer ' + token,
-              },
-            })
-
-          let resp = await doFetch(session.accessToken)
-          if (resp.status === 401 && session.refreshToken) {
-            const refreshResp = await fetch('/v1/auth/refresh', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refreshToken: session.refreshToken }),
-            })
-            if (refreshResp.ok) {
-              session = await refreshResp.json()
-              saveSession(session)
-              resp = await doFetch(session.accessToken)
-            } else {
-              saveSession(null)
-              renderSignedOut()
-              throw new Error('Your session expired. Please sign in again.')
-            }
-          }
-          return resp
-        }
-
-        function renderSignedOut() {
-          signedInPanel.classList.add('hidden')
-          signedOutPanel.classList.remove('hidden')
-        }
-
-        function renderAccount(account) {
-          signedOutPanel.classList.add('hidden')
-          signedInPanel.classList.remove('hidden')
-          accountEmail.textContent = account.email || account.id
-
-          const ent = account.entitlement || {}
-          const state = ent.state || 'none'
-          const dLeft = daysLeft(ent.expiresAt)
-
-          btnStartTrial.classList.toggle('hidden', !ent.canStartTrial)
-          btnSubscribePolar.classList.toggle('hidden', !ent.canSubscribePolar)
-          btnSubscribePolar.textContent =
-            'Upgrade to Premium — ' + (ent.priceDisplay || '${safePrice}')
-          btnSubscribePolar.className =
-            'btn' +
-            (ent.canStartTrial ? ' btn-secondary' : '') +
-            (ent.canSubscribePolar ? '' : ' hidden')
-          btnManageBilling.classList.toggle('hidden', !ent.canManageBilling)
-          btnManageBilling.className =
-            'btn' +
-            (state === 'past_due' ? '' : ' btn-secondary') +
-            (ent.canManageBilling ? '' : ' hidden')
-
-          if (state === 'self_hosted') {
-            statusBadge.textContent = 'Self-hosted'
-            statusBadge.className = 'badge is-ok'
-            statusDetail.textContent = 'Sync is enabled on this self-hosted server.'
-          } else if (state === 'trialing') {
-            statusBadge.textContent = 'Trial · ' + (dLeft || 1) + 'd left'
-            statusBadge.className = 'badge is-ok'
-            statusDetail.textContent =
-              'Your free trial is active across all your devices.'
-          } else if (state === 'active') {
-            statusBadge.textContent = ent.provider === 'allowlist' ? 'Active' : 'Premium active'
-            statusBadge.className = 'badge is-ok'
-            if (ent.provider === 'apple') {
-              statusDetail.textContent =
-                'Active via Apple App Store. Manage renewal in iOS Subscriptions.'
-            } else if (ent.provider === 'allowlist') {
-              statusDetail.textContent =
-                'Cloud Sync is active for your account across all your devices.'
-            } else {
-              const dateLabel = ent.expiresAt
-                ? new Date(ent.expiresAt).toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })
-                : null
-              const renewalNote = dateLabel
-                ? (ent.cancelAtPeriodEnd ? ' Ends ' : ' Renews ') + dateLabel + '.'
-                : ''
-              statusDetail.textContent =
-                'Your rem Premium subscription is active across all devices.' + renewalNote
-            }
-          } else if (state === 'past_due') {
-            statusBadge.textContent = 'Payment issue'
-            statusBadge.className = 'badge is-warn'
-            statusDetail.textContent =
-              'There was a renewal issue. Please update your payment method to keep syncing.'
-          } else if (state === 'expired') {
-            statusBadge.textContent = 'Sync paused'
-            statusBadge.className = 'badge is-warn'
-            statusDetail.textContent =
-              'Your trial or plan ended. Your local cards remain safe on your devices.'
-          } else {
-            statusBadge.textContent = 'Not active yet'
-            statusBadge.className = 'badge is-neutral'
-            statusDetail.textContent =
-              'Start your ' +
-              (ent.trialDays || ${trialDays}) +
-              '-day free trial (no card required) or upgrade to Premium below.'
-          }
-        }
-
-        async function startOAuth(provider) {
-          setFeedback('', '')
-          const verifier = randomBase64Url(48)
-          const challenge = await pkceChallenge(verifier)
-          const state = randomBase64Url(16)
-          const redirectUri = getCanonicalRedirectUri()
-          sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, redirectUri }))
-
-          const url = new URL('/v1/auth/' + provider + '/start', location.origin)
-          url.searchParams.set('redirect_uri', redirectUri)
-          url.searchParams.set('code_challenge', challenge)
-          url.searchParams.set('code_challenge_method', 'S256')
-          url.searchParams.set('state', state)
-          location.assign(url.toString())
-        }
-
-        async function handleOAuthCallbackIfPresent() {
-          const params = new URLSearchParams(location.search)
-          const code = params.get('code')
-          const state = params.get('state')
-          const err = params.get('error')
-          if (!code && !err) return false
-
-          history.replaceState({}, '', location.pathname)
-
-          if (err) {
-            setFeedback('Sign-in was canceled or failed (' + err + ').', 'error')
-            return false
-          }
-
-          let pkce = null
-          try {
-            pkce = JSON.parse(sessionStorage.getItem(PKCE_KEY) || 'null')
-          } catch {
-            pkce = null
-          }
-          sessionStorage.removeItem(PKCE_KEY)
-
-          if (!pkce || !pkce.verifier || pkce.state !== state) {
-            setFeedback('Sign-in session mismatch. Please try signing in again.', 'error')
-            return false
-          }
-
-          const resp = await fetch('/v1/auth/exchange', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              code,
-              codeVerifier: pkce.verifier,
-              redirectUri: pkce.redirectUri,
-              deviceId: 'web-portal',
-            }),
-          })
-          const data = await resp.json().catch(() => ({}))
-          if (!resp.ok) {
-            setFeedback(data.error || 'Could not complete sign-in.', 'error')
-            return false
-          }
-          saveSession(data)
-          return true
-        }
-
-        async function refreshAccount() {
-          const resp = await authedFetch('/v1/account')
-          if (!resp.ok) throw new Error('Could not load account status.')
-          const account = await resp.json()
-          renderAccount(account)
-          return account
-        }
-
-        btnGoogle.addEventListener('click', () => startOAuth('google'))
-        btnApple.addEventListener('click', () => startOAuth('apple'))
-
-        btnSubscribePolar.addEventListener('click', async () => {
-          btnSubscribePolar.disabled = true
-          setFeedback('', '')
-          try {
-            const resp = await authedFetch('/v1/billing/polar/checkout', { method: 'POST' })
-            const data = await resp.json().catch(() => ({}))
-            if (!resp.ok || !data.checkoutUrl) {
-              throw new Error(data.message || data.error || 'Could not start Polar checkout.')
-            }
-            location.assign(data.checkoutUrl)
-          } catch (err) {
-            setFeedback(err instanceof Error ? err.message : 'Failed to start checkout.', 'error')
-            btnSubscribePolar.disabled = false
-          }
-        })
-
-        btnManageBilling.addEventListener('click', async () => {
-          btnManageBilling.disabled = true
-          setFeedback('', '')
-          try {
-            const resp = await authedFetch('/v1/billing/polar/portal', { method: 'POST' })
-            const data = await resp.json().catch(() => ({}))
-            if (!resp.ok || !data.portalUrl) {
-              throw new Error(data.message || data.error || 'Could not open billing portal.')
-            }
-            location.assign(data.portalUrl)
-          } catch (err) {
-            setFeedback(
-              err instanceof Error ? err.message : 'Failed to open billing portal.',
-              'error',
-            )
-            btnManageBilling.disabled = false
-          }
-        })
-
-        btnStartTrial.addEventListener('click', async () => {
-          btnStartTrial.disabled = true
-          setFeedback('', '')
-          try {
-            const resp = await authedFetch('/v1/trial/start', { method: 'POST' })
-            const data = await resp.json().catch(() => ({}))
-            if (!resp.ok) {
-              throw new Error(data.message || data.error || 'Could not start free trial.')
-            }
-            renderAccount(data)
-            setFeedback(
-              'Your free trial is now active. Return to rem on Desktop or iPhone to sync.',
-              'success',
-            )
-          } catch (err) {
-            setFeedback(err instanceof Error ? err.message : 'Failed to start trial.', 'error')
-          } finally {
-            btnStartTrial.disabled = false
-          }
-        })
-
-        btnSignOut.addEventListener('click', async () => {
-          const session = loadSession()
-          saveSession(null)
-          renderSignedOut()
-          setFeedback('Signed out.', '')
-          if (session && session.refreshToken) {
-            fetch('/v1/auth/logout', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refreshToken: session.refreshToken }),
-            }).catch(() => {})
-          }
-        })
-
-        ;(async () => {
-          try {
-            const providersResp = await fetch('/v1/auth/providers')
-            if (providersResp.ok) {
-              const providers = await providersResp.json()
-              if (providers.google) btnGoogle.classList.remove('hidden')
-              if (providers.apple) btnApple.classList.remove('hidden')
-              if (!providers.google && !providers.apple) {
-                noProvidersMsg.classList.remove('hidden')
-              }
-            }
-          } catch {
-            // Keep default state on transient network failure.
-          }
-
-          const initialParams = new URLSearchParams(location.search)
-          const billingSuccess = initialParams.get('billing') === 'success'
-          if (billingSuccess && !initialParams.get('code') && !initialParams.get('error')) {
-            history.replaceState({}, '', location.pathname)
-          }
-
-          await handleOAuthCallbackIfPresent()
-          if (loadSession()) {
-            try {
-              let account = await refreshAccount()
-              if (billingSuccess) {
-                if (account.entitlement && account.entitlement.state === 'active') {
-                  setFeedback(
-                    'rem Premium is active! Return to rem on Desktop or iPhone — sync activates automatically.',
-                    'success',
-                  )
-                } else {
-                  setFeedback(
-                    'Payment received! Updating your rem Premium status…',
-                    'success',
-                  )
-                  for (let attempt = 0; attempt < 4; attempt++) {
-                    await new Promise((r) => setTimeout(r, 1500))
-                    account = await refreshAccount()
-                    if (account.entitlement && account.entitlement.state === 'active') {
-                      setFeedback(
-                        'rem Premium is active! Return to rem on Desktop or iPhone — sync activates automatically.',
-                        'success',
-                      )
-                      break
-                    }
-                  }
-                }
-              }
-            } catch (err) {
-              setFeedback(err instanceof Error ? err.message : 'Could not load account.', 'error')
-            }
-          } else {
-            renderSignedOut()
-            if (billingSuccess) {
-              setFeedback(
-                'Thank you for subscribing to rem Premium! Return to rem on Desktop or iPhone — Cloud Sync will activate automatically.',
-                'success',
-              )
-            }
-          }
-        })()
-      })()
-    </script>
+    <script>${scriptBody}</script>
   </body>
 </html>
 `
 }
 
-export function renderCloudPage(env?: Env): Response {
+export async function renderCloudPage(env?: Env): Promise<Response> {
   const trialDays = env ? getTrialDays(env) : 30
   const priceDisplay = env ? getPriceDisplay(env) : '$5/year'
-  return new Response(buildCloudPageHtml(trialDays, priceDisplay), {
+  const scriptBody = buildCloudPageScript(trialDays, priceDisplay)
+  const html = buildCloudPageHtml(trialDays, priceDisplay, scriptBody)
+  const styleOpen = '<style>'
+  const styleStart = html.indexOf(styleOpen) + styleOpen.length
+  const styleEnd = html.indexOf('</style>', styleStart)
+  const styleBody = html.slice(styleStart, styleEnd)
+  const [scriptHash, styleHash] = await Promise.all([
+    sha256Base64(scriptBody),
+    sha256Base64(styleBody),
+  ])
+  const csp =
+    `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; ` +
+    `connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`
+
+  const response = new Response(html, {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
-      'X-Content-Type-Options': 'nosniff',
     },
+  })
+
+  return applySecurityHeaders(response, {
+    csp,
+    frameOptions: 'DENY',
+    noStore: true,
   })
 }

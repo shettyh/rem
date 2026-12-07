@@ -44,7 +44,11 @@ enum SyncPokeMessage: Equatable, Sendable {
 final class SyncPokeClient {
     static let pingIntervalSeconds: UInt64 = 30
     static let maxBackoffSeconds: UInt64 = 30
+    static let connectionLimitCooldownSeconds: UInt64 = 30
+    static let connectionLimitMaxCooldownSeconds: UInt64 = 60
+    static let connectionLimitCloseCode: Int = 4000
     static let accountDeletedCloseCode: Int = 4001
+    static let sessionRevokedCloseCode: Int = 4002
 
     private(set) var isConnected: Bool = false
     private(set) var isRunning: Bool = false
@@ -104,6 +108,15 @@ final class SyncPokeClient {
         return seconds * 1_000_000_000
     }
 
+    /// Longer reconnect cooldown after close code `4000` (`connection_limit`) so multiple
+    /// instances sharing a `deviceId` do not evict each other round-robin and burn rate limits.
+    static func connectionLimitDelayNanoseconds(consecutiveEvictions: Int) -> UInt64 {
+        let seconds: UInt64 = consecutiveEvictions <= 0
+            ? connectionLimitCooldownSeconds
+            : connectionLimitMaxCooldownSeconds
+        return seconds * 1_000_000_000
+    }
+
     /// Start (or restart) the foreground WebSocket poke loop.
     func start(
         authProvider: @escaping @Sendable (_ forceRefresh: Bool) async throws -> SyncPokeAuth,
@@ -120,6 +133,7 @@ final class SyncPokeClient {
 
         runTask = Task { [weak self] in
             var attempt = 0
+            var consecutiveLimitEvictions = 0
             var forceRefresh = false
             var refreshedAfterUnauthorized = false
 
@@ -164,10 +178,12 @@ final class SyncPokeClient {
                     break
                 }
 
+                var openedAt: Date?
                 let outcome = await self.connectAndListen(
                     request: request,
                     onOpen: { [weak self] in
                         guard let self, self.generation == runGeneration, self.isRunning else { return }
+                        openedAt = Date()
                         attempt = 0
                         refreshedAfterUnauthorized = false
                         self.setConnected(true, onConnectionChange: onConnectionChange)
@@ -190,6 +206,7 @@ final class SyncPokeClient {
                     onAccountClosed?()
                     return
                 case .unauthorized:
+                    consecutiveLimitEvictions = 0
                     if refreshedAfterUnauthorized {
                         // Already forced a refresh once and still 401; stop looping and prompt re-auth.
                         self.isRunning = false
@@ -200,7 +217,18 @@ final class SyncPokeClient {
                         forceRefresh = true
                         try? await Task.sleep(nanoseconds: 500_000_000)
                     }
+                case .connectionLimit:
+                    if let openedAt,
+                       Date().timeIntervalSince(openedAt) >= Double(Self.connectionLimitCooldownSeconds) {
+                        consecutiveLimitEvictions = 0
+                    }
+                    let delay = Self.connectionLimitDelayNanoseconds(
+                        consecutiveEvictions: consecutiveLimitEvictions
+                    )
+                    consecutiveLimitEvictions += 1
+                    try? await Task.sleep(nanoseconds: delay)
                 case .disconnected:
+                    consecutiveLimitEvictions = 0
                     let delay = Self.backoffDelayNanoseconds(attempt: attempt)
                     attempt += 1
                     try? await Task.sleep(nanoseconds: delay)
@@ -224,6 +252,7 @@ final class SyncPokeClient {
 
     private enum DisconnectOutcome {
         case disconnected
+        case connectionLimit
         case unauthorized
         case subscriptionRequired
         case accountClosed
@@ -306,6 +335,11 @@ final class SyncPokeClient {
                 if closeRaw == Self.accountDeletedCloseCode {
                     return .accountClosed
                 }
+                if closeRaw == Self.connectionLimitCloseCode {
+                    return .connectionLimit
+                }
+                // Close code 4002 (session_revoked / entitlement_revoked) stays reconnectable so
+                // the next upgrade cleanly surfaces HTTP 401/402.
                 return .disconnected
             }
         }

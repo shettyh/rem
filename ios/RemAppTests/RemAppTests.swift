@@ -340,6 +340,54 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(direct.uuidString.lowercased(), "11111111-2222-3333-4444-555555555555")
     }
 
+    func testStoreKitTerminalAppleVerificationErrorClassification() {
+        // Terminal server rejections should finish the StoreKit 2 transaction.
+        XCTAssertTrue(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 403: This App Store transaction has been refunded or revoked. [transaction_revoked]")
+        ))
+        XCTAssertTrue(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 400: This App Store subscription has expired. [transaction_expired]")
+        ))
+        XCTAssertTrue(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 409: This App Store transaction is older than the latest billing state. [stale_transaction]")
+        ))
+        XCTAssertTrue(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 403: transaction_revoked")
+        ))
+
+        // Transient, auth, rate-limit, server, ownership, and partial-token errors stay unfinished.
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Network(message: "offline")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.NotAuthenticated(message: "Session expired. Please sign in again.")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 429: Too many requests [rate_limited]")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 500: transaction_revoked")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 503: Service unavailable")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 403: Account mismatch [app_account_token_mismatch]")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 409: Already linked [transaction_already_linked]")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 409: Already linked [apple_transaction_already_linked]")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            RemFfiError.Sync(message: "sync server returned HTTP 403: not_transaction_revoked")
+        ))
+        XCTAssertFalse(StoreKitManager.isTerminalAppleVerificationError(
+            URLError(.notConnectedToInternet)
+        ))
+    }
+
     @MainActor
     func testAppleSubscribeAndManageVisibilityPreventsDoubleBilling() throws {
         let (_, store) = try makeTempStore()
@@ -2622,6 +2670,13 @@ final class RemAppTests: XCTestCase {
         XCTAssertEqual(SyncPokeClient.backoffDelayNanoseconds(attempt: 4), 16_000_000_000)
         XCTAssertEqual(SyncPokeClient.backoffDelayNanoseconds(attempt: 5), 30_000_000_000)
         XCTAssertEqual(SyncPokeClient.backoffDelayNanoseconds(attempt: 20), 30_000_000_000)
+
+        XCTAssertEqual(SyncPokeClient.connectionLimitCloseCode, 4000)
+        XCTAssertEqual(SyncPokeClient.accountDeletedCloseCode, 4001)
+        XCTAssertEqual(SyncPokeClient.sessionRevokedCloseCode, 4002)
+        XCTAssertEqual(SyncPokeClient.connectionLimitDelayNanoseconds(consecutiveEvictions: 0), 30_000_000_000)
+        XCTAssertEqual(SyncPokeClient.connectionLimitDelayNanoseconds(consecutiveEvictions: 1), 60_000_000_000)
+        XCTAssertEqual(SyncPokeClient.connectionLimitDelayNanoseconds(consecutiveEvictions: 5), 60_000_000_000)
     }
 
     @MainActor

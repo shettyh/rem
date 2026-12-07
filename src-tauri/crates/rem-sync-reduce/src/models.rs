@@ -3,12 +3,33 @@ use std::collections::HashSet;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::assets::asset_refs;
+use crate::hlc::Hlc;
 use crate::ReduceError;
 
 /// Maximum absolute timestamp (ms since Unix epoch) supported across JS `Date`, SQLite, and backups.
 pub const MAX_VALID_TIMESTAMP_MS: i64 = 8_640_000_000_000_000;
 /// Maximum allowed FSRS interval in days (100 years).
 pub const MAX_MAXIMUM_INTERVAL_DAYS: u32 = 36_500;
+/// Supported FSRS parameter counts (FSRS-4.5: 17, FSRS-5: 19, FSRS-6: 21, FSRS-7: 34).
+const VALID_FSRS_WEIGHT_COUNTS: [usize; 4] = [17, 19, 21, 34];
+
+fn validate_timestamp(value: i64, field: &str) -> Result<(), ReduceError> {
+    if !(-MAX_VALID_TIMESTAMP_MS..=MAX_VALID_TIMESTAMP_MS).contains(&value) {
+        return Err(ReduceError::InvalidInput(format!(
+            "{field} timestamp is outside the supported range"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_id(value: &str, field: &str) -> Result<(), ReduceError> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(ReduceError::InvalidInput(format!(
+            "{field} must be non-empty and must not contain NUL bytes"
+        )));
+    }
+    Ok(())
+}
 
 pub type Id = String;
 
@@ -94,6 +115,11 @@ impl DeckSettings {
             ));
         }
         if let Some(weights) = &self.fsrs_weights {
+            if !VALID_FSRS_WEIGHT_COUNTS.contains(&weights.len()) {
+                return Err(ReduceError::InvalidInput(
+                    "fsrs_weights must contain 17, 19, 21, or 34 parameters".into(),
+                ));
+            }
             for &weight in weights {
                 let w32 = weight as f32;
                 if !weight.is_finite() || !w32.is_finite() {
@@ -423,6 +449,74 @@ impl SyncOp {
             _ => {}
         }
         refs
+    }
+
+    /// Validate op HLC, entity IDs, timestamps, `DeckSettings` bounds, and `FsrsState` invariants.
+    pub fn validate(&self) -> Result<(), ReduceError> {
+        Hlc::parse(self.hlc())?;
+        match self {
+            Self::DeckUpsert {
+                id,
+                settings,
+                created_at,
+                ..
+            } => {
+                validate_id(id, "id")?;
+                validate_timestamp(*created_at, "created_at")?;
+                settings.validate_bounds()?;
+            }
+            Self::CardCreate {
+                id,
+                deck_id,
+                created_at,
+                initial_due,
+                ..
+            } => {
+                validate_id(id, "id")?;
+                validate_id(deck_id, "deck_id")?;
+                validate_timestamp(*created_at, "created_at")?;
+                FsrsState::initial(*initial_due).validate()?;
+            }
+            Self::CardReview {
+                card_id,
+                deck_id,
+                reviewed_at,
+                scheduling,
+                last_again_at,
+                ..
+            } => {
+                validate_id(card_id, "card_id")?;
+                validate_id(deck_id, "deck_id")?;
+                validate_timestamp(*reviewed_at, "reviewed_at")?;
+                if let Some(last_again_at) = last_again_at {
+                    validate_timestamp(*last_again_at, "last_again_at")?;
+                }
+                scheduling.validate()?;
+            }
+            Self::CardReviewUndo {
+                card_id,
+                deck_id,
+                undone_at,
+                scheduling,
+                last_again_at,
+                ..
+            } => {
+                validate_id(card_id, "card_id")?;
+                validate_id(deck_id, "deck_id")?;
+                validate_timestamp(*undone_at, "undone_at")?;
+                if let Some(last_again_at) = last_again_at {
+                    validate_timestamp(*last_again_at, "last_again_at")?;
+                }
+                scheduling.validate()?;
+            }
+            Self::DeckDelete { id, .. }
+            | Self::CardContentPatch { id, .. }
+            | Self::CardSuspendPatch { id, .. }
+            | Self::CardDelete { id, .. } => {
+                validate_id(id, "id")?;
+            }
+        }
+        Ok(())
     }
 }
 
