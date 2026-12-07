@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.0 (2026-12-07)
+
+## What's Changed
+* feat(ios): redesign mobile and iPad card editor with TextKit 2 live styling and tactile toolbar by @shettyh in https://github.com/shettyh/rem/pull/343
+* build(deps): bump the npm-minor-and-patch group with 6 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/348
+* build(deps): bump the tiptap group with 7 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/346
+* build(deps): bump actions/cache from 5 to 6 in the github-actions group by @dependabot[bot] in https://github.com/shettyh/rem/pull/344
+* test(ios): stabilize ReviewScreen toast lookup on Duo and Search Settings button poll on iPad by @shettyh in https://github.com/shettyh/rem/pull/350
+* build(deps): bump the rust-minor-and-patch group in /src-tauri with 3 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/345
+* build(deps): bump uniffi from 0.32.2 to 0.33.0 in /src-tauri by @dependabot[bot] in https://github.com/shettyh/rem/pull/347
+* test(core,sync,cli,web): expand property, integration, and browser test coverage by @shettyh in https://github.com/shettyh/rem/pull/352
+* fix(deps,ci): bump tauri Rust crates to 2.13.0 and guard Tauri version parity by @shettyh in https://github.com/shettyh/rem/pull/355
+* fix(ios): harden TextKit 2 card editor, Format Panel, and ViewModel after PR #343 review by @shettyh in https://github.com/shettyh/rem/pull/351
+* fix(sync-server): remediate security review findings and add regression tests by @shettyh in https://github.com/shettyh/rem/pull/353
+* feat: add optional deck emoji icons across core, sync, desktop, and iOS by @shettyh in https://github.com/shettyh/rem/pull/354
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.4.0...v1.5.0
+
 ## 1.4.0 (2026-12-05)
 
 ## What's Changed
