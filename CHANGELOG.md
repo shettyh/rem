@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1 (2026-12-08)
+
+## What's Changed
+* fix(sync-server): pressure-prune compacted ops to prevent DO storage quota deadlock by @shettyh in https://github.com/shettyh/rem/pull/356
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.0...v1.5.1
+
 ## 1.5.0 (2026-12-07)
 
 ## What's Changed
