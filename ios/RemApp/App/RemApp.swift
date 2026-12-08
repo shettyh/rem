@@ -3,10 +3,18 @@ import SwiftUI
 
 @main
 struct RemApp: App {
+    private static let isUITestingLaunch = ProcessInfo.processInfo.arguments.contains("--uitesting")
+
     @State private var appState: AppState?
     @State private var bootError: String?
     @State private var pendingIncomingFileURL: URL?
     @State private var pendingLaunchURL: URL?
+
+    init() {
+        if Self.isUITestingLaunch {
+            UIView.setAnimationsEnabled(false)
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -36,6 +44,11 @@ struct RemApp: App {
             }
             .onOpenURL { url in
                 handleOpenURL(url)
+            }
+            .transaction { transaction in
+                if Self.isUITestingLaunch {
+                    transaction.disablesAnimations = true
+                }
             }
         }
         .commands {

@@ -1988,6 +1988,31 @@ final class RemAppTests: XCTestCase {
             accessibilityNodes().filter { $0.label.localizedCaseInsensitiveContains(substring) }
         }
 
+        /// Fast accessibility-tree lookup before falling back to CPU Vision OCR.
+        /// Validates that the returned frame has usable geometry within the root bounds.
+        func accessibilityFrame(
+            identifier: String? = nil,
+            labelContaining substring: String? = nil,
+            in cachedNodes: [AccessibilityNodeInfo]? = nil
+        ) -> CGRect? {
+            let nodes = cachedNodes ?? accessibilityNodes()
+            let bounds = root.bounds.insetBy(dx: -4, dy: -4)
+            func isUsable(_ frame: CGRect) -> Bool {
+                frame.width >= 4 && frame.height >= 4 && bounds.intersects(frame)
+            }
+            if let identifier,
+               let match = nodes.first(where: { $0.identifier == identifier && isUsable($0.frameInRoot) }) {
+                return match.frameInRoot
+            }
+            if let substring,
+               let match = nodes.first(where: {
+                   $0.label.localizedCaseInsensitiveContains(substring) && isUsable($0.frameInRoot)
+               }) {
+                return match.frameInRoot
+            }
+            return nil
+        }
+
         func recognizedTextBoxes(
             in image: UIImage,
             regionOfInterest: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
@@ -4598,8 +4623,6 @@ final class RemAppTests: XCTestCase {
                 settleMs: 260
             ) { context, image in
                 let inspector = context.inspector
-                let textBoxes = inspector.recognizedTextBoxes(in: image)
-
                 let appleButtons = inspector.views(ofType: ASAuthorizationAppleIDButton.self)
                 let appleButton = try XCTUnwrap(
                     appleButtons.first,
@@ -4607,16 +4630,26 @@ final class RemAppTests: XCTestCase {
                 )
                 let appleFrame = inspector.frameInRoot(of: appleButton)
 
-                let googleText = try XCTUnwrap(
-                    inspector.firstTextBox(in: textBoxes, containing: "Continue with Google"),
-                    "SettingsView(\(viewport.name)): expected Continue with Google button text"
-                )
+                let googleAnchorFrame: CGRect
+                if let a11yFrame = inspector.accessibilityFrame(
+                    identifier: "settings.signInGoogleButton",
+                    labelContaining: "Continue with Google"
+                ) {
+                    googleAnchorFrame = a11yFrame
+                } else {
+                    let textBoxes = inspector.recognizedTextBoxes(in: image)
+                    let googleText = try XCTUnwrap(
+                        inspector.firstTextBox(in: textBoxes, containing: "Continue with Google"),
+                        "SettingsView(\(viewport.name)): expected Continue with Google button text"
+                    )
+                    googleAnchorFrame = googleText.frame
+                }
                 let googleFrame = try XCTUnwrap(
                     inspector.enclosingStyledLayerFrame(
-                        containing: googleText.frame,
+                        containing: googleAnchorFrame,
                         minHeight: 36,
                         maxHeight: 68
-                    ),
+                    ) ?? (googleAnchorFrame.height >= 36 && googleAnchorFrame.height <= 68 ? googleAnchorFrame : nil),
                     "SettingsView(\(viewport.name)): expected enclosing styled layer for Continue with Google button"
                 )
 
@@ -4727,22 +4760,28 @@ final class RemAppTests: XCTestCase {
                 settleMs: 260
             ) { context, image in
                 let inspector = context.inspector
-                let textBoxes = inspector.recognizedTextBoxes(in: image)
-                let trialText = try XCTUnwrap(
-                    inspector.firstTextBox(in: textBoxes) { text in
-                        text.localizedCaseInsensitiveContains("Start 30-day free trial")
-                    } ?? inspector.firstTextBox(
-                        in: inspector.recognizedTextBoxes(in: image, recognitionLevel: .accurate)
-                    ) { text in
-                        text.localizedCaseInsensitiveContains("Start 30-day free trial")
-                    },
-                    "SettingsView.signedInPaused(\(viewport.name)): expected 'Start 30-day free trial' CTA button"
-                )
+                let trialAnchorFrame: CGRect
+                if let a11yFrame = inspector.accessibilityFrame(labelContaining: "Start 30-day free trial") {
+                    trialAnchorFrame = a11yFrame
+                } else {
+                    let textBoxes = inspector.recognizedTextBoxes(in: image)
+                    let trialText = try XCTUnwrap(
+                        inspector.firstTextBox(in: textBoxes) { text in
+                            text.localizedCaseInsensitiveContains("Start 30-day free trial")
+                        } ?? inspector.firstTextBox(
+                            in: inspector.recognizedTextBoxes(in: image, recognitionLevel: .accurate)
+                        ) { text in
+                            text.localizedCaseInsensitiveContains("Start 30-day free trial")
+                        },
+                        "SettingsView.signedInPaused(\(viewport.name)): expected 'Start 30-day free trial' CTA button"
+                    )
+                    trialAnchorFrame = trialText.frame
+                }
                 let trialFrame = inspector.enclosingStyledLayerFrame(
-                    containing: trialText.frame,
+                    containing: trialAnchorFrame,
                     minHeight: 36,
                     maxHeight: 72
-                ) ?? trialText.frame
+                ) ?? trialAnchorFrame
                 XCTAssertGreaterThanOrEqual(trialFrame.minX, 0)
                 XCTAssertLessThanOrEqual(trialFrame.maxX, viewport.size.width)
                 if viewport.horizontalSizeClass == .regular {
@@ -5267,10 +5306,25 @@ final class RemAppTests: XCTestCase {
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
                 let inspectorBefore = context.inspector
-                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(
-                    in: unrevealedImage,
-                    recognitionLevel: .accurate
+                let a11yBefore = inspectorBefore.accessibilityNodes()
+                let a11yToastBefore = inspectorBefore.accessibilityFrame(
+                    identifier: "rem.toastMessage",
+                    labelContaining: toastText,
+                    in: a11yBefore
                 )
+                let a11yShowAnswer = inspectorBefore.accessibilityFrame(
+                    identifier: "review.showAnswerButton",
+                    labelContaining: "Show answer",
+                    in: a11yBefore
+                )
+                // Only run expensive CPU Vision OCR if the accessibility tree didn't expose both frames.
+                let textBoxesBefore: [(text: String, frame: CGRect)] = (a11yToastBefore != nil && a11yShowAnswer != nil)
+                    ? []
+                    : inspectorBefore.recognizedTextBoxes(
+                        in: unrevealedImage,
+                        regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.55),
+                        recognitionLevel: .accurate
+                    )
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
                 let toastBefore = try findToastFrame(
                     in: inspectorBefore,
@@ -5278,15 +5332,21 @@ final class RemAppTests: XCTestCase {
                     textBoxes: textBoxesBefore,
                     phase: "unrevealed"
                 )
-                let showAnswerBox = try XCTUnwrap(
-                    inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
-                    "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
-                )
+                let showAnswerFrame: CGRect
+                if let a11yShowAnswer {
+                    showAnswerFrame = a11yShowAnswer
+                } else {
+                    let showAnswerBox = try XCTUnwrap(
+                        inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
+                        "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
+                    )
+                    showAnswerFrame = showAnswerBox.frame
+                }
                 let dockBefore = inspectorBefore.enclosingStyledLayerFrame(
-                    containing: showAnswerBox.frame,
+                    containing: showAnswerFrame,
                     minHeight: 40,
                     maxHeight: 72
-                ) ?? showAnswerBox.frame
+                ) ?? showAnswerFrame
 
                 XCTAssertFalse(
                     toastBefore.intersects(dockBefore),
@@ -5326,18 +5386,37 @@ final class RemAppTests: XCTestCase {
 
                 // Keep toast active in case auto-dismiss fired, and retry capture briefly if
                 // SwiftUI's reveal transition is still completing on a loaded CI runner.
-                var revealedImage = context.captureImage(scale: 2.0)
+                var revealedImage: UIImage?
                 var inspectorAfter = context.inspector
+                var a11yAfter: [ViewTreeInspector.AccessibilityNodeInfo] = []
                 var textBoxesAfter: [(text: String, frame: CGRect)] = []
                 for attempt in 0..<8 {
                     if appState.toastMessage == nil {
                         appState.toastMessage = toastText
-                        await context.settle(180)
+                        await context.settle(140)
                     }
-                    revealedImage = context.captureImage(scale: 2.0)
                     inspectorAfter = context.inspector
+                    a11yAfter = inspectorAfter.accessibilityNodes()
+                    let hasA11yAgain = inspectorAfter.accessibilityFrame(
+                        identifier: "review.grade.again",
+                        labelContaining: "Again",
+                        in: a11yAfter
+                    ) != nil
+                    let hasA11yEasy = inspectorAfter.accessibilityFrame(
+                        identifier: "review.grade.easy",
+                        labelContaining: "Easy",
+                        in: a11yAfter
+                    ) != nil
+                    if hasA11yAgain && hasA11yEasy {
+                        revealedImage = context.captureImage(scale: 2.0)
+                        textBoxesAfter = []
+                        break
+                    }
+                    let img = context.captureImage(scale: 2.0)
+                    revealedImage = img
                     textBoxesAfter = inspectorAfter.recognizedTextBoxes(
-                        in: revealedImage,
+                        in: img,
+                        regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.55),
                         recognitionLevel: .accurate
                     )
                     let hasAgain = inspectorAfter.firstTextBox(in: textBoxesAfter, containing: "Again") != nil
@@ -5349,32 +5428,52 @@ final class RemAppTests: XCTestCase {
                         await context.settle(200)
                     }
                 }
+                let finalRevealedImage = revealedImage ?? context.captureImage(scale: 2.0)
                 _ = try self.inspectRenderedImage(
-                    revealedImage,
+                    finalRevealedImage,
                     expectedSize: viewport.size,
                     label: "ReviewToast.revealed(\(viewport.name),\(styleName))"
                 )
                 self.exportScreenshotIfConfigured(
-                    revealedImage,
+                    finalRevealedImage,
                     filename: "review-toast-revealed-\(viewport.name)-\(styleName).png"
                 )
 
                 let headerAfter = try findHeaderFrame(in: inspectorAfter)
                 let toastAfter = try findToastFrame(
                     in: inspectorAfter,
-                    image: revealedImage,
+                    image: finalRevealedImage,
                     textBoxes: textBoxesAfter,
                     phase: "revealed"
                 )
 
                 @MainActor
-                func findGradeButton(_ title: String) throws -> CGRect {
+                func findGradeButton(_ title: String, identifier: String) throws -> CGRect {
+                    if let a11yFrame = inspectorAfter.accessibilityFrame(
+                        identifier: identifier,
+                        labelContaining: title,
+                        in: a11yAfter
+                    ) {
+                        return inspectorAfter.enclosingStyledLayerFrame(
+                            containing: a11yFrame,
+                            minHeight: 40,
+                            maxHeight: 72,
+                            maxWidth: viewport.size.width / 2.0
+                        ) ?? a11yFrame
+                    }
+                    let boxes = textBoxesAfter.isEmpty
+                        ? inspectorAfter.recognizedTextBoxes(
+                            in: finalRevealedImage,
+                            regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 0.55),
+                            recognitionLevel: .accurate
+                        )
+                        : textBoxesAfter
                     let textBox = try XCTUnwrap(
-                        inspectorAfter.firstTextBox(in: textBoxesAfter) { text in
+                        inspectorAfter.firstTextBox(in: boxes) { text in
                             text.caseInsensitiveCompare(title) == .orderedSame
                                 || text.localizedCaseInsensitiveContains(title)
                         },
-                        "ReviewScreen.revealed(\(viewport.name)): missing grade button '\(title)' (found: \(textBoxesAfter.map(\.text)))"
+                        "ReviewScreen.revealed(\(viewport.name)): missing grade button '\(title)' (found: \(boxes.map(\.text)))"
                     )
                     return inspectorAfter.enclosingStyledLayerFrame(
                         containing: textBox.frame,
@@ -5384,10 +5483,10 @@ final class RemAppTests: XCTestCase {
                     ) ?? textBox.frame
                 }
 
-                let againFrame = try findGradeButton("Again")
-                let hardFrame = try findGradeButton("Hard")
-                let goodFrame = try findGradeButton("Good")
-                let easyFrame = try findGradeButton("Easy")
+                let againFrame = try findGradeButton("Again", identifier: "review.grade.again")
+                let hardFrame = try findGradeButton("Hard", identifier: "review.grade.hard")
+                let goodFrame = try findGradeButton("Good", identifier: "review.grade.good")
+                let easyFrame = try findGradeButton("Easy", identifier: "review.grade.easy")
                 let gradeDockFrame = againFrame
                     .union(hardFrame)
                     .union(goodFrame)

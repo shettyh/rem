@@ -1908,7 +1908,10 @@ final class AppState {
         toastTask?.cancel()
         toastMessage = message
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2.6))
+            let dismissDelay: Duration = ProcessInfo.processInfo.arguments.contains("--uitesting")
+                ? .milliseconds(900)
+                : .seconds(2.6)
+            try? await Task.sleep(for: dismissDelay)
             guard let self, !Task.isCancelled else { return }
             self.toastMessage = nil
         }
