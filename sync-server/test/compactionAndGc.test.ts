@@ -1678,4 +1678,178 @@ describe('Slice 5: Grace-period R2 orphan asset GC', () => {
     expect(cleared?.name).toBe('Renamed By Legacy V9')
     expect(cleared?.icon).toBeUndefined()
   })
+
+  it('pressure-prunes recent already-compacted ops on quota-blocked push instead of deadlocking for RETAIN_TAIL_DAYS', async () => {
+    const user = 'quota-prune-deadlock-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const nowMs = Date.now()
+
+    // Seed >16 KiB of recent ops (simulating a pre-quota import/delete history all <30 days old).
+    const initialOps = [
+      makeDeckUpsertOp('d1', 'Heavy History', nowMs - 10_000),
+      makeCardCreateOp('c1', 'd1', 'A'.repeat(6000), 'B1', nowMs - 9000),
+      makeCardCreateOp('c2', 'd1', 'C'.repeat(6000), 'B2', nowMs - 8000),
+      makeCardCreateOp('c3', 'd1', 'E'.repeat(6000), 'B3', nowMs - 7000),
+    ]
+    const seedResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'aaaaaaaa', sinceSeq: 0, ops: initialOps }),
+    })
+    expect(seedResp.status).toBe(200)
+
+    // Compact all 4 ops into R2 (with generous quota first), then enforce 16 KiB DO quota
+    // while retaining the production defaults (ENABLE_OP_PRUNING=true, RETAIN_TAIL_OPS=2000, RETAIN_TAIL_DAYS=30).
+    await runInDurableObject(stub, async (instance) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = {
+        ...mutable.env,
+        ENABLE_OP_PRUNING: 'true',
+        RETAIN_TAIL_OPS: '2000',
+        RETAIN_TAIL_DAYS: '30',
+      }
+      const compacted = await instance.runCompaction(nowMs)
+      expect(compacted.compacted).toBe(true)
+      expect(compacted.snapshotSeq).toBe(4)
+      mutable.env = {
+        ...mutable.env,
+        MAX_DO_STORAGE_BYTES: String(16 * 1024),
+      }
+    })
+
+    // Caught-up device pushes a tiny deckUpsert op: must synchronously reclaim oldest compacted ops
+    // and succeed with 200 (instead of deadlocking with 413 storage_quota_exceeded for 30 days).
+    const smallUpdateResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 4,
+        ops: [makeDeckUpsertOp('d1', 'Heavy History Updated', nowMs - 1000)],
+      }),
+    })
+    expect(smallUpdateResp.status).toBe(200)
+    const smallUpdateBody = (await smallUpdateResp.json()) as {
+      latestSeq: number
+      ackedOpIds: string[]
+      bootstrapRequired?: boolean
+    }
+    expect(smallUpdateBody.latestSeq).toBe(5)
+    expect(smallUpdateBody.ackedOpIds).toHaveLength(1)
+    expect(smallUpdateBody.bootstrapRequired).toBeUndefined()
+
+    // op_storage_bytes must match actual SQLite rows and be <= 16 KiB; min_retained_seq must advance.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const recordedOpBytes = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'op_storage_bytes'")
+          .one().value,
+        10,
+      )
+      const actualOpBytes = state.storage.sql
+        .exec<{ total: number }>(
+          'SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(op_id AS BLOB)) * 2 + LENGTH(CAST(device_id AS BLOB)) + 64), 0) AS total FROM ops',
+        )
+        .one().total
+      expect(recordedOpBytes).toBe(actualOpBytes)
+      expect(actualOpBytes).toBeLessThanOrEqual(16 * 1024)
+      const minRetained = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'min_retained_seq'")
+          .one().value,
+        10,
+      )
+      expect(minRetained).toBeGreaterThan(0)
+      expect(minRetained).toBeLessThanOrEqual(4)
+    })
+
+    // A stale second device behind min_retained_seq cleanly receives bootstrapRequired: true
+    // and can fetch the R2 snapshot without losing any cards.
+    const stalePull = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'bbbbbbbb', sinceSeq: 0, ops: [] }),
+    })
+    expect(stalePull.status).toBe(200)
+    expect(await stalePull.json()).toMatchObject({
+      bootstrapRequired: true,
+      snapshotSeq: 4,
+      latestSeq: 5,
+    })
+  })
+
+  it('pressure-prunes during compaction past 80% DO quota and self-heals uncompacted over-quota accounts with stuck compaction_scheduled', async () => {
+    const user = 'quota-compaction-recovery-user'
+    const stub = TEST_ENV.USER_SYNC.get(TEST_ENV.USER_SYNC.idFromName(user))
+    const nowMs = Date.now()
+
+    // Seed >16 KiB of uncompacted recent ops (no snapshot yet), then enforce 16 KiB quota
+    // and simulate a stale compaction_scheduled='1' flag with no alarm armed.
+    const seedResp = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 0,
+        ops: [
+          makeDeckUpsertOp('d1', 'Uncompacted Deck', nowMs - 10_000),
+          makeCardCreateOp('c1', 'd1', 'X'.repeat(6000), 'Y1', nowMs - 9000),
+          makeCardCreateOp('c2', 'd1', 'X'.repeat(6000), 'Y2', nowMs - 8000),
+          makeCardCreateOp('c3', 'd1', 'X'.repeat(6000), 'Y3', nowMs - 7000),
+        ],
+      }),
+    })
+    expect(seedResp.status).toBe(200)
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const mutable = instance as unknown as { env: Env }
+      mutable.env = {
+        ...mutable.env,
+        MAX_DO_STORAGE_BYTES: String(16 * 1024),
+        ENABLE_OP_PRUNING: 'true',
+        RETAIN_TAIL_OPS: '2000',
+        RETAIN_TAIL_DAYS: '30',
+      }
+      await state.storage.deleteAlarm()
+      state.storage.sql.exec("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('compaction_scheduled', '1')")
+    })
+
+    // First push hits 413 because ops are not compacted yet, but MUST re-arm the compaction alarm.
+    const blockedPush = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 4,
+        ops: [makeDeckUpsertOp('d1', 'Retry After Compaction', nowMs - 1000)],
+      }),
+    })
+    expect(blockedPush.status).toBe(413)
+    expect(await blockedPush.json()).toMatchObject({ error: 'storage_quota_exceeded' })
+
+    // Running the armed alarm compacts to R2 AND pressure-prunes recent compacted ops down to <= 50% (8 KiB).
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const recordedOpBytes = Number.parseInt(
+        state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM sync_meta WHERE key = 'op_storage_bytes'")
+          .one().value,
+        10,
+      )
+      expect(recordedOpBytes).toBeLessThanOrEqual(8 * 1024)
+    })
+
+    // Retry of the deck update now immediately succeeds with 200!
+    const retryPush = await SELF.fetch('https://sync.example.com/v1/sync', {
+      method: 'POST',
+      headers: { ...authHeader(user), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'aaaaaaaa',
+        sinceSeq: 4,
+        ops: [makeDeckUpsertOp('d1', 'Retry After Compaction', nowMs - 1000)],
+      }),
+    })
+    expect(retryPush.status).toBe(200)
+  })
 })

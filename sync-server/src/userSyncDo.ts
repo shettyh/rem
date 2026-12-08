@@ -22,6 +22,10 @@ const MAX_COMPACTION_CHUNK_BYTES = 2 * 1024 * 1024
 const MAX_SNAPSHOT_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 const GUNZIP_WRITE_CHUNK_BYTES = 16 * 1024
 const DEFAULT_MAX_DO_STORAGE_BYTES = 24 * 1024 * 1024
+const PRUNE_PRESSURE_HIGH_WATER_NUM = 4
+const PRUNE_PRESSURE_HIGH_WATER_DEN = 5
+const PRUNE_PRESSURE_TARGET_NUM = 1
+const PRUNE_PRESSURE_TARGET_DEN = 2
 const DELETE_OP_QUOTA_HEADROOM_BYTES = 256 * 1024
 const OP_ROW_OVERHEAD_BYTES = 64
 const OP_ROW_BYTES_SQL =
@@ -513,12 +517,48 @@ export class UserSyncDO extends DurableObject<Env> {
     return { pruneSeq, hasPrunableRows, nextPruneAlarmMs }
   }
 
+  private pruneCompactedOpsToTarget(
+    snapshotSeq: number,
+    targetBytes: number,
+  ): { opBytes: number; nextMinRetainedSeq: number; pruned: boolean } {
+    let currentOpBytes = this.readOpStorageBytes()
+    let nextMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
+    if (snapshotSeq <= 0 || currentOpBytes <= targetBytes) {
+      return { opBytes: currentOpBytes, nextMinRetainedSeq, pruned: false }
+    }
+    const cursor = this.ctx.storage.sql.exec<{ seq: number; row_bytes: number }>(
+      `SELECT seq, (${OP_ROW_BYTES_SQL}) AS row_bytes FROM ops WHERE seq <= ? ORDER BY seq ASC`,
+      snapshotSeq,
+    )
+    let freed = 0
+    let cutoffSeq = 0
+    for (const row of cursor) {
+      freed += row.row_bytes
+      cutoffSeq = row.seq
+      if (currentOpBytes - freed <= targetBytes) {
+        break
+      }
+    }
+    if (cutoffSeq <= 0) {
+      return { opBytes: currentOpBytes, nextMinRetainedSeq, pruned: false }
+    }
+    this.ctx.storage.sql.exec('DELETE FROM ops WHERE seq <= ?', cutoffSeq)
+    currentOpBytes = Math.max(0, currentOpBytes - freed)
+    this.setMeta('op_storage_bytes', String(currentOpBytes))
+    if (cutoffSeq > nextMinRetainedSeq) {
+      nextMinRetainedSeq = cutoffSeq
+      this.setMeta('min_retained_seq', String(nextMinRetainedSeq))
+    }
+    return { opBytes: currentOpBytes, nextMinRetainedSeq, pruned: true }
+  }
+
   private applyOpPruning(
     snapshotSeq: number,
     currentLatestSeq: number,
     nowMs: number,
     retainTailOps: number,
     retainTailDays: number,
+    maxDoStorageBytes: number,
   ): { nextMinRetainedSeq: number; nextPruneAlarmMs: number | null } {
     let nextMinRetainedSeq = this.getMetaInt('min_retained_seq', 0)
     const plan = this.computePrunePlan(
@@ -528,6 +568,7 @@ export class UserSyncDO extends DurableObject<Env> {
       retainTailOps,
       retainTailDays,
     )
+    let nextPruneAlarmMs = plan.nextPruneAlarmMs
     if (plan.pruneSeq > 0) {
       if (plan.hasPrunableRows) {
         const currentOpBytes = this.readOpStorageBytes()
@@ -545,7 +586,36 @@ export class UserSyncDO extends DurableObject<Env> {
         this.setMeta('min_retained_seq', String(nextMinRetainedSeq))
       }
     }
-    return { nextMinRetainedSeq, nextPruneAlarmMs: plan.nextPruneAlarmMs }
+
+    // RETAIN_TAIL_OPS and RETAIN_TAIL_DAYS are convenience optimizations for incremental sync.
+    // Once DO SQLite op storage crosses the high-water threshold (80% of MAX_DO_STORAGE_BYTES),
+    // reclaim oldest already-compacted ops (seq <= snapshotSeq) down to 50% headroom so accounts
+    // with heavy recent activity can never deadlock on 413 storage_quota_exceeded for 30 days.
+    const highWaterBytes = Math.max(
+      1,
+      Math.floor(
+        (maxDoStorageBytes * PRUNE_PRESSURE_HIGH_WATER_NUM) / PRUNE_PRESSURE_HIGH_WATER_DEN,
+      ),
+    )
+    if (this.readOpStorageBytes() > highWaterBytes) {
+      const targetBytes = Math.max(
+        0,
+        Math.floor((maxDoStorageBytes * PRUNE_PRESSURE_TARGET_NUM) / PRUNE_PRESSURE_TARGET_DEN),
+      )
+      const pressure = this.pruneCompactedOpsToTarget(snapshotSeq, targetBytes)
+      if (pressure.pruned) {
+        nextMinRetainedSeq = pressure.nextMinRetainedSeq
+        nextPruneAlarmMs = this.computePrunePlan(
+          snapshotSeq,
+          currentLatestSeq,
+          nowMs,
+          retainTailOps,
+          retainTailDays,
+        ).nextPruneAlarmMs
+      }
+    }
+
+    return { nextMinRetainedSeq, nextPruneAlarmMs }
   }
 
   private readTotalAssetBytes(): number {
@@ -972,14 +1042,31 @@ export class UserSyncDO extends DurableObject<Env> {
         }
       }
 
-      const currentOpBytes = this.readOpStorageBytes()
+      let currentOpBytes = this.readOpStorageBytes()
       const snapshotSeq = this.getMetaInt('snapshot_seq', 0)
+      const snapshotR2Key = this.getMeta('snapshot_r2_key')
       const prevUncompactedBytes =
         incomingNewBytes > 0 ? this.readUncompactedOpBytes(snapshotSeq) : 0
       const allNewDeletes = newOps.length > 0 && newOps.every((op) => op.isDelete)
       const effectiveMaxDoStorageBytes = allNewDeletes
         ? maxDoStorageBytes + DELETE_OP_QUOTA_HEADROOM_BYTES
         : maxDoStorageBytes
+      if (
+        incomingNewBytes > 0 &&
+        currentOpBytes + incomingNewBytes > effectiveMaxDoStorageBytes &&
+        enableOpPruning &&
+        snapshotSeq > 0 &&
+        snapshotR2Key &&
+        prevUncompactedBytes + incomingNewBytes <= effectiveMaxDoStorageBytes
+      ) {
+        // Reclaim already-compacted ops synchronously when doing so immediately unblocks the push.
+        const targetBytes = Math.min(
+          Math.floor((maxDoStorageBytes * PRUNE_PRESSURE_TARGET_NUM) / PRUNE_PRESSURE_TARGET_DEN),
+          Math.max(0, effectiveMaxDoStorageBytes - incomingNewBytes),
+        )
+        const pressure = this.pruneCompactedOpsToTarget(snapshotSeq, targetBytes)
+        currentOpBytes = pressure.opBytes
+      }
       if (incomingNewBytes > 0 && currentOpBytes + incomingNewBytes > effectiveMaxDoStorageBytes) {
         let shouldScheduleCompaction = false
         let nextPruneAlarmMs: number | null = null
@@ -997,7 +1084,9 @@ export class UserSyncDO extends DurableObject<Env> {
               : null
           const canActNow =
             latestSeqForQuota > snapshotSeq || (prunePlan !== null && prunePlan.hasPrunableRows)
-          if (canActNow && this.getMeta('compaction_scheduled') !== '1') {
+          if (canActNow) {
+            // Re-arm unconditionally under quota pressure (scheduleAlarmIfSooner is idempotent)
+            // so a stale compaction_scheduled='1' flag can never leave an account wedged.
             this.setMeta('compaction_scheduled', '1')
             shouldScheduleCompaction = true
           } else if (prunePlan?.nextPruneAlarmMs !== null && prunePlan !== null) {
@@ -1038,7 +1127,6 @@ export class UserSyncDO extends DurableObject<Env> {
       const minRetainedSeq = this.getMetaInt('min_retained_seq', 0)
       const minAssetSafeSeq = this.getMetaInt('min_asset_safe_seq', 0)
       const effectiveMinSeq = Math.max(minRetainedSeq, minAssetSafeSeq)
-      const snapshotR2Key = this.getMeta('snapshot_r2_key')
       const bytePressureThreshold = Math.max(1, Math.floor(maxDoStorageBytes / 2))
 
       let shouldScheduleCompaction = false
@@ -1210,18 +1298,23 @@ export class UserSyncDO extends DurableObject<Env> {
         this.env.RETAIN_TAIL_DAYS,
         DEFAULT_RETAIN_TAIL_DAYS,
       )
+      const maxDoStorageBytes = parsePositiveInt(
+        this.env.MAX_DO_STORAGE_BYTES,
+        DEFAULT_MAX_DO_STORAGE_BYTES,
+      )
 
       if (!userId || (forceFullRebuild ? targetSeq <= 0 : targetSeq <= prevSnapshotSeq)) {
         const pruneOnly = this.ctx.storage.transactionSync(() => {
           let nextMinRetainedSeq = prevMinRetainedSeq
           let nextPruneAlarmMs: number | null = null
-          if (userId && enableOpPruning && prevSnapshotSeq > 0) {
+          if (userId && enableOpPruning && prevSnapshotSeq > 0 && prevSnapshotKey) {
             const pruned = this.applyOpPruning(
               prevSnapshotSeq,
               Math.max(targetSeq, prevSnapshotSeq),
               nowMs,
               retainTailOps,
               retainTailDays,
+              maxDoStorageBytes,
             )
             nextMinRetainedSeq = pruned.nextMinRetainedSeq
             nextPruneAlarmMs = pruned.nextPruneAlarmMs
@@ -1360,10 +1453,6 @@ export class UserSyncDO extends DurableObject<Env> {
         this.env.COMPACT_AFTER_OPS,
         DEFAULT_COMPACT_AFTER_OPS,
       )
-      const maxDoStorageBytes = parsePositiveInt(
-        this.env.MAX_DO_STORAGE_BYTES,
-        DEFAULT_MAX_DO_STORAGE_BYTES,
-      )
       const bytePressureThreshold = Math.max(1, Math.floor(maxDoStorageBytes / 2))
 
       const metaUpdate = this.ctx.storage.transactionSync((): {
@@ -1411,6 +1500,7 @@ export class UserSyncDO extends DurableObject<Env> {
             nowMs,
             retainTailOps,
             retainTailDays,
+            maxDoStorageBytes,
           )
           nextMinRetainedSeq = pruned.nextMinRetainedSeq
           nextPruneAlarmMs = pruned.nextPruneAlarmMs
