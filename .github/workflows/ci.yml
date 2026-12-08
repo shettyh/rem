@@ -620,8 +620,16 @@ jobs:
               TEST_ARGS+=(
                 -only-testing:RemAppTests
                 -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration
-                # Sharded to iOS (iPhone Duo):
-                -skip-testing:RemAppTests/NativeUXSweepTests
+                # Sharded to iOS (iPhone Duo) — keep CompactIPhone Dynamic Type test on iPhone host:
+                -skip-testing:RemAppTests/NativeUXSweepTests/testRemColorContrastAndNativeElevationInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCardTextSizeAndAppearanceCrossPlatformContracts
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPad13LandscapeLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPadSplitHalfLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPadSlideOverLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testDynamicTypeAccessibilityExtraLargeRegularIPadNoClippingOrOverlap
+                -skip-testing:RemAppTests/NativeUXSweepTests/testRemSharedExtensionComponentsRenderInLightAndDarkModes
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCompactDeckDetailStudyButtonSizingAndAlignment
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCrossDeviceDeckDisplayPathFormattingConsistency
                 -skip-testing:RemAppTests/CardEditorRedesignTests
                 -skip-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
                 -skip-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
@@ -636,9 +644,11 @@ jobs:
                 -skip-testing:RemAppTests/RemAppTests/testDeckDetailInsideNavigationSplitViewLayoutInvariants
                 -skip-testing:RemAppTests/RemAppTests/testDeckDetailViewNoSearchControllerInlineFilterAndNoDuplicateSubtitle
                 -skip-testing:RemAppTests/RemAppTests/testRegularSplitViewSidebarCyclingAndGlobalSearchSheetNoCrash
-                # iPhone UI tests (skipping the 4 UI tests specifically exercised on iPad):
+                # iPhone UI tests (7 tests; the other 6 run on iOS (iPad) for balanced wall time):
                 -only-testing:RemAppUITests
                 -skip-testing:RemAppUITests/RemAppUITests/testCreateDeckSheetNotCollapsedAndCreatesDeck
+                -skip-testing:RemAppUITests/RemAppUITests/testNewDeckSheetEmojiInputAndClearFlow
+                -skip-testing:RemAppUITests/RemAppUITests/testDeckOptionsSheetEditAndClearDeckEmoji
                 -skip-testing:RemAppUITests/RemAppUITests/testIPadSplitViewAndDeckDetailNoClipping
                 -skip-testing:RemAppUITests/RemAppUITests/testSettingsAuthButtonWidthAndStatsRender
                 -skip-testing:RemAppUITests/UXSweepUITests/testIPadMasterDetailAndKeyboardShortcuts
@@ -649,6 +659,8 @@ jobs:
                 -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
                 -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
                 -only-testing:RemAppUITests/RemAppUITests/testCreateDeckSheetNotCollapsedAndCreatesDeck
+                -only-testing:RemAppUITests/RemAppUITests/testNewDeckSheetEmojiInputAndClearFlow
+                -only-testing:RemAppUITests/RemAppUITests/testDeckOptionsSheetEditAndClearDeckEmoji
                 -only-testing:RemAppUITests/RemAppUITests/testIPadSplitViewAndDeckDetailNoClipping
                 -only-testing:RemAppUITests/RemAppUITests/testSettingsAuthButtonWidthAndStatsRender
                 -only-testing:RemAppUITests/RemAppUITests/testLargeCollectionFourTabsNavigationFilterRotationAndSearch
@@ -659,6 +671,7 @@ jobs:
             duo)
               TEST_ARGS+=(
                 -only-testing:RemAppTests/NativeUXSweepTests
+                -skip-testing:RemAppTests/NativeUXSweepTests/testDynamicTypeAccessibilityExtraLargeCompactIPhoneNoClippingOrOverlap
                 -only-testing:RemAppTests/CardEditorRedesignTests
                 -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
                 -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
