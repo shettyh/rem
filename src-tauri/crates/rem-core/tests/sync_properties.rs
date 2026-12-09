@@ -223,6 +223,8 @@ fn build_remote_ops(specs: &[OpSpec]) -> Vec<RemoteSyncOp> {
                     front: front.clone(),
                     back: back.clone(),
                     tags: tags.clone(),
+                    sibling_group_id: None,
+                    cloze_index: None,
                     hlc: make_hlc(*offset_ms, counter, *dev_idx),
                 },
             ),
@@ -438,4 +440,95 @@ proptest! {
         assert_eq!(col_a.sync_state().unwrap().last_hlc, future_hlc);
         tail_a.clear();
     }
+}
+
+#[test]
+fn card_content_patch_cloze_removal_vs_edit_commutes_across_replicas() {
+    let deck_op = RemoteSyncOp {
+        seq: 1,
+        op_id: "op-deck".into(),
+        device_id: "dev00001".into(),
+        payload: SyncOp::DeckUpsert {
+            id: "d1".into(),
+            name: "Deck".into(),
+            color: "#7e6cff".into(),
+            icon: Some(None),
+            settings: DeckSettings::default(),
+            created_at: BASE_TS as i64,
+            hlc: make_hlc(0, 0, 0),
+        },
+    };
+    let card_op = RemoteSyncOp {
+        seq: 2,
+        op_id: "op-card".into(),
+        device_id: "dev00001".into(),
+        payload: SyncOp::CardCreate {
+            id: "c1".into(),
+            deck_id: "d1".into(),
+            front: "{{c1::One}}".into(),
+            back: "Back".into(),
+            tags: vec![],
+            created_at: BASE_TS as i64 + 1,
+            initial_due: BASE_TS as i64 + 1,
+            provenance: CardProvenance::default(),
+            sibling_group_id: Some("grp-1".into()),
+            cloze_index: Some(1),
+            hlc: make_hlc(1, 0, 0),
+        },
+    };
+    let cloze_edit = RemoteSyncOp {
+        seq: 3,
+        op_id: "op-edit".into(),
+        device_id: "dev00001".into(),
+        payload: SyncOp::CardContentPatch {
+            id: "c1".into(),
+            front: "{{c1::One edited}}".into(),
+            back: "Back".into(),
+            tags: vec![],
+            sibling_group_id: Some(Some("grp-1".into())),
+            cloze_index: Some(Some(1)),
+            hlc: make_hlc(10, 0, 0),
+        },
+    };
+    let cloze_clear = RemoteSyncOp {
+        seq: 4,
+        op_id: "op-clear".into(),
+        device_id: "dev00002".into(),
+        payload: SyncOp::CardContentPatch {
+            id: "c1".into(),
+            front: "Plain text".into(),
+            back: "Back".into(),
+            tags: vec![],
+            sibling_group_id: Some(None),
+            cloze_index: Some(None),
+            hlc: make_hlc(20, 0, 1),
+        },
+    };
+
+    let dir_a = tempdir().unwrap();
+    let dir_b = tempdir().unwrap();
+    let col_a = Collection::open(dir_a.path().join("a.sqlite3")).unwrap();
+    let col_b = Collection::open(dir_b.path().join("b.sqlite3")).unwrap();
+
+    col_a
+        .apply_remote_ops(
+            &[
+                deck_op.clone(),
+                card_op.clone(),
+                cloze_edit.clone(),
+                cloze_clear.clone(),
+            ],
+            &[],
+            4,
+        )
+        .unwrap();
+    col_b
+        .apply_remote_ops(&[deck_op, card_op, cloze_clear, cloze_edit], &[], 4)
+        .unwrap();
+
+    assert_eq!(snapshot_state(&col_a), snapshot_state(&col_b));
+    let c = col_a.get_card("c1").unwrap().unwrap();
+    assert_eq!(c.front, "Plain text");
+    assert_eq!(c.sibling_group_id, None);
+    assert_eq!(c.cloze_index, None);
 }

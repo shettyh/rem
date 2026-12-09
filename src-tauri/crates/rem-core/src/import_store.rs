@@ -12,9 +12,7 @@ use crate::store::{
 };
 use crate::sync_store::{enqueue_new_op, is_cloud_sync_enabled, next_hlc, put_tombstone_with_hlc};
 use crate::tags::normalize_card_tags;
-use crate::{
-    Card, Collection, CollectionError, DeckBackup, FsrsState, ImportResult, SyncOp, TombstoneKind,
-};
+use crate::{Card, Collection, CollectionError, DeckBackup, ImportResult, SyncOp, TombstoneKind};
 
 impl Collection {
     pub fn import_decks(
@@ -270,49 +268,30 @@ impl Collection {
                     }
                     if !inserted_logs.is_empty() {
                         let last_index = inserted_logs.len() - 1;
+                        let sched_hlc = next_hlc(&transaction, now)?;
+                        transaction.execute(
+                            "UPDATE cards SET scheduling_hlc = ?2 WHERE id = ?1",
+                            params![card.id, sched_hlc],
+                        )?;
                         for (index, (log_id, reviewed_at, grade)) in
                             inserted_logs.into_iter().enumerate()
                         {
-                            let hlc = next_hlc(&transaction, now)?;
-                            if index < last_index {
-                                enqueue_new_op(
-                                    &transaction,
-                                    &SyncOp::CardReview {
-                                        card_id: card.id.clone(),
-                                        deck_id: card.deck_id.clone(),
-                                        reviewed_at,
-                                        grade: Some(grade),
-                                        scheduling: FsrsState::initial(card.created_at),
-                                        last_again_at: None,
-                                        leech_suspended: false,
-                                        leech_tag_added: false,
-                                        review_log_id: Some(log_id),
-                                        hlc,
-                                    },
-                                    now,
-                                )?;
-                            } else {
-                                transaction.execute(
-                                    "UPDATE cards SET scheduling_hlc = ?2 WHERE id = ?1",
-                                    params![card.id, hlc],
-                                )?;
-                                enqueue_new_op(
-                                    &transaction,
-                                    &SyncOp::CardReview {
-                                        card_id: card.id.clone(),
-                                        deck_id: card.deck_id.clone(),
-                                        reviewed_at,
-                                        grade: Some(grade),
-                                        scheduling: card.scheduling.clone(),
-                                        last_again_at: card.last_again_at,
-                                        leech_suspended: false,
-                                        leech_tag_added: has_leech,
-                                        review_log_id: Some(log_id),
-                                        hlc,
-                                    },
-                                    now,
-                                )?;
-                            }
+                            enqueue_new_op(
+                                &transaction,
+                                &SyncOp::CardReview {
+                                    card_id: card.id.clone(),
+                                    deck_id: card.deck_id.clone(),
+                                    reviewed_at,
+                                    grade: Some(grade),
+                                    scheduling: card.scheduling.clone(),
+                                    last_again_at: card.last_again_at,
+                                    leech_suspended: false,
+                                    leech_tag_added: (index == last_index) && has_leech,
+                                    review_log_id: Some(log_id),
+                                    hlc: sched_hlc.clone(),
+                                },
+                                now,
+                            )?;
                         }
                     } else if has_non_initial_sched {
                         let hlc = next_hlc(&transaction, now)?;

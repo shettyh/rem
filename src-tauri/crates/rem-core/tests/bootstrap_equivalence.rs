@@ -219,6 +219,8 @@ fn build_rich_op_log() -> (Vec<RemoteSyncOp>, String, String) {
             front: format!("Q1 refined ![diagram](asset:{img_live})"),
             back: "A1 refined".into(),
             tags: vec!["tokio".into()],
+            sibling_group_id: None,
+            cloze_index: None,
             hlc: hlc(2_600, 0, "dev00002"),
         },
         // Undo c1 review -> removes log-c1-undone, removes leech tag, restores suspended=false
@@ -251,6 +253,8 @@ fn build_rich_op_log() -> (Vec<RemoteSyncOp>, String, String) {
             front: "Q3 updated".into(),
             back: "A3 updated".into(),
             tags: vec!["alloc".into()],
+            sibling_group_id: None,
+            cloze_index: None,
             hlc: hlc(3_300, 0, "dev00001"),
         },
         SyncOp::CardSuspendPatch {
@@ -286,6 +290,8 @@ fn build_rich_op_log() -> (Vec<RemoteSyncOp>, String, String) {
             front: "Zombie".into(),
             back: "Zombie".into(),
             tags: vec![],
+            sibling_group_id: None,
+            cloze_index: None,
             hlc: hlc(3_800, 0, "dev00002"),
         },
     ];
@@ -623,4 +629,361 @@ fn commit_review_and_bootstrap_idempotency() {
     let boot = col.apply_bootstrap_snapshot(&empty).unwrap();
     assert!(!boot.mutated);
     assert_eq!(col.sync_revision().unwrap(), rev_before);
+}
+
+#[test]
+fn enable_cloud_sync_preserves_trained_fsrs_scheduling_for_prestamped_cards_with_multiple_reviews()
+{
+    const NOW: i64 = 1_760_000_000_000;
+    let (_dir_src, col_src) = open_collection();
+
+    let trained_sched = FsrsState {
+        kind: rem_core::SchedulerKind::Fsrs,
+        stability: 8.0,
+        stability_fast: Some(4.0),
+        difficulty: 4.5,
+        reps: 2,
+        lapses: 0,
+        state: 2,
+        step: 0,
+        last_review: Some(NOW + 20),
+        due: NOW + 86_400_020,
+    };
+
+    let setup_ops = vec![
+        RemoteSyncOp {
+            seq: 1,
+            op_id: "s-1".into(),
+            device_id: "peer0001".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#111111".into(),
+                icon: Some(None),
+                settings: DeckSettings::default(),
+                created_at: NOW,
+                hlc: hlc(NOW as u64 + 1, 0, "peer0001"),
+            },
+        },
+        RemoteSyncOp {
+            seq: 2,
+            op_id: "s-2".into(),
+            device_id: "peer0001".into(),
+            payload: SyncOp::CardCreate {
+                id: "c0".into(),
+                deck_id: "d0".into(),
+                front: "Q".into(),
+                back: "A".into(),
+                tags: vec![],
+                created_at: NOW + 1,
+                initial_due: NOW + 1,
+                provenance: CardProvenance::default(),
+                sibling_group_id: None,
+                cloze_index: None,
+                hlc: hlc(NOW as u64 + 2, 0, "peer0001"),
+            },
+        },
+        RemoteSyncOp {
+            seq: 3,
+            op_id: "s-3".into(),
+            device_id: "peer0001".into(),
+            payload: SyncOp::CardReview {
+                card_id: "c0".into(),
+                deck_id: "d0".into(),
+                reviewed_at: NOW + 10,
+                grade: Some(Grade::Good),
+                scheduling: FsrsState {
+                    kind: rem_core::SchedulerKind::Fsrs,
+                    stability: 3.0,
+                    stability_fast: None,
+                    difficulty: 5.0,
+                    reps: 1,
+                    lapses: 0,
+                    state: 2,
+                    step: 0,
+                    last_review: Some(NOW + 10),
+                    due: NOW + 86_400_010,
+                },
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: Some("log-1".into()),
+                hlc: hlc(NOW as u64 + 10, 0, "peer0001"),
+            },
+        },
+        RemoteSyncOp {
+            seq: 4,
+            op_id: "s-4".into(),
+            device_id: "peer0001".into(),
+            payload: SyncOp::CardReview {
+                card_id: "c0".into(),
+                deck_id: "d0".into(),
+                reviewed_at: NOW + 20,
+                grade: Some(Grade::Good),
+                scheduling: trained_sched.clone(),
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: Some("log-2".into()),
+                hlc: hlc(NOW as u64 + 20, 0, "peer0001"),
+            },
+        },
+    ];
+    col_src.apply_remote_ops(&setup_ops, &[], 4).unwrap();
+    assert_eq!(
+        col_src.get_card("c0").unwrap().unwrap().scheduling,
+        trained_sched
+    );
+
+    // Enabling cloud sync later at `NOW + 5_000` enqueues bootstrap ops in the outbox.
+    col_src
+        .enable_cloud_sync("https://sync.example.com", "acct-1", NOW + 5_000)
+        .unwrap();
+    let outbox = col_src.pending_outbox_ops(100).unwrap();
+
+    // Every emitted CardReview op must carry the real trained scheduling and shared sched_hlc,
+    // so even a partial batch split never transiently wipes a peer's FSRS state.
+    let review_ops: Vec<&SyncOp> = outbox
+        .iter()
+        .map(|o| &o.payload)
+        .filter(|op| matches!(op, SyncOp::CardReview { .. }))
+        .collect();
+    assert_eq!(review_ops.len(), 2);
+    let expected_sched_hlc = hlc(NOW as u64 + 20, 0, "peer0001");
+    for op in &review_ops {
+        if let SyncOp::CardReview {
+            scheduling, hlc, ..
+        } = op
+        {
+            assert_eq!(scheduling, &trained_sched);
+            assert_eq!(hlc, &expected_sched_hlc);
+        }
+    }
+
+    let mut reducer = SnapshotReducer::default();
+    for (idx, op) in outbox.iter().enumerate() {
+        reducer.apply_op(Some(idx as u64 + 1), &op.payload).unwrap();
+    }
+    let snap = reducer.finish();
+
+    let (_dir_dst, col_dst) = open_collection();
+    col_dst.apply_bootstrap_snapshot(&snap).unwrap();
+
+    let synced_card = col_dst.get_card("c0").unwrap().unwrap();
+    assert_eq!(synced_card.scheduling, trained_sched);
+    assert_eq!(col_dst.list_review_logs("d0").unwrap().len(), 2);
+}
+
+#[test]
+fn import_backup_with_cloud_sync_emits_real_scheduling_on_all_review_log_ops() {
+    const NOW: i64 = 1_760_000_000_000;
+    let (_dir_src, col_src) = open_collection();
+    let deck = col_src.create_deck("Deck", NOW).unwrap();
+    let card = col_src
+        .create_card(&deck.id, "Q", "A", vec![], NOW + 1)
+        .unwrap();
+    let trained_sched = FsrsState {
+        kind: rem_core::SchedulerKind::Fsrs,
+        stability: 9.5,
+        stability_fast: Some(4.2),
+        difficulty: 4.1,
+        reps: 2,
+        lapses: 0,
+        state: 2,
+        step: 0,
+        last_review: Some(NOW + 20),
+        due: NOW + 86_400_020,
+    };
+    col_src
+        .commit_review(ReviewCommit {
+            card_id: card.id.clone(),
+            deck_id: deck.id.clone(),
+            patch: CardPatch {
+                scheduling: Some(FsrsState {
+                    reps: 1,
+                    state: 2,
+                    stability: 3.0,
+                    difficulty: 5.0,
+                    last_review: Some(NOW + 10),
+                    due: NOW + 86_400_010,
+                    ..card.scheduling
+                }),
+                ..CardPatch::default()
+            },
+            reviewed_at: NOW + 10,
+            fsrs_grade: Some(Grade::Good),
+            daily: None,
+        })
+        .unwrap();
+    col_src
+        .commit_review(ReviewCommit {
+            card_id: card.id.clone(),
+            deck_id: deck.id.clone(),
+            patch: CardPatch {
+                scheduling: Some(trained_sched.clone()),
+                ..CardPatch::default()
+            },
+            reviewed_at: NOW + 20,
+            fsrs_grade: Some(Grade::Good),
+            daily: None,
+        })
+        .unwrap();
+    let backup = col_src.export_backup_json(NOW + 30).unwrap();
+
+    let (_dir_imp, col_imp) = open_collection();
+    col_imp
+        .enable_cloud_sync("https://sync.example.com", "acct-1", NOW + 100)
+        .unwrap();
+    col_imp.import_backup_json(&backup, NOW + 100).unwrap();
+
+    let outbox = col_imp.pending_outbox_ops(100).unwrap();
+    let review_ops: Vec<&SyncOp> = outbox
+        .iter()
+        .map(|o| &o.payload)
+        .filter(|op| matches!(op, SyncOp::CardReview { .. }))
+        .collect();
+    assert_eq!(review_ops.len(), 2);
+    let first_hlc = review_ops[0].hlc();
+    for op in &review_ops {
+        if let SyncOp::CardReview {
+            scheduling, hlc, ..
+        } = op
+        {
+            assert_eq!(scheduling, &trained_sched);
+            assert_eq!(hlc, first_hlc);
+        }
+    }
+}
+
+#[test]
+fn sync_op_validate_rejects_empty_or_nul_review_log_ids() {
+    const NOW: i64 = 1_760_000_000_000;
+    for bad_id in ["", "log\0bad"] {
+        let bad_review = SyncOp::CardReview {
+            card_id: "c0".into(),
+            deck_id: "d0".into(),
+            reviewed_at: NOW + 10,
+            grade: Some(Grade::Good),
+            scheduling: FsrsState::initial(NOW + 10),
+            last_again_at: None,
+            leech_suspended: false,
+            leech_tag_added: false,
+            review_log_id: Some(bad_id.into()),
+            hlc: hlc(NOW as u64 + 10, 0, "dev00001"),
+        };
+        assert!(bad_review.validate().is_err());
+
+        let mut reducer = SnapshotReducer::default();
+        assert!(reducer.apply_op(Some(1), &bad_review).is_err());
+
+        let bad_undo = SyncOp::CardReviewUndo {
+            card_id: "c0".into(),
+            deck_id: "d0".into(),
+            undone_at: NOW + 20,
+            scheduling: FsrsState::initial(NOW + 20),
+            last_again_at: None,
+            remove_leech_tag: false,
+            restore_suspended: None,
+            removed_review_log_id: Some(bad_id.into()),
+            hlc: hlc(NOW as u64 + 20, 0, "dev00001"),
+        };
+        assert!(bad_undo.validate().is_err());
+        assert!(reducer.apply_op(Some(2), &bad_undo).is_err());
+    }
+}
+
+#[test]
+fn update_cloze_note_removing_all_clozes_syncs_via_remote_ops_and_bootstrap_snapshot() {
+    const NOW: i64 = 1_760_000_000_000;
+    let (_dir_a, dev_a) = open_collection();
+    let (_dir_b, dev_b) = open_collection();
+    let (_dir_c, dev_c) = open_collection();
+
+    dev_a
+        .enable_cloud_sync("https://sync.example.com", "acct-1", NOW)
+        .unwrap();
+    let deck = dev_a.create_deck("Deck", NOW + 1).unwrap();
+    let created = dev_a
+        .create_card_or_cloze(&deck.id, "{{c1::One}}", "back", vec![], NOW + 2)
+        .unwrap();
+    let card_id = created[0].id.clone();
+
+    // First sync initial cloze card to both dev_b and dev_c so dev_c exercises the
+    // existing-card UPDATE branch of `apply_bootstrap_snapshot`.
+    let init_outbox = dev_a.pending_outbox_ops(100).unwrap();
+    let init_remote: Vec<RemoteSyncOp> = init_outbox
+        .iter()
+        .enumerate()
+        .map(|(i, op)| RemoteSyncOp {
+            seq: i as u64 + 1,
+            op_id: op.op_id.clone(),
+            device_id: "dev-a".into(),
+            payload: op.payload.clone(),
+        })
+        .collect();
+    dev_b
+        .apply_remote_ops(&init_remote, &[], init_remote.len() as u64)
+        .unwrap();
+    dev_c
+        .apply_remote_ops(&init_remote, &[], init_remote.len() as u64)
+        .unwrap();
+    assert!(dev_c
+        .get_card(&card_id)
+        .unwrap()
+        .unwrap()
+        .sibling_group_id
+        .is_some());
+    assert_eq!(
+        dev_c.get_card(&card_id).unwrap().unwrap().cloze_index,
+        Some(1)
+    );
+
+    // Remove all cloze deletions on Device A.
+    dev_a
+        .update_cloze_note(&card_id, "Plain front", "back", vec![], NOW + 10)
+        .unwrap();
+
+    let all_outbox = dev_a.pending_outbox_ops(100).unwrap();
+    let all_remote: Vec<RemoteSyncOp> = all_outbox
+        .iter()
+        .enumerate()
+        .map(|(i, op)| RemoteSyncOp {
+            seq: i as u64 + 1,
+            op_id: op.op_id.clone(),
+            device_id: "dev-a".into(),
+            payload: op.payload.clone(),
+        })
+        .collect();
+
+    // Device B receives incremental remote ops.
+    dev_b
+        .apply_remote_ops(&all_remote, &[], all_remote.len() as u64)
+        .unwrap();
+
+    // Device C bootstraps from SnapshotReducer over its existing cloze card row.
+    let mut reducer = SnapshotReducer::default();
+    for op in &all_remote {
+        reducer.apply_op(Some(op.seq), &op.payload).unwrap();
+    }
+    let snapshot = reducer.finish();
+    dev_c.apply_bootstrap_snapshot(&snapshot).unwrap();
+
+    let card_a = dev_a.get_card(&card_id).unwrap().unwrap();
+    let card_b = dev_b.get_card(&card_id).unwrap().unwrap();
+    let card_c = dev_c.get_card(&card_id).unwrap().unwrap();
+
+    assert_eq!(
+        (card_a.sibling_group_id.clone(), card_a.cloze_index),
+        (None, None)
+    );
+    assert_eq!(
+        (card_b.sibling_group_id, card_b.cloze_index),
+        (card_a.sibling_group_id.clone(), card_a.cloze_index),
+        "Device B diverged from Device A after apply_remote_ops"
+    );
+    assert_eq!(
+        (card_c.sibling_group_id, card_c.cloze_index),
+        (card_a.sibling_group_id, card_a.cloze_index),
+        "Device C diverged from Device A after apply_bootstrap_snapshot existing-card update"
+    );
 }

@@ -1091,3 +1091,432 @@ fn parent_rename_cascades_subdecks_and_cloze_draft_accept_and_removal_stay_consi
     assert_eq!(after_edit.len(), 1);
     assert_eq!(col.list_cards(&child.id).unwrap().len(), 1);
 }
+
+#[test]
+fn mixed_sibling_group_does_not_starve_unrelated_new_card_under_daily_cap() {
+    let json = serde_json::json!({
+        "format": "rem-backup",
+        "version": 1,
+        "decks": [{
+            "name": "Gamma",
+            "createdAt": NOW - 100_000,
+            "settings": {
+                "newPerDay": 1,
+                "maxReviews": 10,
+                "learnSteps": "",
+                "relearnSteps": "",
+                "buryRelated": true,
+                "insertionOrder": "sequential"
+            },
+            "cards": [
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 1,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 1_000,
+                        "stability": 2.0,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 2,
+                        "step": 0,
+                        "lastReview": NOW - 2 * MS_PER_DAY
+                    }
+                },
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 2,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 1_000,
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "step": 0,
+                        "lastReview": null
+                    }
+                },
+                {
+                    "front": "Unrelated Q",
+                    "back": "Unrelated A",
+                    "tags": [],
+                    "createdAt": NOW - 40_000,
+                    "updatedAt": NOW - 40_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 1_000,
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "step": 0,
+                        "lastReview": null
+                    }
+                }
+            ]
+        }]
+    })
+    .to_string();
+
+    let (_dir, col) = open_temp_collection();
+    col.import_backup_json(&json, NOW).unwrap();
+    let deck = col.list_decks().unwrap().into_iter().next().unwrap();
+
+    let summary = col.compute_today_summary(NOW).unwrap();
+    assert_eq!(
+        (summary.total_due, summary.new_due, summary.review_due),
+        (2, 1, 1)
+    );
+
+    let mut session = StudySession::start(&col, StudyRequest::deck(deck.id.clone()), NOW).unwrap();
+    let mut studied = 0u32;
+    let mut studied_new = 0u32;
+    while let Some(card) = session.view().current {
+        if card.scheduling.is_new() {
+            studied_new += 1;
+        }
+        session.reveal(NOW).unwrap();
+        session.grade(&col, Grade::Good, NOW).unwrap();
+        studied += 1;
+    }
+
+    assert_eq!((studied, studied_new), (summary.total_due, summary.new_due));
+}
+
+#[test]
+fn mixed_learning_and_review_siblings_respect_tier_order_and_bury_related() {
+    let json = serde_json::json!({
+        "format": "rem-backup",
+        "version": 1,
+        "decks": [{
+            "name": "Mixed",
+            "createdAt": NOW - 100_000,
+            "settings": {
+                "newPerDay": 10,
+                "maxReviews": 10,
+                "learnSteps": "",
+                "relearnSteps": "",
+                "buryRelated": true,
+                "insertionOrder": "sequential"
+            },
+            "cards": [
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 1,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 10_000,
+                        "stability": 2.0,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 2,
+                        "step": 0,
+                        "lastReview": NOW - 2 * MS_PER_DAY
+                    }
+                },
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 2,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 10,
+                        "stability": 1.0,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 1,
+                        "step": 0,
+                        "lastReview": NOW - 2 * MS_PER_DAY
+                    }
+                }
+            ]
+        }]
+    })
+    .to_string();
+
+    // Check both single-deck and all-decks modes.
+    for all_decks in [false, true] {
+        let (_dir, col) = open_temp_collection();
+        col.import_backup_json(&json, NOW).unwrap();
+        let deck = col.list_decks().unwrap().into_iter().next().unwrap();
+
+        let summary = col.compute_today_summary(NOW).unwrap();
+        assert_eq!(summary.total_due, 1);
+
+        let req = if all_decks {
+            StudyRequest::all()
+        } else {
+            StudyRequest::deck(deck.id.clone())
+        };
+        let mut session = StudySession::start(&col, req, NOW).unwrap();
+        let first = session.view().current.expect("learning sibling first");
+        assert_eq!(first.scheduling.state, 1);
+
+        let mut studied = 0u32;
+        while session.view().current.is_some() {
+            session.reveal(NOW).unwrap();
+            session.grade(&col, Grade::Good, NOW).unwrap();
+            studied += 1;
+        }
+        assert_eq!(studied, summary.total_due);
+    }
+}
+
+#[test]
+fn compute_today_summary_sorts_due_reviews_before_applying_daily_cap() {
+    let json = serde_json::json!({
+        "format": "rem-backup",
+        "version": 1,
+        "decks": [{
+            "name": "Deck",
+            "createdAt": NOW - 200_000,
+            "settings": {
+                "newPerDay": 1,
+                "maxReviews": 1,
+                "learnSteps": "",
+                "relearnSteps": "",
+                "buryRelated": true,
+                "insertionOrder": "sequential"
+            },
+            "cards": [
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 1,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW,
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "step": 0,
+                        "lastReview": null
+                    }
+                },
+                {
+                    "front": "{{c1::alpha}} {{c2::beta}}",
+                    "back": "cloze",
+                    "tags": [],
+                    "siblingGroupId": "G0",
+                    "clozeIndex": 2,
+                    "createdAt": NOW - 50_000,
+                    "updatedAt": NOW - 50_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 10_000,
+                        "stability": 2.0,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 2,
+                        "step": 0,
+                        "lastReview": NOW - 2 * MS_PER_DAY
+                    }
+                },
+                {
+                    "front": "Standalone Review",
+                    "back": "Answer",
+                    "tags": [],
+                    "createdAt": NOW - 40_000,
+                    "updatedAt": NOW - 40_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 100_000,
+                        "stability": 2.0,
+                        "difficulty": 5.0,
+                        "reps": 1,
+                        "lapses": 0,
+                        "state": 2,
+                        "step": 0,
+                        "lastReview": NOW - 2 * MS_PER_DAY
+                    }
+                }
+            ]
+        }]
+    })
+    .to_string();
+
+    let (_dir, col) = open_temp_collection();
+    col.import_backup_json(&json, NOW).unwrap();
+    let deck = col.list_decks().unwrap().into_iter().next().unwrap();
+
+    let summary = col.compute_today_summary(NOW).unwrap();
+    assert_eq!(
+        (summary.total_due, summary.new_due, summary.review_due),
+        (2, 1, 1)
+    );
+
+    let mut session = StudySession::start(&col, StudyRequest::deck(deck.id.clone()), NOW).unwrap();
+    let mut studied = 0u32;
+    let mut studied_new = 0u32;
+    while let Some(card) = session.view().current {
+        if card.scheduling.is_new() {
+            studied_new += 1;
+        }
+        session.reveal(NOW).unwrap();
+        session.grade(&col, Grade::Good, NOW).unwrap();
+        studied += 1;
+    }
+
+    assert_eq!((studied, studied_new), (summary.total_due, summary.new_due));
+}
+
+#[test]
+fn compute_today_summary_deduplicates_cross_deck_siblings_globally_while_keeping_per_deck_counts() {
+    let json = serde_json::json!({
+        "format": "rem-backup",
+        "version": 1,
+        "decks": [
+            {
+                "name": "Parent",
+                "createdAt": NOW - 10_000,
+                "settings": { "buryRelated": true, "learnSteps": "" },
+                "cards": [{
+                    "front": "Forward",
+                    "back": "Reverse",
+                    "tags": [],
+                    "siblingGroupId": "grp-shared",
+                    "createdAt": NOW - 5_000,
+                    "updatedAt": NOW - 5_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 1_000,
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "step": 0,
+                        "lastReview": null
+                    }
+                }]
+            },
+            {
+                "name": "Parent::Child",
+                "createdAt": NOW - 9_000,
+                "settings": { "buryRelated": true, "learnSteps": "" },
+                "cards": [{
+                    "front": "Reverse",
+                    "back": "Forward",
+                    "tags": [],
+                    "siblingGroupId": "grp-shared",
+                    "createdAt": NOW - 5_000,
+                    "updatedAt": NOW - 5_000,
+                    "scheduling": {
+                        "kind": "fsrs",
+                        "due": NOW - 1_000,
+                        "stability": 0.0,
+                        "difficulty": 0.0,
+                        "reps": 0,
+                        "lapses": 0,
+                        "state": 0,
+                        "step": 0,
+                        "lastReview": null
+                    }
+                }]
+            }
+        ]
+    })
+    .to_string();
+
+    let (_dir, col) = open_temp_collection();
+    col.import_backup_json(&json, NOW).unwrap();
+    let decks = col.list_decks().unwrap();
+    let parent = decks.iter().find(|d| d.name == "Parent").unwrap();
+    let child = decks.iter().find(|d| d.name == "Parent::Child").unwrap();
+
+    let summary_before = col.compute_today_summary(NOW).unwrap();
+    // Global totals deduplicate cross-deck siblings, while per-deck summaries stay independent.
+    assert_eq!(
+        (
+            summary_before.total_due,
+            summary_before.new_due,
+            summary_before.review_due
+        ),
+        (1, 1, 0)
+    );
+    let parent_summary = summary_before
+        .decks
+        .iter()
+        .find(|d| d.id == parent.id)
+        .unwrap();
+    let child_summary = summary_before
+        .decks
+        .iter()
+        .find(|d| d.id == child.id)
+        .unwrap();
+    assert_eq!(
+        (parent_summary.due_count, parent_summary.new_due_count),
+        (1, 1)
+    );
+    assert_eq!(
+        (child_summary.due_count, child_summary.new_due_count),
+        (1, 1)
+    );
+
+    let mut session =
+        StudySession::start(&col, StudyRequest::deck(parent.id.clone()), NOW).unwrap();
+    let mut studied = 0u32;
+    while session.view().current.is_some() {
+        session.reveal(NOW).unwrap();
+        session.grade(&col, Grade::Good, NOW).unwrap();
+        studied += 1;
+    }
+    assert_eq!(studied, summary_before.total_due);
+
+    // If the sibling's deck disables `bury_related`, both siblings remain countable globally.
+    let (_dir2, col2) = open_temp_collection();
+    col2.import_backup_json(&json, NOW).unwrap();
+    let child2 = col2
+        .list_decks()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "Parent::Child")
+        .unwrap();
+    col2.update_deck(
+        &child2.id,
+        DeckPatch {
+            settings: Some(DeckSettings {
+                bury_related: false,
+                learn_steps: String::new(),
+                ..child2.settings
+            }),
+            ..DeckPatch::default()
+        },
+        NOW,
+    )
+    .unwrap();
+    let summary_unburied = col2.compute_today_summary(NOW).unwrap();
+    assert_eq!(summary_unburied.total_due, 2);
+}

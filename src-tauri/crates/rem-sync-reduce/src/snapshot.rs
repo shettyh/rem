@@ -22,6 +22,8 @@ pub struct SnapshotDeck {
     pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_omitted: bool,
     pub settings: DeckSettings,
     pub created_at: i64,
     pub updated_at: i64,
@@ -194,6 +196,9 @@ impl SnapshotReducer {
                     .icon
                     .as_deref()
                     .and_then(|raw| validate_deck_icon(raw).ok());
+                if deck.icon.is_some() {
+                    deck.icon_omitted = false;
+                }
                 reducer.decks.insert(deck.id.clone(), deck);
             }
         }
@@ -331,6 +336,7 @@ impl SnapshotReducer {
                                 name: normalized_name,
                                 color: color.clone(),
                                 icon: next_icon.flatten(),
+                                icon_omitted: icon.is_none(),
                                 settings: settings.clone(),
                                 created_at: *created_at,
                                 updated_at,
@@ -344,6 +350,7 @@ impl SnapshotReducer {
                         existing.color = color.clone();
                         if let Some(sanitized_icon) = next_icon {
                             existing.icon = sanitized_icon;
+                            existing.icon_omitted = false;
                         }
                         existing.settings = settings.clone();
                         existing.updated_at = existing.updated_at.max(wall_ms);
@@ -428,6 +435,8 @@ impl SnapshotReducer {
                 front,
                 back,
                 tags,
+                sibling_group_id,
+                cloze_index,
                 hlc,
             } => {
                 if self.tombstones.contains_key(id) {
@@ -450,6 +459,16 @@ impl SnapshotReducer {
                 card.front = front.clone();
                 card.back = back.clone();
                 card.tags = merged_tags;
+                if let Some(next_sibling) = sibling_group_id {
+                    card.sibling_group_id = next_sibling
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                if let Some(next_cloze) = cloze_index {
+                    card.cloze_index = next_cloze.filter(|&idx| idx >= 1);
+                }
                 card.updated_at = card.updated_at.max(wall_ms);
                 card.content_hlc = hlc.clone();
                 Ok(true)
@@ -891,6 +910,8 @@ mod tests {
                     front: format!("Q1 edited ![a](asset:{img_live})"),
                     back: "A1 edited".into(),
                     tags: vec!["systems".into()],
+                    sibling_group_id: None,
+                    cloze_index: None,
                     hlc: hlc(2020, 0, "dev00002"),
                 },
             ),
@@ -1013,8 +1034,13 @@ mod tests {
         assert_eq!(reducer.push_ops_chunk_json(&legacy_create).unwrap(), 1);
         let snap1 = reducer.to_snapshot();
         assert_eq!(snap1.decks[0].icon, None);
+        assert!(snap1.decks[0].icon_omitted);
         let serialized_deck = serde_json::to_value(&snap1.decks[0]).unwrap();
         assert!(serialized_deck.get("icon").is_none());
+        assert_eq!(
+            serialized_deck.get("iconOmitted"),
+            Some(&serde_json::Value::Bool(true))
+        );
 
         // Newer v10 op sets a multi-codepoint emoji icon (with whitespace trimmed by sanitizer).
         reducer
@@ -1086,7 +1112,12 @@ mod tests {
         }])
         .to_string();
         assert_eq!(reducer.push_ops_chunk_json(&explicit_clear).unwrap(), 1);
-        assert_eq!(reducer.to_snapshot().decks[0].icon, None);
+        let after_clear = reducer.to_snapshot();
+        assert_eq!(after_clear.decks[0].icon, None);
+        assert!(!after_clear.decks[0].icon_omitted);
+        let cleared_json = serde_json::to_value(&after_clear.decks[0]).unwrap();
+        assert!(cleared_json.get("icon").is_none());
+        assert!(cleared_json.get("iconOmitted").is_none());
 
         // Untrusted oversized / BiDi / ASCII icons in apply_op are sanitized to None.
         let bloated = "🦀".repeat(50_000);
@@ -1148,6 +1179,7 @@ mod tests {
             name: "Bloated".into(),
             color: "#7e6cff".into(),
             icon: Some("a".repeat(200_000)),
+            icon_omitted: false,
             settings: DeckSettings::default(),
             created_at: 1000,
             updated_at: 1000,
@@ -1158,6 +1190,7 @@ mod tests {
             name: "BiDi".into(),
             color: "#7e6cff".into(),
             icon: Some("🦀\u{202E}".into()),
+            icon_omitted: false,
             settings: DeckSettings::default(),
             created_at: 1001,
             updated_at: 1001,
@@ -1168,6 +1201,7 @@ mod tests {
             name: "Trimmed".into(),
             color: "#7e6cff".into(),
             icon: Some("  🦀  ".into()),
+            icon_omitted: false,
             settings: DeckSettings::default(),
             created_at: 1002,
             updated_at: 1002,
@@ -1468,6 +1502,8 @@ mod tests {
                 front: "Q".into(),
                 back: "A".into(),
                 tags: vec![],
+                sibling_group_id: None,
+                cloze_index: None,
                 hlc: valid_hlc.clone(),
             }
             .validate()
@@ -1489,6 +1525,33 @@ mod tests {
                 leech_suspended: false,
                 leech_tag_added: false,
                 review_log_id: None,
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardReview {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                reviewed_at: 1000,
+                grade: Some(Grade::Good),
+                scheduling: FsrsState::initial(1000),
+                last_again_at: None,
+                leech_suspended: false,
+                leech_tag_added: false,
+                review_log_id: Some(bad_id.into()),
+                hlc: valid_hlc.clone(),
+            }
+            .validate()
+            .is_err());
+            assert!(SyncOp::CardReviewUndo {
+                card_id: "c1".into(),
+                deck_id: "d1".into(),
+                undone_at: 1000,
+                scheduling: FsrsState::initial(1000),
+                last_again_at: None,
+                remove_leech_tag: false,
+                restore_suspended: None,
+                removed_review_log_id: Some(bad_id.into()),
                 hlc: valid_hlc.clone(),
             }
             .validate()
@@ -1563,5 +1626,117 @@ mod tests {
         assert!(reducer.push_ops_chunk_json("[null]").is_err());
         assert!(reducer.push_ops_chunk_json(r#"[{"seq": 5}]"#).is_err());
         assert_eq!(reducer.snapshot_seq(), 4);
+    }
+
+    #[test]
+    fn card_content_patch_tristate_sibling_metadata_preserves_clears_and_sanitizes() {
+        let mut reducer = SnapshotReducer::new();
+        reducer
+            .apply_op(
+                Some(1),
+                &SyncOp::DeckUpsert {
+                    id: "d1".into(),
+                    name: "Deck".into(),
+                    color: "#7e6cff".into(),
+                    icon: Some(None),
+                    settings: DeckSettings::default(),
+                    created_at: 1000,
+                    hlc: hlc(1000, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        reducer
+            .apply_op(
+                Some(2),
+                &SyncOp::CardCreate {
+                    id: "c1".into(),
+                    deck_id: "d1".into(),
+                    front: "{{c1::One}}".into(),
+                    back: "A".into(),
+                    tags: vec![],
+                    created_at: 1001,
+                    initial_due: 1001,
+                    provenance: CardProvenance::default(),
+                    sibling_group_id: Some("grp-1".into()),
+                    cloze_index: Some(1),
+                    hlc: hlc(1001, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+
+        // Legacy CardContentPatch JSON omitting siblingGroupId & clozeIndex preserves existing metadata.
+        let legacy_patch = serde_json::json!([{
+            "seq": 3,
+            "payload": {
+                "type": "cardContentPatch",
+                "id": "c1",
+                "front": "{{c1::One edited}}",
+                "back": "A",
+                "tags": [],
+                "hlc": hlc(1002, 0, "dev00001")
+            }
+        }])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&legacy_patch).unwrap(), 1);
+        let snap1 = reducer.to_snapshot();
+        assert_eq!(snap1.cards[0].sibling_group_id.as_deref(), Some("grp-1"));
+        assert_eq!(snap1.cards[0].cloze_index, Some(1));
+
+        // Explicit null clears sibling metadata (e.g. removing all clozes via update_cloze_note).
+        let clear_patch = serde_json::json!([{
+            "seq": 4,
+            "payload": {
+                "type": "cardContentPatch",
+                "id": "c1",
+                "front": "Plain Q",
+                "back": "A",
+                "tags": [],
+                "siblingGroupId": null,
+                "clozeIndex": null,
+                "hlc": hlc(1003, 0, "dev00001")
+            }
+        }])
+        .to_string();
+        assert_eq!(reducer.push_ops_chunk_json(&clear_patch).unwrap(), 1);
+        let snap2 = reducer.to_snapshot();
+        assert_eq!(snap2.cards[0].sibling_group_id, None);
+        assert_eq!(snap2.cards[0].cloze_index, None);
+
+        // Explicit values are sanitized identically to CardCreate (trimmed non-empty & >= 1).
+        reducer
+            .apply_op(
+                Some(5),
+                &SyncOp::CardContentPatch {
+                    id: "c1".into(),
+                    front: "{{c2::Two}}".into(),
+                    back: "A".into(),
+                    tags: vec![],
+                    sibling_group_id: Some(Some("  grp-2  ".into())),
+                    cloze_index: Some(Some(2)),
+                    hlc: hlc(1004, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        let snap3 = reducer.to_snapshot();
+        assert_eq!(snap3.cards[0].sibling_group_id.as_deref(), Some("grp-2"));
+        assert_eq!(snap3.cards[0].cloze_index, Some(2));
+
+        reducer
+            .apply_op(
+                Some(6),
+                &SyncOp::CardContentPatch {
+                    id: "c1".into(),
+                    front: "Bad meta".into(),
+                    back: "A".into(),
+                    tags: vec![],
+                    sibling_group_id: Some(Some("   ".into())),
+                    cloze_index: Some(Some(0)),
+                    hlc: hlc(1005, 0, "dev00001"),
+                },
+            )
+            .unwrap();
+        let snap4 = reducer.to_snapshot();
+        assert_eq!(snap4.cards[0].sibling_group_id, None);
+        assert_eq!(snap4.cards[0].cloze_index, None);
     }
 }

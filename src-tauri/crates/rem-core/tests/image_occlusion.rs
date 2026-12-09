@@ -1,11 +1,12 @@
 use std::io::Write;
 
 use rem_core::{
-    extract_occlusion_indices, has_image_occlusion, parse_occlusion_blocks, parse_occlusion_json,
-    serialize_occlusion_block, strip_occlusion_markup, Collection, DeckPatch, DeckSettings,
-    DraftDecision, DraftResolution, Grade, NewCardInput, NewDraftInput, OcclusionBlock,
-    OcclusionMask, OcclusionMode, OcclusionShapeType, ProposalMetadata, ProposalMode,
-    StudyGradeOutcome, StudyRequest, StudySession,
+    compose_occlusion_document, extract_occlusion_indices, has_image_occlusion,
+    parse_occlusion_blocks, parse_occlusion_json, serialize_occlusion_block,
+    strip_occlusion_markup, Collection, DeckPatch, DeckSettings, DraftDecision, DraftResolution,
+    Grade, NewCardInput, NewDraftInput, OcclusionBlock, OcclusionMask, OcclusionMode,
+    OcclusionShapeType, ProposalMetadata, ProposalMode, StudyGradeOutcome, StudyRequest,
+    StudySession,
 };
 use rusqlite::{params, Connection};
 use tempfile::{NamedTempFile, TempDir};
@@ -454,4 +455,46 @@ fn adversarial_review_regressions_draft_siblings_reactivation_lossy_masks_and_fe
     )
     .unwrap();
     assert!(!col.get_card(&card1.id).unwrap().unwrap().suspended);
+}
+
+#[test]
+fn compose_occlusion_document_sanitizes_indented_fence_headers() {
+    let block = OcclusionBlock {
+        v: 1,
+        image: format!("asset:{}", "0".repeat(64)),
+        mode: OcclusionMode::HideAll,
+        alt: None,
+        masks: vec![OcclusionMask {
+            id: 1,
+            shape_type: OcclusionShapeType::Rect,
+            x: 0.0,
+            y: 0.0,
+            w: 0.1,
+            h: 0.1,
+            label: None,
+        }],
+    };
+
+    for header in [
+        "    ```rust",
+        "    ~~~",
+        "\n    ```rust\nlet x = 1;",
+        "\t~~~",
+    ] {
+        let composed = compose_occlusion_document(header, &block, "").unwrap();
+        let spans = parse_occlusion_blocks(&composed);
+        assert_eq!(
+            spans.len(),
+            1,
+            "composed document swallowed its rem-occlusion block for header {header:?}:\n{composed}"
+        );
+        assert_eq!(spans[0].block.masks.len(), 1);
+        assert_eq!(spans[0].block.alt, None);
+    }
+
+    // Indented code line after a real title line does not open a fence and keeps derived alt.
+    let titled = compose_occlusion_document("Diagram\n    ```rust", &block, "").unwrap();
+    let titled_spans = parse_occlusion_blocks(&titled);
+    assert_eq!(titled_spans.len(), 1);
+    assert_eq!(titled_spans[0].block.alt.as_deref(), Some("Diagram"));
 }

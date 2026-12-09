@@ -524,3 +524,131 @@ fn parse_backup_json_rejects_malformed_envelopes_duplicate_decks_and_bad_schedul
         );
     }
 }
+
+#[test]
+fn backup_empty_fsrs_weights_is_leniently_dropped_and_imports_cleanly() {
+    let now = 1_760_000_000_000;
+    let json = serde_json::json!({
+        "format": "rem-backup",
+        "version": 1,
+        "decks": [{
+            "name": "Edge::Deck",
+            "createdAt": now - 5_000,
+            "settings": {
+                "fsrsWeights": []
+            },
+            "cards": [{
+                "front": "Question",
+                "back": "Answer",
+                "tags": [],
+                "createdAt": now - 4_000,
+                "updatedAt": now - 3_000,
+                "scheduling": {
+                    "kind": "fsrs",
+                    "due": now,
+                    "stability": 2.5,
+                    "difficulty": 5.0,
+                    "reps": 1,
+                    "lapses": 0,
+                    "state": 2,
+                    "step": 0,
+                    "lastReview": now - 1_000
+                }
+            }]
+        }]
+    })
+    .to_string();
+
+    let (_dir, col) = open_temp_collection();
+    let parsed = parse_backup_json(&json, now).expect("parse_backup_json succeeds");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(
+        parsed[0].settings.fsrs_weights, None,
+        "empty fsrsWeights must be leniently dropped to None"
+    );
+
+    let preview = col
+        .preview_backup_json(&json, now)
+        .expect("preview_backup_json succeeds");
+    assert_eq!(preview.total_cards, 1);
+
+    let imported = col
+        .import_backup_json(&json, now)
+        .expect("import_backup_json must succeed when preview_backup_json succeeds");
+    assert_eq!(imported.added, vec!["Edge::Deck".to_owned()]);
+}
+
+#[test]
+fn export_backup_disambiguates_duplicate_deck_names_and_preserves_hierarchy() {
+    let now = 1_760_000_000_000;
+    let (_src_dir, src) = open_temp_collection();
+
+    // Create duplicate root decks, a colliding "CS (2)" deck, a child under "CS", and a duplicate child.
+    let cs_1 = src.create_deck("CS", now).unwrap();
+    let cs_2 = src.create_deck("CS", now + 1).unwrap();
+    let cs_3 = src.create_deck("CS", now + 2).unwrap();
+    let cs_named_2 = src.create_deck("CS (2)", now + 3).unwrap();
+    let cs_rust_1 = src.create_deck("CS::Rust", now + 4).unwrap();
+    let cs_rust_2 = src.create_deck("CS::Rust", now + 5).unwrap();
+
+    src.create_card(&cs_1.id, "Q cs1", "A1", vec![], now + 10)
+        .unwrap();
+    src.create_card(&cs_2.id, "Q cs2", "A2", vec![], now + 11)
+        .unwrap();
+    src.create_card(&cs_3.id, "Q cs3", "A3", vec![], now + 12)
+        .unwrap();
+    src.create_card(&cs_named_2.id, "Q cs_named_2", "A4", vec![], now + 13)
+        .unwrap();
+    src.create_card(&cs_rust_1.id, "Q rust1", "A5", vec![], now + 14)
+        .unwrap();
+    src.create_card(&cs_rust_2.id, "Q rust2", "A6", vec![], now + 15)
+        .unwrap();
+
+    let exported = src.export_backup_json(now + 20).unwrap();
+    let parsed = parse_backup_json(&exported, now + 30)
+        .expect("exported backup with duplicate deck names must be parseable");
+
+    let exported_names: Vec<&str> = parsed.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(
+        exported_names,
+        vec![
+            "CS",
+            "CS (3)",
+            "CS (4)",
+            "CS (2)",
+            "CS::Rust",
+            "CS::Rust (2)",
+        ]
+    );
+
+    let (_dst_dir, dst) = open_temp_collection();
+    let preview = dst
+        .preview_backup_json(&exported, now + 30)
+        .expect("preview_backup_json succeeds");
+    assert_eq!(preview.total_cards, 6);
+    assert_eq!(preview.added.len(), 6);
+
+    dst.import_backup_json(&exported, now + 30)
+        .expect("exported backup must be restorable via import_backup_json");
+
+    let imported_decks = dst.list_decks().unwrap();
+    assert_eq!(imported_decks.len(), 6);
+
+    // Every deck kept its exact card and "CS::Rust" remained a child of the first "CS".
+    for (expected_name, expected_front) in [
+        ("CS", "Q cs1"),
+        ("CS (3)", "Q cs2"),
+        ("CS (4)", "Q cs3"),
+        ("CS (2)", "Q cs_named_2"),
+        ("CS::Rust", "Q rust1"),
+        ("CS::Rust (2)", "Q rust2"),
+    ] {
+        let deck = imported_decks
+            .iter()
+            .find(|d| d.name == expected_name)
+            .unwrap_or_else(|| panic!("missing imported deck {expected_name}"));
+        let cards = dst.list_cards(&deck.id).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].front, expected_front);
+    }
+}

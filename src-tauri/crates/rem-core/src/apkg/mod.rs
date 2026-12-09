@@ -407,10 +407,24 @@ fn parse_apkg_reader<R: Read + Seek>(
         });
     }
 
+    let mut kept_asset_hashes: HashSet<String> = HashSet::new();
+    for deck in &decks {
+        for card in &deck.cards {
+            kept_asset_hashes.extend(rem_sync_reduce::asset_refs(&card.front));
+            kept_asset_hashes.extend(rem_sync_reduce::asset_refs(&card.back));
+        }
+    }
+    media_loader
+        .loaded_assets
+        .retain(|hash, _| kept_asset_hashes.contains(hash));
+    media_loader
+        .preview_hashes
+        .retain(|hash| kept_asset_hashes.contains(hash));
+
     let referenced_media_count = if load_media {
         media_loader.loaded_assets.len() as u32
     } else {
-        media_loader.referenced_keys.len() as u32
+        media_loader.preview_hashes.len() as u32
     };
     Ok(ParsedApkg {
         decks,
@@ -422,20 +436,35 @@ fn parse_apkg_reader<R: Read + Seek>(
     })
 }
 
+fn has_adjacent_colon_segment(normalized: &str) -> bool {
+    if !normalized.contains("::") {
+        return false;
+    }
+    let parts: Vec<&str> = normalized.split("::").collect();
+    parts.iter().enumerate().any(|(i, seg)| {
+        seg.is_empty()
+            || (i > 0 && seg.starts_with(':'))
+            || (i + 1 < parts.len() && seg.ends_with(':'))
+    })
+}
+
 fn sanitize_anki_deck_name(raw: &str) -> String {
     let cleaned = raw.replace('\x1f', "::");
     if let Ok(normalized) = normalize_deck_name(&cleaned) {
-        return normalized;
+        if !has_adjacent_colon_segment(&normalized) {
+            return normalized;
+        }
     }
     let parts: Vec<&str> = cleaned
         .split("::")
-        .map(str::trim)
+        .map(|part| part.trim_matches(|c: char| c.is_whitespace() || c == ':'))
         .filter(|s| !s.is_empty())
         .collect();
     if parts.is_empty() {
         "Imported Anki".to_owned()
     } else {
-        parts.join("::")
+        let joined = parts.join("::");
+        normalize_deck_name(&joined).unwrap_or_else(|_| "Imported Anki".to_owned())
     }
 }
 

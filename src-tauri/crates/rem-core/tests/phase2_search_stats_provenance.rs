@@ -1054,6 +1054,8 @@ fn leech_hlc_commutes_and_content_patch_never_resurrects_undone_leech_tag() {
             front: "Q edited".into(),
             back: "A edited".into(),
             tags: vec!["leech".into(), "u2".into()],
+            sibling_group_id: None,
+            cloze_index: None,
             hlc: format!("{:013}-0001-devleg01", NOW + 200),
         },
     });
@@ -1132,4 +1134,77 @@ fn leech_hlc_commutes_and_content_patch_never_resurrects_undone_leech_tag() {
     assert!(card_b.tags.iter().any(|t| t == "leech"));
     assert!(card_c.tags.iter().any(|t| t == "leech"));
     assert_eq!(card_b.scheduling, card_c.scheduling);
+}
+
+#[test]
+fn cloze_unmatched_backticks_do_not_cross_paragraph_or_fence_breaks() {
+    use rem_core::cloze::{has_cloze_deletions, parse_cloze_spans};
+
+    for sep in ["\n\n", "\r\n\r\n", "\r\r", "\n   \t \n"] {
+        let doc = format!("First paragraph ` intro{sep}Second paragraph {{{{c1::answer}}}} tail `");
+        let spans = parse_cloze_spans(&doc);
+        assert!(
+            has_cloze_deletions(&doc) && spans.len() == 1 && spans[0].answer == "answer",
+            "unmatched backtick crossed paragraph break {sep:?}: spans={spans:?}"
+        );
+    }
+
+    // Stray backtick before a fenced block cannot pair with a backtick after it.
+    let across_fence =
+        "Intro ` {{c1::before}}\n```\n{{c2::inside_fence}}\n```\nAfter {{c3::after}} `";
+    let spans = parse_cloze_spans(across_fence);
+    let answers: Vec<&str> = spans.iter().map(|s| s.answer.as_str()).collect();
+    assert_eq!(answers, vec!["before", "after"]);
+
+    // Multi-line inline code within the SAME paragraph still protects clozes inside it.
+    let same_para = "`line one\n{{c1::ignored}}` and {{c2::active}}";
+    let same_spans = parse_cloze_spans(same_para);
+    assert_eq!(same_spans.len(), 1);
+    assert_eq!(same_spans[0].index, 2);
+    assert_eq!(same_spans[0].answer, "active");
+}
+
+#[test]
+fn cloze_and_search_respect_bare_cr_fenced_code_blocks() {
+    use rem_core::cloze::{has_cloze_deletions, parse_cloze_spans};
+
+    let closed_tilde = "Title\r~~~\r{{c1::{隠|かく}す}}\r~~~";
+    assert!(
+        !has_cloze_deletions(closed_tilde),
+        "bare-CR closed ~~~ fence must suppress cloze parsing"
+    );
+
+    let unclosed_backtick = "Title\r```\r{{c1::{隠|かく}す}}";
+    assert!(
+        !has_cloze_deletions(unclosed_backtick),
+        "bare-CR unclosed ``` fence must suppress cloze parsing"
+    );
+
+    let after_closed_cr_fence = "Title\r~~~\r{{c1::ignored}}\r~~~\rOutside {{c2::active}}";
+    let spans = parse_cloze_spans(after_closed_cr_fence);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].index, 2);
+    assert_eq!(spans[0].answer, "active");
+
+    let temp = tempdir().unwrap();
+    let col = Collection::open(temp.path().join("bare_cr_search.sqlite3")).unwrap();
+    let deck = col.create_deck("Deck", NOW).unwrap();
+    col.create_card(
+        &deck.id,
+        "Title\r~~~\r{{c1::{隠|かく}す}}\r~~~\rOutside {答|こた}え",
+        "back",
+        vec![],
+        NOW + 1,
+    )
+    .unwrap();
+
+    // Furigana inside the bare-CR fenced block must NOT expand to base text "隠す".
+    let hidden_hits = col.search_cards("隠す", None, 10).unwrap();
+    assert!(
+        hidden_hits.is_empty(),
+        "search_cards expanded furigana inside bare-CR fenced block: {hidden_hits:?}"
+    );
+    // Furigana outside the bare-CR fenced block MUST still be searchable by base and reading.
+    assert_eq!(col.search_cards("答え", None, 10).unwrap().len(), 1);
+    assert_eq!(col.search_cards("こたえ", None, 10).unwrap().len(), 1);
 }

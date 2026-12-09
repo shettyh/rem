@@ -5,8 +5,9 @@ export const COLLAPSED_DECKS_EVENT = 'rem:collapsed-decks-changed'
 
 /**
  * Normalize a deck name (including `Parent::Child` nested paths).
- * Rejects blank names and empty `::` segments (such as `::Child`, `Parent::`, or `A::::B`)
- * to stay strictly consistent with Rust `rem_core::deck_tree::normalize_deck_name`.
+ * Rejects blank names, empty `::` segments (such as `::Child`, `Parent::`, or `A::::B`),
+ * and boundary `:` characters adjacent to `::` (such as `Notes:: : ::Sub`, `A:::B`, `A: ::B`,
+ * or `A:: :B`) to stay strictly consistent with Rust `rem_core::deck_tree::normalize_deck_name`.
  */
 export function normalizeDeckName(raw: string): string {
   const trimmed = raw.trim()
@@ -14,11 +15,15 @@ export function normalizeDeckName(raw: string): string {
     throw new Error('deck name must not be blank')
   }
   if (!trimmed.includes(DECK_SEPARATOR)) return trimmed
+  const parts = trimmed.split(DECK_SEPARATOR)
   const segments: string[] = []
-  for (const part of trimmed.split(DECK_SEPARATOR)) {
-    const seg = part.trim()
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i].trim()
     if (!seg) {
       throw new Error("deck name must not contain empty '::' segments")
+    }
+    if ((i > 0 && seg.startsWith(':')) || (i + 1 < parts.length && seg.endsWith(':'))) {
+      throw new Error("deck name segments adjacent to '::' must not start or end with ':'")
     }
     segments.push(seg)
   }

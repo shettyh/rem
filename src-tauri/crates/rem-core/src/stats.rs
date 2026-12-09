@@ -151,10 +151,17 @@ impl Collection {
             cards_by_deck.entry(&card.deck_id).or_default().push(card);
         }
 
+        struct DeckDueCandidates<'a> {
+            bury_related: bool,
+            review_slots: u32,
+            new_slots: u32,
+            learning: Vec<&'a CardStatRow>,
+            reviews: Vec<&'a CardStatRow>,
+            new: Vec<&'a CardStatRow>,
+        }
+
         let mut deck_summaries = Vec::with_capacity(decks.len());
-        let mut total_due: u32 = 0;
-        let mut new_due: u32 = 0;
-        let mut review_due: u32 = 0;
+        let mut deck_candidates = Vec::with_capacity(decks.len());
 
         for deck in &decks {
             let cards = cards_by_deck
@@ -167,7 +174,7 @@ impl Collection {
 
             let mut active_total: u32 = 0;
             let mut mastered: u32 = 0;
-            let mut raw_learning_due: u32 = 0;
+            let mut due_learning: Vec<&CardStatRow> = Vec::new();
             let mut due_reviews: Vec<&CardStatRow> = Vec::new();
             let mut due_new: Vec<&CardStatRow> = Vec::new();
             let mut seen_groups: HashSet<&str> = HashSet::new();
@@ -190,7 +197,7 @@ impl Collection {
                 if !buried_today && card.scheduling.due <= now_ms {
                     match card.scheduling.card_state() {
                         Some(FsrsCardState::Learning | FsrsCardState::Relearning) => {
-                            raw_learning_due += 1;
+                            due_learning.push(card);
                             if deck.settings.bury_related {
                                 if let Some(group) = card.sibling_group_id.as_deref() {
                                     seen_groups.insert(group);
@@ -204,11 +211,14 @@ impl Collection {
                 }
             }
 
+            due_reviews.sort_by_key(|card| card.scheduling.due);
+
             // Share `seen_groups` from Learning/Relearning -> Review -> New so a mixed-state
             // sibling group (e.g., one Review sibling + one New sibling) is counted once when
             // `bury_related` is enabled (matching StudySession's Review-before-New bury order).
+            let raw_learning_due = due_learning.len() as u32;
             let mut capped_review_due: u32 = 0;
-            for card in due_reviews {
+            for card in &due_reviews {
                 if capped_review_due >= review_slots {
                     break;
                 }
@@ -223,7 +233,7 @@ impl Collection {
             }
 
             let mut deck_new_due: u32 = 0;
-            for card in due_new {
+            for card in &due_new {
                 if deck_new_due >= new_slots {
                     break;
                 }
@@ -239,10 +249,6 @@ impl Collection {
 
             let deck_review_due = capped_review_due + raw_learning_due;
             let deck_total_due = deck_new_due + deck_review_due;
-
-            total_due += deck_total_due;
-            new_due += deck_new_due;
-            review_due += deck_review_due;
 
             let mastered_ratio = if active_total > 0 {
                 f64::from(mastered) / f64::from(active_total)
@@ -261,7 +267,68 @@ impl Collection {
                 mastered_ratio,
                 desired_retention: deck.settings.desired_retention,
             });
+            deck_candidates.push(DeckDueCandidates {
+                bury_related: deck.settings.bury_related,
+                review_slots,
+                new_slots,
+                learning: due_learning,
+                reviews: due_reviews,
+                new: due_new,
+            });
         }
+
+        // Compute global totals across all decks using a shared `global_seen_groups` in
+        // Learning/Relearning -> Review -> New priority so cross-deck siblings are not
+        // double-counted when a candidate sibling's deck has `bury_related = true`.
+        let mut global_seen_groups: HashSet<&str> = HashSet::new();
+        let mut global_learning_due: u32 = 0;
+        for deck in &deck_candidates {
+            global_learning_due += deck.learning.len() as u32;
+            for card in &deck.learning {
+                if let Some(group) = card.sibling_group_id.as_deref() {
+                    global_seen_groups.insert(group);
+                }
+            }
+        }
+
+        let mut global_capped_review_due: u32 = 0;
+        for deck in &deck_candidates {
+            let mut deck_used: u32 = 0;
+            for card in &deck.reviews {
+                if deck_used >= deck.review_slots {
+                    break;
+                }
+                if let Some(group) = card.sibling_group_id.as_deref() {
+                    if deck.bury_related && global_seen_groups.contains(group) {
+                        continue;
+                    }
+                    global_seen_groups.insert(group);
+                }
+                deck_used += 1;
+                global_capped_review_due += 1;
+            }
+        }
+
+        let mut new_due: u32 = 0;
+        for deck in &deck_candidates {
+            let mut deck_used: u32 = 0;
+            for card in &deck.new {
+                if deck_used >= deck.new_slots {
+                    break;
+                }
+                if let Some(group) = card.sibling_group_id.as_deref() {
+                    if deck.bury_related && global_seen_groups.contains(group) {
+                        continue;
+                    }
+                    global_seen_groups.insert(group);
+                }
+                deck_used += 1;
+                new_due += 1;
+            }
+        }
+
+        let review_due = global_capped_review_due + global_learning_due;
+        let total_due = new_due + review_due;
 
         let mut reviewed_today: u32 = 0;
         let mut passed_today: u32 = 0;
@@ -315,7 +382,11 @@ impl Collection {
     ) -> Result<CollectionStats, CollectionError> {
         let range_days = range_days.clamp(1, 365);
         let today_date = local_date(now_ms)?;
-        let start_date = today_date - Duration::days(i64::from(range_days) - 1);
+        let start_date = today_date
+            .checked_sub_signed(Duration::days(i64::from(range_days) - 1))
+            .ok_or_else(|| {
+                CollectionError::InvalidInput("timestamp is outside the supported range".into())
+            })?;
 
         let (all_decks, card_rows, log_rows) = {
             let mut connection = self
@@ -342,7 +413,12 @@ impl Collection {
         let mut all_dates = HashSet::new();
         let mut day_counts: BTreeMap<NaiveDate, u32> = BTreeMap::new();
         for offset in 0..range_days {
-            day_counts.insert(start_date + Duration::days(i64::from(offset)), 0);
+            let day = start_date
+                .checked_add_signed(Duration::days(i64::from(offset)))
+                .ok_or_else(|| {
+                    CollectionError::InvalidInput("timestamp is outside the supported range".into())
+                })?;
+            day_counts.insert(day, 0);
         }
 
         let mut history_count: u32 = 0;
@@ -453,18 +529,19 @@ impl Collection {
             })
             .collect();
 
-        let upcoming_7d = forecast_counts
-            .into_iter()
-            .enumerate()
-            .map(|(offset, count)| {
-                let day = today_date + Duration::days(offset as i64);
-                ForecastDay {
-                    day: day.format("%Y-%m-%d").to_string(),
-                    timestamp_ms: local_midnight_ms(day),
-                    count,
-                }
-            })
-            .collect();
+        let mut upcoming_7d = Vec::with_capacity(forecast_counts.len());
+        for (offset, count) in forecast_counts.into_iter().enumerate() {
+            let day = today_date
+                .checked_add_signed(Duration::days(offset as i64))
+                .ok_or_else(|| {
+                    CollectionError::InvalidInput("timestamp is outside the supported range".into())
+                })?;
+            upcoming_7d.push(ForecastDay {
+                day: day.format("%Y-%m-%d").to_string(),
+                timestamp_ms: local_midnight_ms(day),
+                count,
+            });
+        }
 
         Ok(CollectionStats {
             history_count,
@@ -503,8 +580,11 @@ fn load_daily_stats_for_day(
 }
 
 fn load_card_stat_rows(connection: &Connection) -> rusqlite::Result<Vec<CardStatRow>> {
-    let mut stmt = connection
-        .prepare("SELECT id, deck_id, suspended, scheduling_json, sibling_group_id FROM cards")?;
+    let mut stmt = connection.prepare(
+        "SELECT id, deck_id, suspended, scheduling_json, sibling_group_id
+         FROM cards
+         ORDER BY due, rowid",
+    )?;
     let rows = stmt
         .query_map([], |row| {
             let scheduling_json: String = row.get(3)?;
@@ -561,15 +641,22 @@ fn load_log_stat_rows(connection: &Connection) -> rusqlite::Result<Vec<LogStatRo
 fn compute_streak(active_dates: &HashSet<NaiveDate>, today: NaiveDate) -> u32 {
     let mut cursor = if active_dates.contains(&today) {
         today
-    } else if active_dates.contains(&(today - Duration::days(1))) {
-        today - Duration::days(1)
+    } else if let Some(yesterday) = today.checked_sub_signed(Duration::days(1)) {
+        if active_dates.contains(&yesterday) {
+            yesterday
+        } else {
+            return 0;
+        }
     } else {
         return 0;
     };
     let mut streak = 0;
     while active_dates.contains(&cursor) {
         streak += 1;
-        cursor -= Duration::days(1);
+        let Some(prev) = cursor.checked_sub_signed(Duration::days(1)) else {
+            break;
+        };
+        cursor = prev;
     }
     streak
 }

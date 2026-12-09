@@ -205,7 +205,7 @@ pub fn compose_occlusion_document(
     block: &OcclusionBlock,
     footer: &str,
 ) -> Result<String, serde_json::Error> {
-    let sanitized_header = sanitize_header_before_occlusion(header);
+    let sanitized_header = sanitize_header_before_occlusion(header.trim());
     let trimmed_header = sanitized_header.trim();
     let trimmed_footer = footer.trim();
     let explicit_alt = block
@@ -370,7 +370,7 @@ pub fn serialize_occlusion_block(block: &OcclusionBlock) -> Result<String, serde
     Ok(format!("```{OCCLUSION_FENCE_LANG}\n{json}\n```"))
 }
 
-fn next_line_span(bytes: &[u8], pos: usize) -> (usize, usize) {
+pub(crate) fn next_line_span(bytes: &[u8], pos: usize) -> (usize, usize) {
     let len = bytes.len();
     let mut end = pos;
     while end < len && bytes[end] != b'\n' && bytes[end] != b'\r' {

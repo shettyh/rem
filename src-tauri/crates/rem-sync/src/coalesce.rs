@@ -66,40 +66,35 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
     for op in pending {
         let OutboxOp { op_id, payload, .. } = op;
         match &payload {
-            SyncOp::DeckUpsert { id, hlc, .. } => {
+            SyncOp::DeckUpsert { id, icon, hlc, .. } => {
+                let mut update_idx = true;
                 if let Some(&prev_idx) = deck_upsert_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_mut() {
                         if hlc.as_str() > prev.payload.hlc() {
-                            // If a later DeckUpsert omits `icon` (`None`, e.g. from a legacy payload),
-                            // carry forward an explicit `Some(...)` icon from the superseded op so
-                            // folding never drops an earlier icon set or clear.
-                            let preserved_icon = match (&prev.payload, &payload) {
-                                (
-                                    SyncOp::DeckUpsert {
-                                        icon: Some(prev_icon),
-                                        ..
-                                    },
-                                    SyncOp::DeckUpsert { icon: None, .. },
-                                ) => Some(prev_icon.clone()),
-                                _ => None,
-                            };
-                            let mut next_payload = payload;
-                            if let Some(prev_icon) = preserved_icon {
-                                if let SyncOp::DeckUpsert { icon, .. } = &mut next_payload {
-                                    *icon = Some(prev_icon);
-                                }
+                            // Never fold an explicit-icon op (`Some(_)`) into a later op that
+                            // omits `icon` (`None`): dropping it loses the icon, and promoting
+                            // it onto the later HLC would resurrect the old icon over an
+                            // intervening peer op with `prev.hlc < peer.hlc < later.hlc`.
+                            let prev_has_explicit_icon =
+                                matches!(&prev.payload, SyncOp::DeckUpsert { icon: Some(_), .. });
+                            if !(prev_has_explicit_icon && icon.is_none()) {
+                                // Update in place at `prev_idx` so the deck still precedes any
+                                // `CardCreate` referencing this deck in the same batch.
+                                prev.folded_op_ids.push(op_id.clone());
+                                prev.op_id = op_id;
+                                prev.payload = payload;
+                                continue;
                             }
-                            // Update in place at `prev_idx` so the deck still precedes any
-                            // `CardCreate` referencing this deck in the same batch.
-                            prev.folded_op_ids.push(op_id.clone());
-                            prev.op_id = op_id;
-                            prev.payload = next_payload;
-                            continue;
+                        } else {
+                            // Never overwrite a higher-HLC tracked slot with a lower/equal-HLC op.
+                            update_idx = false;
                         }
                     }
                 }
                 let idx = slots.len();
-                deck_upsert_idx.insert(id.clone(), idx);
+                if update_idx {
+                    deck_upsert_idx.insert(id.clone(), idx);
+                }
                 slots.push(Some(Slot {
                     folded_op_ids: vec![op_id.clone()],
                     op_id,
@@ -125,19 +120,42 @@ pub fn coalesce_outbox_batch(pending: Vec<OutboxOp>) -> CoalescedBatch {
                     payload,
                 }));
             }
-            SyncOp::CardContentPatch { id, hlc, .. } => {
+            SyncOp::CardContentPatch {
+                id,
+                sibling_group_id,
+                cloze_index,
+                hlc,
+                ..
+            } => {
                 let mut folded = Vec::new();
+                let mut update_idx = true;
                 if let Some(&prev_idx) = card_content_idx.get(id) {
                     if let Some(prev) = slots[prev_idx].as_ref() {
                         if hlc.as_str() > prev.payload.hlc() {
-                            let prev = slots[prev_idx].take().expect("checked above");
-                            folded.extend(prev.folded_op_ids);
+                            let (prev_has_sibling, prev_has_cloze) = match &prev.payload {
+                                SyncOp::CardContentPatch {
+                                    sibling_group_id,
+                                    cloze_index,
+                                    ..
+                                } => (sibling_group_id.is_some(), cloze_index.is_some()),
+                                _ => (false, false),
+                            };
+                            let drops_tristate = (prev_has_sibling && sibling_group_id.is_none())
+                                || (prev_has_cloze && cloze_index.is_none());
+                            if !drops_tristate {
+                                let prev = slots[prev_idx].take().expect("checked above");
+                                folded.extend(prev.folded_op_ids);
+                            }
+                        } else {
+                            update_idx = false;
                         }
                     }
                 }
                 folded.push(op_id.clone());
                 let idx = slots.len();
-                card_content_idx.insert(id.clone(), idx);
+                if update_idx {
+                    card_content_idx.insert(id.clone(), idx);
+                }
                 slots.push(Some(Slot {
                     op_id,
                     payload,
@@ -377,7 +395,8 @@ mod tests {
             vec!["op-set", "op-update", "op-clear"]
         );
 
-        // 2. Explicit `Some(Some("🦀"))` followed by omitted `None` preserves `Some(Some("🦀"))`.
+        // 2. Explicit `Some(Some("🦀"))` followed by omitted `None` MUST NOT fold (both ops kept at
+        // their original HLCs so an intervening peer op is never overridden by promoted stale state).
         let preserved_set = coalesce_outbox_batch(vec![
             outbox(
                 1,
@@ -406,17 +425,27 @@ mod tests {
                 },
             ),
         ]);
-        assert_eq!(preserved_set.ops.len(), 1);
+        assert_eq!(preserved_set.ops.len(), 2);
+        assert_eq!(preserved_set.ops[0].op_id, "op-icon");
         assert!(matches!(
             &preserved_set.ops[0].payload,
             SyncOp::DeckUpsert {
                 name,
                 icon: Some(Some(icon)),
                 ..
-            } if name == "Rust Renamed" && icon == "🦀"
+            } if name == "Rust" && icon == "🦀"
+        ));
+        assert_eq!(preserved_set.ops[1].op_id, "op-omit");
+        assert!(matches!(
+            &preserved_set.ops[1].payload,
+            SyncOp::DeckUpsert {
+                name,
+                icon: None,
+                ..
+            } if name == "Rust Renamed"
         ));
 
-        // 3. Explicit clear `Some(None)` followed by omitted `None` preserves `Some(None)`.
+        // 3. Explicit clear `Some(None)` followed by omitted `None` MUST NOT fold either.
         let preserved_clear = coalesce_outbox_batch(vec![
             outbox(
                 1,
@@ -445,12 +474,22 @@ mod tests {
                 },
             ),
         ]);
-        assert_eq!(preserved_clear.ops.len(), 1);
+        assert_eq!(preserved_clear.ops.len(), 2);
+        assert_eq!(preserved_clear.ops[0].op_id, "op-clear");
         assert!(matches!(
             &preserved_clear.ops[0].payload,
             SyncOp::DeckUpsert {
                 name,
                 icon: Some(None),
+                ..
+            } if name == "Rust"
+        ));
+        assert_eq!(preserved_clear.ops[1].op_id, "op-omit");
+        assert!(matches!(
+            &preserved_clear.ops[1].payload,
+            SyncOp::DeckUpsert {
+                name,
+                icon: None,
                 ..
             } if name == "Rust Renamed"
         ));
@@ -476,6 +515,8 @@ mod tests {
                     front: "v1".into(),
                     back: "b1".into(),
                     tags: vec![],
+                    sibling_group_id: Some(None),
+                    cloze_index: Some(None),
                     hlc: hlc(1000, 0),
                 },
             ),
@@ -487,6 +528,8 @@ mod tests {
                     front: "v2".into(),
                     back: "b2".into(),
                     tags: vec!["tag".into()],
+                    sibling_group_id: Some(None),
+                    cloze_index: Some(None),
                     hlc: hlc(1001, 0),
                 },
             ),
