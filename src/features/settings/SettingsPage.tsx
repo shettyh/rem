@@ -11,6 +11,7 @@ import {
   type OAuthProvider,
   type SignInOutcome,
   type SyncMode,
+  type SyncStatus,
 } from '../../data/SyncClient'
 import { useStorageQuery } from '../../data/useStorageQuery'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
@@ -148,6 +149,12 @@ function describeEntitlementBadge(
   }
 }
 
+function isStatusSyncPaused(status: SyncStatus | null | undefined): boolean {
+  if (!status) return false
+  if (status.entitlement) return !status.entitlement.syncEnabled
+  return Boolean(status.subscriptionRequired)
+}
+
 type AccountMismatchInfo = Extract<SignInOutcome, { status: 'accountMismatch' }>
 
 export function SettingsPage() {
@@ -187,6 +194,8 @@ export function SettingsPage() {
   const [devToken, setDevToken] = useState('')
   const [syncMessage, setSyncMessage] = useState<string | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
+  const [showReauthError, setShowReauthError] = useState(false)
+  const [retryingSession, setRetryingSession] = useState(false)
   const [mismatch, setMismatch] = useState<AccountMismatchInfo | null>(null)
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false)
   const [awaitingCheckoutReturn, setAwaitingCheckoutReturn] = useState(false)
@@ -338,6 +347,7 @@ export function SettingsPage() {
       return
     }
     setSyncError(null)
+    setShowReauthError(false)
     setSyncMessage(null)
     try {
       const outcome = await sync.signInOAuth(trimmed, provider)
@@ -392,6 +402,7 @@ export function SettingsPage() {
 
   async function handleSyncNow() {
     setSyncError(null)
+    setShowReauthError(false)
     setSyncMessage(null)
     try {
       await sync.syncNow()
@@ -401,15 +412,39 @@ export function SettingsPage() {
     }
   }
 
+  async function handleRetrySession() {
+    setSyncError(null)
+    setShowReauthError(false)
+    setSyncMessage(null)
+    setRetryingSession(true)
+    try {
+      const refreshed = await sync.refreshAccount()
+      if (!refreshed.needsReauth && !isStatusSyncPaused(refreshed)) {
+        await sync.syncNow()
+        setSyncMessage('Session restored. Collection is up to date.')
+      } else if (!refreshed.needsReauth) {
+        setSyncMessage('Session restored.')
+      } else {
+        setShowReauthError(true)
+        setSyncError(
+          refreshed.lastError ?? 'Your cloud session is still expired. Sign in again to reconnect.',
+        )
+      }
+    } catch (err) {
+      setShowReauthError(true)
+      setSyncError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRetryingSession(false)
+    }
+  }
+
   async function handleCheckAccess() {
     setSyncError(null)
+    setShowReauthError(false)
     setSyncMessage(null)
     try {
       const refreshed = await sync.refreshAccount()
-      const enabled = refreshed.entitlement
-        ? refreshed.entitlement.syncEnabled
-        : !refreshed.subscriptionRequired
-      if (enabled) {
+      if (!isStatusSyncPaused(refreshed)) {
         await sync.syncNow()
         setSyncMessage('Access confirmed. Collection is up to date.')
       } else {
@@ -434,6 +469,7 @@ export function SettingsPage() {
 
   async function handleSignOut() {
     setSyncError(null)
+    setShowReauthError(false)
     setSyncMessage(null)
     try {
       await sync.signOut()
@@ -518,8 +554,14 @@ export function SettingsPage() {
   const entitlement = syncStatus?.entitlement ?? null
   const entState: EntitlementState =
     entitlement?.state ?? (syncStatus?.subscriptionRequired ? 'none' : 'self_hosted')
-  const isSyncPaused = entitlement ? !entitlement.syncEnabled : Boolean(syncStatus?.subscriptionRequired)
+  const isSyncPaused = isStatusSyncPaused(syncStatus)
   const needsReauth = isCloudConnected && Boolean(syncStatus?.needsReauth)
+  const visibleSyncError =
+    syncError && (showReauthError || !(needsReauth && syncError === syncStatus?.lastError))
+      ? syncError
+      : !isSyncPaused && !needsReauth
+        ? (syncStatus?.lastError ?? null)
+        : null
   const trialDays = entitlement?.trialDays ?? 30
   const priceDisplay = entitlement?.priceDisplay ?? '$5/year'
   const daysLeft = daysRemaining(entitlement?.expiresAt ?? null)
@@ -833,7 +875,11 @@ export function SettingsPage() {
                             }
                           >
                             <AppleMark />
-                            <span>{sync.busy ? 'Waiting for browser…' : 'Reconnect with Apple'}</span>
+                            <span>
+                              {sync.busy && !retryingSession
+                                ? 'Waiting for browser…'
+                                : 'Reconnect with Apple'}
+                            </span>
                           </button>
                         )}
                         {syncStatus.provider === 'google' && (
@@ -850,7 +896,9 @@ export function SettingsPage() {
                           >
                             <GoogleMark />
                             <span>
-                              {sync.busy ? 'Waiting for browser…' : 'Reconnect with Google'}
+                              {sync.busy && !retryingSession
+                                ? 'Waiting for browser…'
+                                : 'Reconnect with Google'}
                             </span>
                           </button>
                         )}
@@ -871,7 +919,9 @@ export function SettingsPage() {
                               >
                                 <AppleMark />
                                 <span>
-                                  {sync.busy ? 'Waiting for browser…' : 'Reconnect with Apple'}
+                                  {sync.busy && !retryingSession
+                                    ? 'Waiting for browser…'
+                                    : 'Reconnect with Apple'}
                                 </span>
                               </button>
                               <button
@@ -887,7 +937,9 @@ export function SettingsPage() {
                               >
                                 <GoogleMark />
                                 <span>
-                                  {sync.busy ? 'Waiting for browser…' : 'Reconnect with Google'}
+                                  {sync.busy && !retryingSession
+                                    ? 'Waiting for browser…'
+                                    : 'Reconnect with Google'}
                                 </span>
                               </button>
                             </>
@@ -902,6 +954,14 @@ export function SettingsPage() {
                             Sign out to update token
                           </button>
                         )}
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          type="button"
+                          disabled={sync.busy}
+                          onClick={() => void handleRetrySession()}
+                        >
+                          {retryingSession ? 'Retrying…' : 'Retry'}
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1041,14 +1101,11 @@ export function SettingsPage() {
               </>
             )}
 
-            {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
-              (!isSyncPaused && !needsReauth && syncStatus?.lastError) ||
-              syncMessage) && (
+            {(visibleSyncError || syncMessage) && (
               <div className="settings-feedback">
-                {((syncError && !(needsReauth && syncError === syncStatus?.lastError)) ||
-                  (!isSyncPaused && !needsReauth && syncStatus?.lastError)) && (
+                {visibleSyncError && (
                   <p className="settings-error" role="alert">
-                    {syncError ?? syncStatus?.lastError}
+                    {visibleSyncError}
                   </p>
                 )}
                 {syncMessage && (

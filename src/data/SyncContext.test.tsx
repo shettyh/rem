@@ -4,6 +4,7 @@ import { freshStorage } from '../test/seed'
 import { StorageProvider } from './StorageContext'
 import type { AuthProviders, SignInOutcome, SyncClient, SyncStatus } from './SyncClient'
 import {
+  FOCUS_SETTLE_DELAY_MS,
   PERIODIC_SYNC_FALLBACK_MS,
   PERIODIC_SYNC_POKE_CONNECTED_MS,
   SyncProvider,
@@ -213,9 +214,11 @@ describe('SyncContext periodic polling backoff', () => {
 
     await act(async () => {
       window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
       await vi.advanceTimersByTimeAsync(PERIODIC_SYNC_FALLBACK_MS * 2)
     })
     expect(syncNowSpy).toHaveBeenCalledTimes(0)
+    expect(client.refreshAccount).toHaveBeenCalledTimes(0)
 
     // Once reconnected (needsReauth cleared), periodic sync resumes normally.
     await act(async () => {
@@ -374,6 +377,82 @@ describe('SyncContext local writes, wake events, and explicit actions', () => {
     })
     expect(client.refreshAccount).toHaveBeenCalledTimes(2)
     expect(syncNowSpy).toHaveBeenCalledTimes(4)
+  })
+
+  it('waits for focus settle delay after wake, coalesces rapid focus events, and cancels on needsReauth or unmount', async () => {
+    const storage = freshStorage()
+    const { client, syncNowSpy, emitStatus } = makeFakeSyncClient({ pokeConnected: true })
+
+    const view = render(
+      <StorageProvider storage={storage}>
+        <SyncProvider client={client}>
+          <div />
+        </SyncProvider>
+      </StorageProvider>,
+    )
+
+    // Flush startup getStatus -> refreshAccount -> initial sync.
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    // Focus just before the 30s throttle expires must NOT schedule a delayed sync.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(FOCUS_SETTLE_DELAY_MS + 500)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    // Once past the 30s throttle, focus waits FOCUS_SETTLE_DELAY_MS and coalesces rapid re-focuses.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(FOCUS_SETTLE_DELAY_MS - 500)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    // Re-focusing resets the settle timer so only one sync runs after the final focus settles.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(FOCUS_SETTLE_DELAY_MS - 100)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(2)
+
+    // If needsReauth turns true while a focus settle timer is pending, the callback skips syncing.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(500)
+      emitStatus({
+        needsReauth: true,
+        activity: 'error',
+        lastError: 'Your cloud session expired. Sign in again to reconnect.',
+      })
+      await vi.advanceTimersByTimeAsync(FOCUS_SETTLE_DELAY_MS)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(2)
+
+    // Clear needsReauth, schedule a focus settle timer, then unmount before it fires -> cleaned up.
+    await act(async () => {
+      emitStatus({ needsReauth: false, activity: 'idle', lastError: null })
+      await vi.advanceTimersByTimeAsync(31_000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    view.unmount()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FOCUS_SETTLE_DELAY_MS + 500)
+    })
+    expect(syncNowSpy).toHaveBeenCalledTimes(2)
   })
 
   it('updates status on explicit auth actions, propagates syncNow errors, and guards useSync', async () => {

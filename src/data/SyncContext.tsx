@@ -20,6 +20,7 @@ import {
 
 const WRITE_DEBOUNCE_MS = 3_000
 const FOCUS_SYNC_THROTTLE_MS = 30_000
+export const FOCUS_SETTLE_DELAY_MS = 1_500
 const ONLINE_SETTLE_DELAY_MS = 1_500
 export const PERIODIC_SYNC_FALLBACK_MS = 5 * 60_000
 export const PERIODIC_SYNC_POKE_CONNECTED_MS = 30 * 60_000
@@ -175,7 +176,7 @@ export function SyncProvider({
   useEffect(() => {
     if (!autoSync || !client.supported) return
     let debounceTimer: number | null = null
-    let onlineTimer: number | null = null
+    let wakeTimer: number | null = null
 
     const scheduleLocalSync = () => {
       if (skipLocalNotifyRef.current) return
@@ -235,23 +236,47 @@ export function SyncProvider({
       void triggerSync(true)
     }
 
-    const onOnline = () => {
+    const scheduleWake = (delayMs: number) => {
       // Give the OS network stack a brief moment after wake before firing HTTP calls.
-      if (onlineTimer !== null) window.clearTimeout(onlineTimer)
-      onlineTimer = window.setTimeout(() => {
-        onlineTimer = null
+      if (wakeTimer !== null) window.clearTimeout(wakeTimer)
+      wakeTimer = window.setTimeout(() => {
+        wakeTimer = null
         onWake()
-      }, ONLINE_SETTLE_DELAY_MS)
+      }, delayMs)
     }
 
-    window.addEventListener('focus', onWake)
+    const onFocus = () => {
+      const current = statusRef.current
+      if (!current || current.mode !== 'cloud' || !current.signedIn || current.needsReauth) return
+      if (pendingBillingReturnRef.current) {
+        if (wakeTimer !== null) {
+          window.clearTimeout(wakeTimer)
+          wakeTimer = null
+        }
+        onWake()
+        return
+      }
+      const now = Date.now()
+      if (isSyncPaused(current)) {
+        if (now - lastFocusRefreshAtRef.current < FOCUS_SYNC_THROTTLE_MS) return
+      } else if (now - lastAutoSyncAtRef.current < FOCUS_SYNC_THROTTLE_MS) {
+        return
+      }
+      scheduleWake(FOCUS_SETTLE_DELAY_MS)
+    }
+
+    const onOnline = () => {
+      scheduleWake(ONLINE_SETTLE_DELAY_MS)
+    }
+
+    window.addEventListener('focus', onFocus)
     window.addEventListener('online', onOnline)
 
     return () => {
       unsubStorage()
       if (debounceTimer !== null) window.clearTimeout(debounceTimer)
-      if (onlineTimer !== null) window.clearTimeout(onlineTimer)
-      window.removeEventListener('focus', onWake)
+      if (wakeTimer !== null) window.clearTimeout(wakeTimer)
+      window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', onOnline)
     }
   }, [autoSync, client, storage, triggerSync, updateStatus])
