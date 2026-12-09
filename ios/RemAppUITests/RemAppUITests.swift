@@ -20,14 +20,7 @@ final class RemAppUITests: XCTestCase {
         if element.exists {
             return true
         }
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-            if element.exists {
-                return true
-            }
-        }
-        return element.exists
+        return element.waitForExistence(timeout: timeout)
     }
 
     @discardableResult
@@ -35,14 +28,7 @@ final class RemAppUITests: XCTestCase {
         if !element.exists {
             return true
         }
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-            if !element.exists {
-                return true
-            }
-        }
-        return !element.exists
+        return element.waitForNonExistence(timeout: timeout)
     }
 
     private func waitUntil(timeout: TimeInterval = uiTimeout, condition: () -> Bool) -> Bool {
@@ -51,7 +37,7 @@ final class RemAppUITests: XCTestCase {
         }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             if condition() {
                 return true
             }

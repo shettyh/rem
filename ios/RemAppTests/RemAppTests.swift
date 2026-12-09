@@ -5266,21 +5266,37 @@ final class RemAppTests: XCTestCase {
                 }
 
                 // State 1: Unrevealed (`Show answer` dock) + active toast
-                let inspectorBefore = context.inspector
-                let textBoxesBefore = inspectorBefore.recognizedTextBoxes(
-                    in: unrevealedImage,
+                // Retry briefly if ReviewScreen's async `.task` session load is still settling
+                // on a loaded CI runner when the initial snapshot is taken.
+                var currentUnrevealedImage = unrevealedImage
+                var inspectorBefore = context.inspector
+                var textBoxesBefore = inspectorBefore.recognizedTextBoxes(
+                    in: currentUnrevealedImage,
                     recognitionLevel: .accurate
                 )
+                for _ in 0..<5 where inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer") == nil {
+                    await context.settle(200)
+                    if appState.toastMessage == nil {
+                        appState.toastMessage = toastText
+                        await context.settle(120)
+                    }
+                    currentUnrevealedImage = context.captureImage(scale: 2.0)
+                    inspectorBefore = context.inspector
+                    textBoxesBefore = inspectorBefore.recognizedTextBoxes(
+                        in: currentUnrevealedImage,
+                        recognitionLevel: .accurate
+                    )
+                }
                 let headerBefore = try findHeaderFrame(in: inspectorBefore)
                 let toastBefore = try findToastFrame(
                     in: inspectorBefore,
-                    image: unrevealedImage,
+                    image: currentUnrevealedImage,
                     textBoxes: textBoxesBefore,
                     phase: "unrevealed"
                 )
                 let showAnswerBox = try XCTUnwrap(
                     inspectorBefore.firstTextBox(in: textBoxesBefore, containing: "Show answer"),
-                    "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button"
+                    "ReviewScreen.unrevealed(\(viewport.name)): missing Show answer button (ocr: \(textBoxesBefore.map(\.text)))"
                 )
                 let dockBefore = inspectorBefore.enclosingStyledLayerFrame(
                     containing: showAnswerBox.frame,

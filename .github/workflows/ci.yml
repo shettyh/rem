@@ -27,6 +27,7 @@ jobs:
       sync_server: ${{ steps.filter.outputs.sync_server }}
       sync_e2e: ${{ steps.filter.outputs.sync_e2e }}
       ios: ${{ steps.filter.outputs.ios }}
+      ios_matrix: ${{ steps.filter.outputs.ios_matrix }}
     steps:
       - name: Determine affected test scopes
         id: filter
@@ -52,12 +53,25 @@ jobs:
           before_sha = os.environ.get("BEFORE_SHA", "")
           head_sha = os.environ["HEAD_SHA"]
 
-          def emit(flags):
+          def emit(flags, ios_ui=True):
+              if ios_ui:
+                  ios_targets = [
+                      {"device": "iphone", "label": "iPhone", "shard": "iphone-split"},
+                      {"device": "ipad", "label": "iPad", "shard": "ipad"},
+                      {"device": "duo", "label": "iPhone Duo", "shard": "duo"},
+                  ]
+              else:
+                  ios_targets = [
+                      {"device": "iphone", "label": "iPhone", "shard": "iphone-full"},
+                  ]
+              matrix_json = json.dumps(ios_targets, separators=(",", ":"))
               with open(out_path, "a", encoding="utf-8") as f:
                   for k, v in flags.items():
                       val = "true" if v else "false"
                       print(f"scope {k}={val}")
                       f.write(f"{k}={val}\n")
+                  print(f"scope ios_matrix={matrix_json}")
+                  f.write(f"ios_matrix={matrix_json}\n")
 
           all_true = {
               "web": True,
@@ -160,9 +174,13 @@ jobs:
               "tools/run-sync-e2e.sh",
               ".github/workflows/ci.yml",
           ]
-          ios_patterns = [
-              "ios/*",
-              "ios/**",
+          ios_tool_patterns = [
+              "tools/build-ios-xcframework.sh",
+              "tools/boot-ios-simulator.sh",
+              "tools/select-latest-xcode.sh",
+              ".github/workflows/ci.yml",
+          ]
+          ios_core_patterns = [
               "src-tauri/Cargo.toml",
               "src-tauri/Cargo.lock",
               "src-tauri/crates/rem-core/**",
@@ -170,11 +188,14 @@ jobs:
               "src-tauri/crates/rem-sync-reduce/**",
               "src-tauri/crates/rem-ffi/**",
               "src-tauri/crates/uniffi-bindgen/**",
-              "tools/build-ios-xcframework.sh",
-              "tools/boot-ios-simulator.sh",
-              "tools/select-latest-xcode.sh",
-              ".github/workflows/ci.yml",
           ]
+          ios_ui_changed = any(
+              path.startswith("ios/")
+              and not path.endswith(".md")
+              and path != "ios/Config/Version.xcconfig"
+              for path in files
+          ) or matches(ios_tool_patterns)
+          ios_changed = ios_ui_changed or matches(ios_core_patterns)
 
           flags = {
               "web": matches(web_patterns),
@@ -182,9 +203,9 @@ jobs:
               "rust": matches(rust_patterns),
               "sync_server": matches(sync_server_patterns),
               "sync_e2e": matches(sync_e2e_patterns),
-              "ios": matches(ios_patterns),
+              "ios": ios_changed,
           }
-          emit(flags)
+          emit(flags, ios_ui=ios_ui_changed)
           PY
 
   web:
@@ -399,19 +420,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - device: iphone
-            label: iPhone
-            unit_test_scope: full
-            run_ui_tests: true
-          - device: ipad
-            label: iPad
-            unit_test_scope: ipad
-            run_ui_tests: true
-          - device: duo
-            label: iPhone Duo
-            unit_test_scope: duo
-            run_ui_tests: false
+        include: ${{ fromJSON(needs.changes.outputs.ios_matrix) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -478,35 +487,84 @@ jobs:
               print("|".join(("duo", "", "", "")))
           ')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
-          target_udid=""
-          target_name=""
+          iphone_udid=""
+          iphone_name=""
+          ipad_udid=""
+          ipad_name=""
+          duo_udid=""
+          duo_name=""
           while IFS='|' read -r role udid name runtime; do
-            if [ "$role" = "$TARGET_DEVICE" ]; then
-              target_udid="$udid"
-              target_name="$name"
-              if [ -n "$udid" ]; then
-                echo "Selected $role simulator: $name ($runtime, UDID: $udid)"
-              else
-                echo "Optional $role simulator not available on runner; skipping."
-              fi
+            case "$role" in
+              iphone)
+                iphone_udid="$udid"
+                iphone_name="$name"
+                ;;
+              ipad)
+                ipad_udid="$udid"
+                ipad_name="$name"
+                ;;
+              duo)
+                duo_udid="$udid"
+                duo_name="$name"
+                ;;
+            esac
+            if [ -n "$udid" ]; then
+              echo "Discovered $role simulator: $name ($runtime, UDID: $udid)"
             fi
           done <<< "$sim_lines"
-          echo "target_udid=$target_udid" >> "$GITHUB_OUTPUT"
-          echo "target_name=$target_name" >> "$GITHUB_OUTPUT"
+
+          case "$TARGET_DEVICE" in
+            iphone)
+              target_udid="$iphone_udid"
+              target_name="$iphone_name"
+              ;;
+            ipad)
+              target_udid="$ipad_udid"
+              target_name="$ipad_name"
+              ;;
+            duo)
+              # Fall back to standard iPhone simulator if Duo runtime is absent so
+              # sharded synthetic-viewport unit tests (NativeUXSweepTests, etc.) still run.
+              if [ -n "$duo_udid" ]; then
+                target_udid="$duo_udid"
+                target_name="$duo_name"
+              else
+                echo "Optional iPhone Duo simulator unavailable; falling back to $iphone_name for sharded layout suite."
+                target_udid="$iphone_udid"
+                target_name="$iphone_name"
+              fi
+              ;;
+          esac
+          echo "Selected $TARGET_DEVICE simulator: $target_name (UDID: $target_udid)"
+          {
+            echo "target_udid=$target_udid"
+            echo "target_name=$target_name"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache RemCore.xcframework & Swift bindings
+        id: remcore_cache
+        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        uses: actions/cache@v6
+        with:
+          path: |
+            ios/Frameworks/RemCore.xcframework
+            ios/RemApp/Generated/rem_ffi.swift
+          key: ios-remcore-sim-debug-xcode27-v1-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/crates/rem-core/**', 'src-tauri/crates/rem-sync/**', 'src-tauri/crates/rem-sync-reduce/**', 'src-tauri/crates/rem-ffi/**', 'src-tauri/crates/uniffi-bindgen/**', 'tools/build-ios-xcframework.sh') }}
 
       - uses: dtolnay/rust-toolchain@stable
-        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        if: ${{ steps.simulators.outputs.target_udid != '' && steps.remcore_cache.outputs.cache-hit != 'true' }}
         with:
           targets: aarch64-apple-ios-sim
 
       - uses: swatinem/rust-cache@v2
-        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        if: ${{ steps.simulators.outputs.target_udid != '' && steps.remcore_cache.outputs.cache-hit != 'true' }}
         with:
           workspaces: ./src-tauri -> target
           key: ios-sim-debug-xcode27-nodebug
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.device == 'iphone' }}
 
       - name: Build RemCore.xcframework (simulator) & Swift bindings
-        if: ${{ steps.simulators.outputs.target_udid != '' }}
+        if: ${{ steps.simulators.outputs.target_udid != '' && steps.remcore_cache.outputs.cache-hit != 'true' }}
         run: bash tools/build-ios-xcframework.sh --debug --sim-only
 
       - name: Build iOS app & tests (build-for-testing)
@@ -521,46 +579,100 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
             -destination "id=${{ steps.simulators.outputs.target_udid }}" \
             CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            ENABLE_DEBUG_DYLIB=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf
 
       - name: Test on ${{ matrix.label }} simulator
         if: ${{ steps.simulators.outputs.target_udid != '' }}
         env:
           DEVICE: ${{ matrix.device }}
-          UNIT_TEST_SCOPE: ${{ matrix.unit_test_scope }}
-          RUN_UI_TESTS: ${{ matrix.run_ui_tests }}
+          SHARD: ${{ matrix.shard }}
+          UDID: ${{ steps.simulators.outputs.target_udid }}
+          EXPORT_SCREENSHOTS: ${{ github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
-          UDID="${{ steps.simulators.outputs.target_udid }}"
           trap 'xcrun simctl shutdown "$UDID" || true' EXIT
           bash tools/boot-ios-simulator.sh "$UDID"
-          mkdir -p "$RUNNER_TEMP/ios-screenshots/$DEVICE"
 
           XCTESTRUN=$(find "$RUNNER_TEMP/ios-derived-data/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -n 1)
           test -f "$XCTESTRUN"
 
-          # Run the full 91-test RemAppTests suite on iPhone (which already exercises all
-          # synthetic iPhone/Duo/iPad viewports, Dynamic Type, Rust/SQLite/FSRS, and extensions).
-          # On iPad and Duo, run only the host-idiom/device-specific unit & layout tests so we
-          # don't redundantly re-run 80+ host-independent tests 3x across macOS runners.
-          UNIT_TEST_ARGS=()
-          case "$UNIT_TEST_SCOPE" in
-            full)
-              # Skip the local SKTestSession purchase-sheet test on headless GitHub
-              # Actions simulators (`SKInternalErrorDomain Code=3`).
-              UNIT_TEST_ARGS+=(
+          # Balance unit & UI tests evenly across iPhone, iPad, and iPhone Duo so all 3
+          # runners finish near ~11-15m while running 100% of unit and UI test methods.
+          # Heavy synthetic-viewport unit tests (which instantiate explicit RenderViewport /
+          # SweepViewport frames independent of host simulator) are sharded to Duo, while
+          # iPad runs its 2 host-specific unit tests + all 6 iPad/regular-layout UI tests.
+          # On Rust-only PRs (`shard == iphone-full`), iPhone runs the entire suite solo.
+          TEST_ARGS=()
+          case "$SHARD" in
+            iphone-full)
+              TEST_ARGS+=(
                 -only-testing:RemAppTests
                 -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration
+                -only-testing:RemAppUITests
+              )
+              ;;
+            iphone-split)
+              TEST_ARGS+=(
+                -only-testing:RemAppTests
+                -skip-testing:RemAppTests/RemAppTests/testStoreKitPurchaseAndRestoreFlowWithLocalConfiguration
+                # Sharded to iOS (iPhone Duo) — keep CompactIPhone Dynamic Type test on iPhone host:
+                -skip-testing:RemAppTests/NativeUXSweepTests/testRemColorContrastAndNativeElevationInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCardTextSizeAndAppearanceCrossPlatformContracts
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPad13LandscapeLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPadSplitHalfLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testIPadSlideOverLayoutInvariants
+                -skip-testing:RemAppTests/NativeUXSweepTests/testDynamicTypeAccessibilityExtraLargeRegularIPadNoClippingOrOverlap
+                -skip-testing:RemAppTests/NativeUXSweepTests/testRemSharedExtensionComponentsRenderInLightAndDarkModes
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCompactDeckDetailStudyButtonSizingAndAlignment
+                -skip-testing:RemAppTests/NativeUXSweepTests/testCrossDeviceDeckDisplayPathFormattingConsistency
+                -skip-testing:RemAppTests/CardEditorRedesignTests
+                -skip-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
+                -skip-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
+                -skip-testing:RemAppTests/RemAppTests/testDuoSearchExpandAndRandomTransitions
+                -skip-testing:RemAppTests/RemAppTests/testFirstRunViewBalancedLayoutAcrossIpadAndShortDuo
+                -skip-testing:RemAppTests/RemAppTests/testStatsViewDuoPortraitVsIpadLandscapeLayoutInvariants
+                -skip-testing:RemAppTests/RemAppTests/testUnifiedToolbarAndQuickCaptureRenderAcrossIPhoneDuoAndIPadLightAndDark
+                -skip-testing:RemAppTests/RemAppTests/testLargeCollectionRootTabViewFourTabsNoOverflowAndBadgeCap
+                -skip-testing:RemAppTests/RemAppTests/testReviewScreenToastNeverOverlapsDockOrHeaderInUnrevealedAndRevealedStates
+                -skip-testing:RemAppTests/RemAppTests/testSettingsViewSignedOutAndSignedInLayoutInvariants
+                -skip-testing:RemAppTests/RemAppTests/testReviewCardInfoSheetAndImageOcclusionEditorSheetAcrossSizes
+                -skip-testing:RemAppTests/RemAppTests/testDeckDetailInsideNavigationSplitViewLayoutInvariants
+                -skip-testing:RemAppTests/RemAppTests/testDeckDetailViewNoSearchControllerInlineFilterAndNoDuplicateSubtitle
+                -skip-testing:RemAppTests/RemAppTests/testRegularSplitViewSidebarCyclingAndGlobalSearchSheetNoCrash
+                # iPhone UI tests (7 tests; the other 6 run on iOS (iPad) for balanced wall time):
+                -only-testing:RemAppUITests
+                -skip-testing:RemAppUITests/RemAppUITests/testCreateDeckSheetNotCollapsedAndCreatesDeck
+                -skip-testing:RemAppUITests/RemAppUITests/testNewDeckSheetEmojiInputAndClearFlow
+                -skip-testing:RemAppUITests/RemAppUITests/testDeckOptionsSheetEditAndClearDeckEmoji
+                -skip-testing:RemAppUITests/RemAppUITests/testIPadSplitViewAndDeckDetailNoClipping
+                -skip-testing:RemAppUITests/RemAppUITests/testSettingsAuthButtonWidthAndStatsRender
+                -skip-testing:RemAppUITests/UXSweepUITests/testIPadMasterDetailAndKeyboardShortcuts
               )
               ;;
             ipad)
-              UNIT_TEST_ARGS+=(
+              TEST_ARGS+=(
                 -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
                 -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
+                -only-testing:RemAppUITests/RemAppUITests/testCreateDeckSheetNotCollapsedAndCreatesDeck
+                -only-testing:RemAppUITests/RemAppUITests/testNewDeckSheetEmojiInputAndClearFlow
+                -only-testing:RemAppUITests/RemAppUITests/testDeckOptionsSheetEditAndClearDeckEmoji
+                -only-testing:RemAppUITests/RemAppUITests/testIPadSplitViewAndDeckDetailNoClipping
+                -only-testing:RemAppUITests/RemAppUITests/testSettingsAuthButtonWidthAndStatsRender
+                -only-testing:RemAppUITests/RemAppUITests/testLargeCollectionFourTabsNavigationFilterRotationAndSearch
+                -only-testing:RemAppUITests/UXSweepUITests/testCardEditorPreviewSaveAndAddAnotherAndDiscardGuard
+                -only-testing:RemAppUITests/UXSweepUITests/testIPadMasterDetailAndKeyboardShortcuts
               )
               ;;
             duo)
-              UNIT_TEST_ARGS+=(
+              TEST_ARGS+=(
+                -only-testing:RemAppTests/NativeUXSweepTests
+                -skip-testing:RemAppTests/NativeUXSweepTests/testDynamicTypeAccessibilityExtraLargeCompactIPhoneNoClippingOrOverlap
+                -only-testing:RemAppTests/CardEditorRedesignTests
                 -only-testing:RemAppTests/RemAppTests/testSheetPresentationSizingNeverCollapses
                 -only-testing:RemAppTests/RemAppTests/testAdaptiveThreeViewportMatrixInLightAndDarkModes
                 -only-testing:RemAppTests/RemAppTests/testDuoSearchExpandAndRandomTransitions
@@ -569,36 +681,44 @@ jobs:
                 -only-testing:RemAppTests/RemAppTests/testUnifiedToolbarAndQuickCaptureRenderAcrossIPhoneDuoAndIPadLightAndDark
                 -only-testing:RemAppTests/RemAppTests/testLargeCollectionRootTabViewFourTabsNoOverflowAndBadgeCap
                 -only-testing:RemAppTests/RemAppTests/testReviewScreenToastNeverOverlapsDockOrHeaderInUnrevealedAndRevealedStates
+                -only-testing:RemAppTests/RemAppTests/testSettingsViewSignedOutAndSignedInLayoutInvariants
+                -only-testing:RemAppTests/RemAppTests/testReviewCardInfoSheetAndImageOcclusionEditorSheetAcrossSizes
+                -only-testing:RemAppTests/RemAppTests/testDeckDetailInsideNavigationSplitViewLayoutInvariants
+                -only-testing:RemAppTests/RemAppTests/testDeckDetailViewNoSearchControllerInlineFilterAndNoDuplicateSubtitle
+                -only-testing:RemAppTests/RemAppTests/testRegularSplitViewSidebarCyclingAndGlobalSearchSheetNoCrash
               )
               ;;
           esac
 
-          TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/$DEVICE" \
+          echo "[$(date -u +%H:%M:%S)] Starting xcodebuild test-without-building ($DEVICE / $SHARD)..."
+          if [ "$EXPORT_SCREENSHOTS" = "true" ]; then
+            mkdir -p "$RUNNER_TEMP/ios-screenshots/$DEVICE"
+            TEST_RUNNER_REM_RENDER_SCREENSHOT_DIR="$RUNNER_TEMP/ios-screenshots/$DEVICE" \
+              xcodebuild test-without-building \
+                -xctestrun "$XCTESTRUN" \
+                -destination "id=$UDID" \
+                -resultBundlePath "$RUNNER_TEMP/RemApp-$DEVICE.xcresult" \
+                "${TEST_ARGS[@]}" \
+                -test-timeouts-enabled YES \
+                -default-test-execution-time-allowance 240
+          else
             xcodebuild test-without-building \
               -xctestrun "$XCTESTRUN" \
               -destination "id=$UDID" \
-              -resultBundlePath "$RUNNER_TEMP/RemAppTests-$DEVICE.xcresult" \
-              "${UNIT_TEST_ARGS[@]}" \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 180
-
-          if [ "$RUN_UI_TESTS" = "true" ]; then
-            xcrun simctl terminate "$UDID" com.shettyh.rem || true
-            xcodebuild test-without-building \
-              -xctestrun "$XCTESTRUN" \
-              -destination "id=$UDID" \
-              -resultBundlePath "$RUNNER_TEMP/RemAppUITests-$DEVICE.xcresult" \
-              -only-testing:RemAppUITests \
+              -resultBundlePath "$RUNNER_TEMP/RemApp-$DEVICE.xcresult" \
+              "${TEST_ARGS[@]}" \
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 240
           fi
+          echo "[$(date -u +%H:%M:%S)] Finished xcodebuild test-without-building ($DEVICE / $SHARD)."
 
       - name: Upload iOS UI screenshots (${{ matrix.label }})
-        if: ${{ !cancelled() && steps.build_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.build_tests.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: ios-ui-screenshots-${{ matrix.device }}
           path: ${{ runner.temp }}/ios-screenshots/
+          compression-level: 0
           if-no-files-found: warn
           retention-days: 14
 

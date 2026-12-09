@@ -11,12 +11,13 @@ fi
 UDID="$1"
 
 for attempt in 1 2; do
-  echo "Booting simulator $UDID (attempt $attempt/2)..."
+  echo "[$(date -u +%H:%M:%S)] Booting simulator $UDID (attempt $attempt/2)..."
   if python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=180, check=True)' \
     xcrun simctl bootstatus "$UDID" -b; then
+    echo "[$(date -u +%H:%M:%S)] Simulator $UDID ready."
     exit 0
   fi
-  echo "Simulator $UDID boot timed out on attempt $attempt; shutting down before retry..." >&2
+  echo "[$(date -u +%H:%M:%S)] Simulator $UDID boot timed out on attempt $attempt; shutting down before retry..." >&2
   xcrun simctl shutdown "$UDID" || true
   sleep 5
 done
