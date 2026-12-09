@@ -46,17 +46,46 @@ final class SyncPokeClient {
     static let maxBackoffSeconds: UInt64 = 30
     static let connectionLimitCooldownSeconds: UInt64 = 30
     static let connectionLimitMaxCooldownSeconds: UInt64 = 60
+    static let unauthorizedRetryDelayNanoseconds: UInt64 = 500_000_000
     static let connectionLimitCloseCode: Int = 4000
     static let accountDeletedCloseCode: Int = 4001
     static let sessionRevokedCloseCode: Int = 4002
 
+    enum DisconnectOutcome: Equatable, Sendable {
+        case disconnected
+        case connectionLimit
+        case unauthorized
+        case subscriptionRequired
+        case accountClosed
+    }
+
+    typealias ConnectionHandler = @MainActor (
+        _ request: URLRequest,
+        _ onOpen: @escaping @MainActor () -> Void,
+        _ onPoke: @escaping @MainActor (UInt64) -> Void
+    ) async -> DisconnectOutcome
+
+    typealias SleepHandler = @Sendable (_ nanoseconds: UInt64) async -> Void
+
     private(set) var isConnected: Bool = false
     private(set) var isRunning: Bool = false
 
+    private let connectionHandler: ConnectionHandler?
+    private let sleepHandler: SleepHandler
     private var generation: UInt64 = 0
     private var runTask: Task<Void, Never>?
     private var activeSocket: URLSessionWebSocketTask?
     private var activeSession: URLSession?
+
+    init(
+        connectionHandler: ConnectionHandler? = nil,
+        sleepHandler: @escaping SleepHandler = { nanoseconds in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+        }
+    ) {
+        self.connectionHandler = connectionHandler
+        self.sleepHandler = sleepHandler
+    }
 
     /// Convert an HTTP(S) sync server base URL into its `ws(s)://.../v1/sync/ws` endpoint.
     static func websocketURL(from serverURL: String) -> URL? {
@@ -135,14 +164,18 @@ final class SyncPokeClient {
             var attempt = 0
             var consecutiveLimitEvictions = 0
             var forceRefresh = false
-            var refreshedAfterUnauthorized = false
+            var freshlyRefreshedToken: String?
 
             while let self, self.generation == runGeneration, self.isRunning, !Task.isCancelled {
+                let didForceRefresh = forceRefresh
                 let auth: SyncPokeAuth
                 do {
-                    auth = try await authProvider(forceRefresh)
+                    auth = try await authProvider(didForceRefresh)
                     forceRefresh = false
+                    freshlyRefreshedToken = didForceRefresh ? auth.accessToken : nil
                 } catch {
+                    forceRefresh = false
+                    freshlyRefreshedToken = nil
                     guard self.generation == runGeneration, self.isRunning, !Task.isCancelled else {
                         return
                     }
@@ -168,7 +201,7 @@ final class SyncPokeClient {
                     }
                     let delay = Self.backoffDelayNanoseconds(attempt: attempt)
                     attempt += 1
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.sleepHandler(delay)
                     continue
                 }
 
@@ -179,19 +212,26 @@ final class SyncPokeClient {
                 }
 
                 var openedAt: Date?
-                let outcome = await self.connectAndListen(
-                    request: request,
-                    onOpen: { [weak self] in
-                        guard let self, self.generation == runGeneration, self.isRunning else { return }
-                        openedAt = Date()
-                        attempt = 0
-                        refreshedAfterUnauthorized = false
-                        self.setConnected(true, onConnectionChange: onConnectionChange)
-                    },
-                    onPoke: { latestSeq in
-                        onPoke(latestSeq)
-                    }
-                )
+                let onOpenHandler: @MainActor () -> Void = { [weak self] in
+                    guard let self, self.generation == runGeneration, self.isRunning else { return }
+                    openedAt = Date()
+                    attempt = 0
+                    freshlyRefreshedToken = nil
+                    self.setConnected(true, onConnectionChange: onConnectionChange)
+                }
+                let onPokeHandler: @MainActor (UInt64) -> Void = { latestSeq in
+                    onPoke(latestSeq)
+                }
+                let outcome: DisconnectOutcome
+                if let connectionHandler = self.connectionHandler {
+                    outcome = await connectionHandler(request, onOpenHandler, onPokeHandler)
+                } else {
+                    outcome = await self.connectAndListen(
+                        request: request,
+                        onOpen: onOpenHandler,
+                        onPoke: onPokeHandler
+                    )
+                }
 
                 guard self.generation == runGeneration, self.isRunning, !Task.isCancelled else { break }
                 self.setConnected(false, onConnectionChange: onConnectionChange)
@@ -207,17 +247,20 @@ final class SyncPokeClient {
                     return
                 case .unauthorized:
                     consecutiveLimitEvictions = 0
-                    if refreshedAfterUnauthorized {
-                        // Already forced a refresh once and still 401; stop looping and prompt re-auth.
+                    if let refreshedToken = freshlyRefreshedToken,
+                       refreshedToken == auth.accessToken {
+                        // A forced refresh immediately preceded this 401 handshake with no
+                        // intervening open or network/disconnect error; stop looping and prompt re-auth.
                         self.isRunning = false
                         onAuthExpired?()
                         return
                     } else {
-                        refreshedAfterUnauthorized = true
+                        freshlyRefreshedToken = nil
                         forceRefresh = true
-                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        await self.sleepHandler(Self.unauthorizedRetryDelayNanoseconds)
                     }
                 case .connectionLimit:
+                    freshlyRefreshedToken = nil
                     if let openedAt,
                        Date().timeIntervalSince(openedAt) >= Double(Self.connectionLimitCooldownSeconds) {
                         consecutiveLimitEvictions = 0
@@ -226,12 +269,13 @@ final class SyncPokeClient {
                         consecutiveEvictions: consecutiveLimitEvictions
                     )
                     consecutiveLimitEvictions += 1
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.sleepHandler(delay)
                 case .disconnected:
+                    freshlyRefreshedToken = nil
                     consecutiveLimitEvictions = 0
                     let delay = Self.backoffDelayNanoseconds(attempt: attempt)
                     attempt += 1
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.sleepHandler(delay)
                 }
             }
         }
@@ -248,14 +292,6 @@ final class SyncPokeClient {
         activeSession?.invalidateAndCancel()
         activeSession = nil
         isConnected = false
-    }
-
-    private enum DisconnectOutcome {
-        case disconnected
-        case connectionLimit
-        case unauthorized
-        case subscriptionRequired
-        case accountClosed
     }
 
     private func setConnected(_ connected: Bool, onConnectionChange: (@MainActor (Bool) -> Void)?) {

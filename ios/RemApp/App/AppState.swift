@@ -67,6 +67,8 @@ final class AppState {
     private let authManager = AuthSessionManager()
     private let pokeClient = SyncPokeClient()
     private let enableLivePokeClient = !AppState.isRunningUnderTests
+    private let fetchAccountOverride: (() async throws -> AccountProfileDto)?
+    private let syncNowOverride: (() async throws -> SyncReportDto)?
     private var isSceneActive: Bool = false
     private var pendingPokeSeq: UInt64?
 
@@ -337,8 +339,14 @@ final class AppState {
     private var deferredImportTask: Task<Void, Never>?
     private var queuedApkgPresentationTask: Task<Void, Never>?
 
-    init(store: RemStore) {
+    init(
+        store: RemStore,
+        fetchAccountOverride: (() async throws -> AccountProfileDto)? = nil,
+        syncNowOverride: (() async throws -> SyncReportDto)? = nil
+    ) {
         self.store = store
+        self.fetchAccountOverride = fetchAccountOverride
+        self.syncNowOverride = syncNowOverride
         let defaults = UserDefaults.standard
         self.hasDismissedOnboarding = defaults.bool(forKey: Keys.dismissedOnboarding)
         self.cardTextSize = CardTextSize(rawValue: defaults.string(forKey: Keys.cardTextSize) ?? "") ?? .default
@@ -715,6 +723,20 @@ final class AppState {
         )
     }
 
+    private func performFetchAccount() async throws -> AccountProfileDto {
+        if let fetchAccountOverride {
+            return try await fetchAccountOverride()
+        }
+        return try await store.fetchAccount()
+    }
+
+    private func performSyncNow() async throws -> SyncReportDto {
+        if let syncNowOverride {
+            return try await syncNowOverride()
+        }
+        return try await store.syncNow()
+    }
+
     func refreshAccount(triggerSyncIfUnlocked: Bool = false) async {
         guard syncStatus?.signedIn == true else { return }
         guard !isCheckingEntitlement else { return }
@@ -722,7 +744,10 @@ final class AppState {
         defer { isCheckingEntitlement = false }
 
         do {
-            let profile = try await store.fetchAccount()
+            let profile = try await performFetchAccount()
+            if needsReauth {
+                lastSyncError = nil
+            }
             needsReauth = false
             applyAccountProfile(profile)
             if triggerSyncIfUnlocked && !isSyncPaused {
@@ -740,8 +765,9 @@ final class AppState {
         guard !isCheckingEntitlement else { return }
         isCheckingEntitlement = true
         do {
-            let profile = try await store.fetchAccount()
+            let profile = try await performFetchAccount()
             needsReauth = false
+            lastSyncError = nil
             applyAccountProfile(profile)
             isCheckingEntitlement = false
             if !isSyncPaused {
@@ -867,7 +893,7 @@ final class AppState {
         isSyncing = true
         lastSyncError = nil
         do {
-            _ = try await store.syncNow()
+            _ = try await performSyncNow()
             lastSyncedAt = Date()
             needsReauth = false
             syncAccessRestricted = false
