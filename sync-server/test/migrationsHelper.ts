@@ -6,6 +6,7 @@ import m0005 from '../migrations/0005_apple_refresh_token.sql?raw'
 import m0006 from '../migrations/0006_rate_limits_and_cleanup.sql?raw'
 import m0007 from '../migrations/0007_drop_invites.sql?raw'
 import m0008 from '../migrations/0008_security_hardening.sql?raw'
+import m0009 from '../migrations/0009_refresh_token_commit_on_use.sql?raw'
 
 export const ALL_MIGRATIONS = [
   m0001,
@@ -16,10 +17,11 @@ export const ALL_MIGRATIONS = [
   m0006,
   m0007,
   m0008,
+  m0009,
 ] as const
 
 /**
- * Apply all SQL migrations (`0001`..`0008`) sequentially to a D1 database in tests.
+ * Apply all SQL migrations (`0001`..`0009`) sequentially to a D1 database in tests.
  */
 export async function applyAllMigrations(db: D1Database): Promise<void> {
   for (const raw of ALL_MIGRATIONS) {

@@ -200,9 +200,13 @@ describe('Edge, web portal, and router security hardening', () => {
       expect(stateCheckIdx).toBeGreaterThan(-1)
       expect(errRemoveIdx).toBeGreaterThan(stateCheckIdx)
 
-      // Hardened portal behaviors: random per-session deviceId, allowlisted errors, https URL check
+      // Hardened portal behaviors: random per-session deviceId (memoized in memory if sessionStorage
+      // throws), single-flight refresh dedup, 401-only session clearing, allowlisted errors, https URL check
       expect(scriptBody).not.toContain("'web-portal'")
       expect(scriptBody).toContain('getOrCreateDeviceId')
+      expect(scriptBody).toContain('memoizedDeviceId')
+      expect(scriptBody).toContain('inFlightRefresh')
+      expect(scriptBody).toContain('refreshResp.status === 401')
       expect(scriptBody).toContain('ALLOWED_OAUTH_ERRORS')
       expect(scriptBody).toContain("user_cancelled_authorize: 'Sign-in was canceled.'")
       expect(scriptBody).toContain('invalid_request:')
@@ -1516,5 +1520,94 @@ describe('Edge, web portal, and router security hardening', () => {
     expect(wrappedWs.status).toBe(101)
     wsPair[1].accept()
     wsPair[1].close()
+  })
+
+  it('rejects JWT families with only superseded or revoked refresh_tokens via single-query verifyJwtAccountExists and applies migration 0009 index', async () => {
+    // 1. Verify migration 0009 columns and active-family partial index exist in D1.
+    const cols = await TEST_ENV.DB!.prepare('PRAGMA table_info(refresh_tokens)').all<{
+      name: string
+    }>()
+    const colNames = cols.results.map((c) => c.name)
+    expect(colNames).toContain('superseded_at')
+    expect(colNames).toContain('superseded_by')
+    expect(colNames).toContain('retry_count')
+
+    const idx = await TEST_ENV.DB!.prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_refresh_tokens_active_family'",
+    ).first<{ name: string; sql: string }>()
+    expect(idx?.name).toBe('idx_refresh_tokens_active_family')
+    expect(idx?.sql).toContain('revoked_at IS NULL AND superseded_at IS NULL')
+
+    // 2. Active family succeeds on JWT routes with a single D1 prepare() call in verifyJwtAccountExists.
+    const userId = 'usr_superseded_only_jwt'
+    const familyId = 'fam-superseded-only'
+    const jwt = await createSeededJwtSession(userId, familyId)
+    const headers = { Authorization: `Bearer ${jwt}` }
+
+    let prepareCalls = 0
+    const countingEnv: Env = {
+      ...TEST_ENV,
+      DB: new Proxy(TEST_ENV.DB!, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              if (sql.includes('FROM refresh_tokens') && sql.includes('INNER JOIN users')) {
+                prepareCalls += 1
+              }
+              return target.prepare(sql)
+            }
+          }
+          const val = Reflect.get(target, prop, receiver)
+          return typeof val === 'function' ? val.bind(target) : val
+        },
+      }),
+    }
+
+    const okResp = await callWorker('https://sync.example.com/v1/account', { headers }, countingEnv)
+    expect(okResp.status).toBe(200)
+    expect(prepareCalls).toBe(1)
+
+    // 3. Mark the family's only row as superseded (revoked_at IS NULL, superseded_at IS NOT NULL):
+    //    verifyJwtAccountExists MUST reject it on all JWT-protected routes.
+    await TEST_ENV.DB!.prepare(
+      'UPDATE refresh_tokens SET superseded_at = ?1, superseded_by = ?2 WHERE user_id = ?3 AND family_id = ?4',
+    )
+      .bind(Date.now(), 'next-hash-missing', userId, familyId)
+      .run()
+
+    const dummyHash = 'd'.repeat(64)
+    for (const req of [
+      new Request('https://sync.example.com/v1/account', { headers }),
+      new Request('https://sync.example.com/v1/bootstrap', { headers }),
+      new Request('https://sync.example.com/v1/sync/ws', {
+        headers: { ...headers, Upgrade: 'websocket', 'X-Rem-Device-Id': 'dev-sup' },
+      }),
+      new Request(`https://sync.example.com/v1/assets/${dummyHash}`, { headers }),
+    ]) {
+      const resp = await worker.fetch(req, TEST_ENV)
+      expect(resp.status).toBe(401)
+      expect(await resp.json()).toEqual({ error: 'account_not_found' })
+    }
+
+    // 4. Deleting the user row while an active refresh_tokens row exists is still rejected by INNER JOIN users.
+    const userOrphan = 'usr_orphan_rt_check'
+    const famOrphan = 'fam-orphan-rt'
+    const orphanJwt = await createSeededJwtSession(userOrphan, famOrphan)
+    const fkBefore = await TEST_ENV.DB!.prepare('PRAGMA foreign_keys').first<{
+      foreign_keys: number
+    }>()
+    try {
+      await TEST_ENV.DB!.prepare('PRAGMA foreign_keys = OFF').run()
+      await TEST_ENV.DB!.prepare('DELETE FROM users WHERE id = ?1').bind(userOrphan).run()
+    } finally {
+      if (fkBefore?.foreign_keys === 1) {
+        await TEST_ENV.DB!.prepare('PRAGMA foreign_keys = ON').run()
+      }
+    }
+    const orphanResp = await callWorker('https://sync.example.com/v1/account', {
+      headers: { Authorization: `Bearer ${orphanJwt}` },
+    })
+    expect(orphanResp.status).toBe(401)
+    expect(await orphanResp.json()).toEqual({ error: 'account_not_found' })
   })
 })

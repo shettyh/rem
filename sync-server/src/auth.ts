@@ -72,24 +72,28 @@ export async function verifyJwtAccountExists(
 ): Promise<boolean> {
   if (!env.DB) return true
   try {
-    const row = await env.DB.prepare('SELECT id FROM users WHERE id = ?1')
-      .bind(userId)
-      .first<{ id: string }>()
-    if (!row) return false
-
     if (familyId !== undefined) {
       if (familyId.length === 0) return false
       const session = await env.DB.prepare(
-        `SELECT 1 AS active FROM refresh_tokens
-         WHERE user_id = ?1 AND family_id = ?2 AND revoked_at IS NULL AND expires_at > ?3
+        `SELECT 1 AS active
+         FROM refresh_tokens rt
+         INNER JOIN users u ON u.id = rt.user_id
+         WHERE rt.family_id = ?1
+           AND rt.user_id = ?2
+           AND rt.revoked_at IS NULL
+           AND rt.superseded_at IS NULL
+           AND rt.expires_at > ?3
          LIMIT 1`,
       )
-        .bind(userId, familyId, Date.now())
+        .bind(familyId, userId, Date.now())
         .first<{ active: number }>()
       return session !== null
     }
 
-    return true
+    const row = await env.DB.prepare('SELECT id FROM users WHERE id = ?1')
+      .bind(userId)
+      .first<{ id: string }>()
+    return row !== null
   } catch (err) {
     const message = err instanceof Error ? err.message : ''
     if (message.includes('no such table')) {
