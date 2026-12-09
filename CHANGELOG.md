@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2 (2026-12-09)
+
+## What's Changed
+* perf(ci,ios): optimize iOS CI runner utilization, simulator boot, and test execution by @shettyh in https://github.com/shettyh/rem/pull/358
+* fix(core,sync,apkg): resolve 21 verified core, sync, study, parser, and apkg bugs by @shettyh in https://github.com/shettyh/rem/pull/361
+* fix(sync,desktop,ios): harden cloud auth session rotation, Keychain durability, and poke recovery by @shettyh in https://github.com/shettyh/rem/pull/360
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.1...v1.5.2
+
 ## 1.5.1 (2026-12-08)
 
 ## What's Changed
