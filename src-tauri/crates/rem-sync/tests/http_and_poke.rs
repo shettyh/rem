@@ -860,6 +860,7 @@ fn poke_listener_double_401_terminates_after_single_force_refresh() {
                     "stale-tok"
                 }
                 .into(),
+                refreshed: force_refresh,
             })
         },
         move |ev| events_cb.lock().unwrap().push(ev),
@@ -942,6 +943,7 @@ fn poke_listener_replies_to_server_pings_and_parses_negative_poke_messages() {
                 server_url: url.clone(),
                 device_id: "dev00001".into(),
                 access_token: "tok-ws".into(),
+                refreshed: false,
             })
         },
         |_ev| {},
@@ -1034,6 +1036,7 @@ fn poke_listener_resets_post_401_state_after_network_failure_and_recovers_on_nex
                 server_url: url.clone(),
                 device_id: "dev00001".into(),
                 access_token: tok.clone(),
+                refreshed: force_refresh,
             })
         },
         move |ev| events_cb.lock().unwrap().push(ev),
@@ -1071,7 +1074,7 @@ fn poke_listener_resets_post_401_state_after_network_failure_and_recovers_on_nex
 
 #[test]
 #[allow(clippy::result_large_err)]
-fn poke_listener_resets_post_401_state_after_transient_auth_provider_error() {
+fn poke_listener_preserves_force_refresh_across_transient_auth_provider_error() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1085,17 +1088,19 @@ fn poke_listener_resets_post_401_state_after_transient_auth_provider_error() {
             Err(err)
         });
 
-        // Attempt 3: after transient auth error, listener reconnects with non-forced token -> 401 again.
+        // Attempt 3: after transient auth error, listener retries force_refresh directly and
+        // connects cleanly with the refreshed token (no wasted extra 401 round-trip).
         let s2 = accept_with_timeout(&listener, Duration::from_secs(5));
-        let _ = accept_hdr(s2, |_req: &WsRequest, _resp: WsResponse| {
-            let mut err = ErrorResponse::new(Some("still-expired".into()));
-            *err.status_mut() = StatusCode::UNAUTHORIZED;
-            Err(err)
-        });
-
-        // Attempt 4: forced refresh succeeds -> WS connects cleanly.
-        let s3 = accept_with_timeout(&listener, Duration::from_secs(5));
-        let mut ws = accept(s3).unwrap();
+        let mut ws = accept_hdr(s2, |req: &WsRequest, resp: WsResponse| {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert_eq!(auth, "Bearer fresh-2");
+            Ok(resp)
+        })
+        .unwrap();
         ws.send(Message::Close(Some(CloseFrame {
             code: CloseCode::Library(POKE_CLOSE_ACCOUNT_DELETED),
             reason: "done".into(),
@@ -1110,36 +1115,33 @@ fn poke_listener_resets_post_401_state_after_transient_auth_provider_error() {
     let url = format!("http://127.0.0.1:{port}");
 
     let handle = spawn_poke_listener_with_retry(
-        move |force_refresh, _failed_token| {
+        move |force_refresh, failed_token| {
             let mut s = step_bg.lock().unwrap();
             *s += 1;
             match *s {
                 1 => {
                     assert!(!force_refresh);
+                    assert_eq!(failed_token, None);
                     Ok(PokeAuth {
                         server_url: url.clone(),
                         device_id: "dev00001".into(),
                         access_token: "stale-1".into(),
+                        refreshed: false,
                     })
                 }
                 2 => {
                     assert!(force_refresh);
+                    assert_eq!(failed_token, Some("stale-1"));
                     Err(SyncError::Transport("network temporarily offline".into()))
-                }
-                3 => {
-                    assert!(!force_refresh);
-                    Ok(PokeAuth {
-                        server_url: url.clone(),
-                        device_id: "dev00001".into(),
-                        access_token: "stale-1".into(),
-                    })
                 }
                 _ => {
                     assert!(force_refresh);
+                    assert_eq!(failed_token, Some("stale-1"));
                     Ok(PokeAuth {
                         server_url: url.clone(),
                         device_id: "dev00001".into(),
                         access_token: "fresh-2".into(),
+                        refreshed: true,
                     })
                 }
             }
@@ -1163,4 +1165,272 @@ fn poke_listener_resets_post_401_state_after_transient_auth_provider_error() {
     let recorded = events.lock().unwrap().clone();
     assert!(!recorded.contains(&PokeEvent::SessionExpired));
     assert!(recorded.contains(&PokeEvent::Connected));
+}
+
+#[test]
+fn loopback_oauth_resists_stray_malformed_and_nonslash_requests_and_accepts_absolute_form() {
+    // 1. Stray malformed (`:bad`), non-slash authority smuggling (`@evil.com`), protocol-relative
+    //    (`//evil.com`), and oversized request lines must respond 400 and NOT abort `wait_for_code`.
+    let server = LoopbackOAuthServer::bind().unwrap();
+    let addr = loopback_addr(server.redirect_uri());
+    let sender = thread::spawn(move || {
+        assert!(
+            send_raw_http(&addr, "GET :bad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .starts_with("HTTP/1.1 400")
+        );
+        assert!(send_raw_http(
+            &addr,
+            "GET @evil.com/auth/callback?code=smuggled&state=st_ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 400"));
+        assert!(send_raw_http(
+            &addr,
+            "GET //evil.com/auth/callback?code=smuggled&state=st_ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 400"));
+        let oversized = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(9000));
+        assert!(send_raw_http(&addr, &oversized).starts_with("HTTP/1.1 400"));
+        assert!(send_raw_http(
+            &addr,
+            "GET /auth/callback?code=real_code&state=st_ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 200"));
+    });
+    assert_eq!(
+        server
+            .wait_for_code("st_ok", Duration::from_secs(5))
+            .unwrap(),
+        "real_code"
+    );
+    sender.join().unwrap();
+
+    // 2. RFC 9112 absolute-form target matching the bound loopback listener succeeds.
+    let server2 = LoopbackOAuthServer::bind().unwrap();
+    let redirect2 = server2.redirect_uri().to_owned();
+    let addr2 = loopback_addr(&redirect2);
+    let sender2 = thread::spawn(move || {
+        let req =
+            format!("GET {redirect2}?code=abs_code&state=st_abs HTTP/1.1\r\nHost: {addr2}\r\n\r\n");
+        assert!(send_raw_http(&addr2, &req).starts_with("HTTP/1.1 200"));
+    });
+    assert_eq!(
+        server2
+            .wait_for_code("st_abs", Duration::from_secs(5))
+            .unwrap(),
+        "abs_code"
+    );
+    sender2.join().unwrap();
+}
+
+#[test]
+fn loopback_oauth_enforces_deadline_across_silent_and_repeated_connections() {
+    // Silent TCP client must not push `wait_for_code` past its timeout.
+    let server = LoopbackOAuthServer::bind().unwrap();
+    let addr = loopback_addr(server.redirect_uri());
+    let holder = thread::spawn(move || {
+        let _sock = TcpStream::connect(&addr).unwrap();
+        thread::sleep(Duration::from_millis(800));
+    });
+    let start = Instant::now();
+    let err = server
+        .wait_for_code("st_timeout", Duration::from_millis(150))
+        .unwrap_err();
+    let elapsed = start.elapsed();
+    holder.join().unwrap();
+    assert!(err.to_string().contains("timed out"));
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "silent client stalled wait_for_code past deadline: {elapsed:?}"
+    );
+
+    // Repeated non-callback requests must not bypass `deadline`.
+    let server2 = LoopbackOAuthServer::bind().unwrap();
+    let addr2 = loopback_addr(server2.redirect_uri());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let spammer = thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            if let Ok(mut s) = TcpStream::connect(&addr2) {
+                let _ = s.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let start2 = Instant::now();
+    let err2 = server2
+        .wait_for_code("st_spam", Duration::from_millis(150))
+        .unwrap_err();
+    let elapsed2 = start2.elapsed();
+    stop.store(true, Ordering::Release);
+    spammer.join().unwrap();
+    assert!(err2.to_string().contains("timed out"));
+    assert!(
+        elapsed2 < Duration::from_millis(500),
+        "repeated non-callback connections bypassed deadline: {elapsed2:?}"
+    );
+}
+
+#[test]
+#[allow(clippy::result_large_err)]
+fn poke_listener_performs_live_refresh_after_401_on_reused_unrefreshed_keychain_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server_thread = thread::spawn(move || {
+        // Attempt 1: AT1 -> 401
+        let s1 = accept_with_timeout(&listener, Duration::from_secs(5));
+        let _ = accept_hdr(s1, |req: &WsRequest, _resp: WsResponse| {
+            assert_eq!(req.headers().get("authorization").unwrap(), "Bearer AT1");
+            let mut err = ErrorResponse::new(Some("expired".into()));
+            *err.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(err)
+        });
+
+        // Attempt 2: reused AT2 (unrefreshed Keychain token) -> 401
+        let s2 = accept_with_timeout(&listener, Duration::from_secs(5));
+        let _ = accept_hdr(s2, |req: &WsRequest, _resp: WsResponse| {
+            assert_eq!(req.headers().get("authorization").unwrap(), "Bearer AT2");
+            let mut err = ErrorResponse::new(Some("also_expired".into()));
+            *err.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(err)
+        });
+
+        // Attempt 3: live-refreshed AT3 -> 101 Connected, then stop cleanly.
+        let s3 = accept_with_timeout(&listener, Duration::from_secs(5));
+        let mut ws = accept_hdr(s3, |req: &WsRequest, resp: WsResponse| {
+            assert_eq!(req.headers().get("authorization").unwrap(), "Bearer AT3");
+            Ok(resp)
+        })
+        .unwrap();
+        ws.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Library(POKE_CLOSE_ACCOUNT_DELETED),
+            reason: "done".into(),
+        })))
+        .unwrap();
+    });
+
+    let calls = Arc::new(Mutex::new(Vec::<(bool, Option<String>)>::new()));
+    let calls_bg = Arc::clone(&calls);
+    let events = Arc::new(Mutex::new(Vec::<PokeEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let url = format!("http://127.0.0.1:{port}");
+
+    let handle = spawn_poke_listener_with_retry(
+        move |force_refresh, failed_tok| {
+            let mut log = calls_bg.lock().unwrap();
+            log.push((force_refresh, failed_tok.map(str::to_owned)));
+            match log.len() {
+                1 => Ok(PokeAuth {
+                    server_url: url.clone(),
+                    device_id: "dev00001".into(),
+                    access_token: "AT1".into(),
+                    refreshed: false,
+                }),
+                // Simulates Keychain holding a different, unrefreshed AT2.
+                2 => Ok(PokeAuth {
+                    server_url: url.clone(),
+                    device_id: "dev00001".into(),
+                    access_token: "AT2".into(),
+                    refreshed: false,
+                }),
+                // Second retry triggers an actual refresh -> AT3.
+                _ => Ok(PokeAuth {
+                    server_url: url.clone(),
+                    device_id: "dev00001".into(),
+                    access_token: "AT3".into(),
+                    refreshed: true,
+                }),
+            }
+        },
+        move |ev| events_cb.lock().unwrap().push(ev),
+        PokeListenerConfig {
+            ping_interval: Duration::from_secs(60),
+            initial_backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_millis(50),
+        },
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handle.is_finished());
+    handle.join();
+    server_thread.join().unwrap();
+
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            (false, None),
+            (true, Some("AT1".into())),
+            (true, Some("AT2".into())),
+        ]
+    );
+    let recorded = events.lock().unwrap().clone();
+    assert!(!recorded.contains(&PokeEvent::SessionExpired));
+    assert!(recorded.contains(&PokeEvent::Connected));
+}
+
+#[test]
+fn poke_listener_applies_exponential_backoff_on_immediate_non_4000_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let accept_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let accept_times_srv = Arc::clone(&accept_times);
+    let server_thread = thread::spawn(move || {
+        for i in 0..4 {
+            let stream = accept_with_timeout(&listener, Duration::from_secs(5));
+            accept_times_srv.lock().unwrap().push(Instant::now());
+            let mut ws = accept(stream).unwrap();
+            let code = if i < 3 {
+                4002
+            } else {
+                POKE_CLOSE_ACCOUNT_DELETED
+            };
+            let _ = ws.close(Some(CloseFrame {
+                code: CloseCode::Library(code),
+                reason: "immediate_close".into(),
+            }));
+            let _ = ws.flush();
+        }
+    });
+
+    let url = format!("http://127.0.0.1:{port}");
+    let handle = spawn_poke_listener(
+        move |_| {
+            Ok(PokeAuth {
+                server_url: url.clone(),
+                device_id: "dev00001".into(),
+                access_token: "tok".into(),
+                refreshed: false,
+            })
+        },
+        |_| {},
+        PokeListenerConfig {
+            ping_interval: Duration::from_secs(60),
+            initial_backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_millis(400),
+        },
+    );
+
+    server_thread.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handle.is_finished());
+    handle.join();
+
+    let times = accept_times.lock().unwrap().clone();
+    assert_eq!(times.len(), 4);
+    let gap1 = times[1].duration_since(times[0]);
+    let gap2 = times[2].duration_since(times[1]);
+    let gap3 = times[3].duration_since(times[2]);
+    assert!(
+        gap3 >= Duration::from_millis(150),
+        "expected exponential backoff across immediate closes, got gap1={gap1:?} gap2={gap2:?} gap3={gap3:?}"
+    );
 }

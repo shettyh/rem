@@ -23,6 +23,8 @@ use crate::session::PokeAuth;
 pub const POKE_CLOSE_CONNECTION_LIMIT: u16 = 4000;
 pub const POKE_CLOSE_ACCOUNT_DELETED: u16 = 4001;
 const CONNECTION_LIMIT_MIN_COOLDOWN: Duration = Duration::from_secs(30);
+const HEALTHY_SESSION_RESET_WINDOW: Duration = Duration::from_secs(10);
+const MAX_REUSED_UNREFRESHED_401_HOPS: u8 = 2;
 const SOCKET_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -195,20 +197,22 @@ fn run_poke_loop<AuthFn, EventFn>(
     AuthFn: Fn(bool, Option<&str>) -> Result<PokeAuth, SyncError>,
     EventFn: Fn(PokeEvent),
 {
-    let mut backoff = config.initial_backoff.max(Duration::from_millis(50));
+    let initial_backoff = config.initial_backoff.max(Duration::from_millis(50));
+    let mut backoff = initial_backoff;
     let max_backoff = config.max_backoff.max(backoff);
     let mut consecutive_limit_closes: u32 = 0;
     let mut force_refresh = false;
     let mut failed_access_token: Option<String> = None;
+    let mut reused_401_hops: u8 = 0;
 
     while !shutdown.load(Ordering::Acquire) {
         let used_force_refresh = force_refresh;
-        let failed_token = if force_refresh {
-            failed_access_token.as_deref()
+        let prev_failed_token = if force_refresh {
+            failed_access_token.clone()
         } else {
             None
         };
-        let auth = match auth_provider(force_refresh, failed_token) {
+        let auth = match auth_provider(force_refresh, prev_failed_token.as_deref()) {
             Ok(auth) => {
                 force_refresh = false;
                 failed_access_token = None;
@@ -227,16 +231,18 @@ fn run_poke_loop<AuthFn, EventFn>(
             Err(SyncError::SubscriptionRequired { .. }) => {
                 force_refresh = false;
                 failed_access_token = None;
+                reused_401_hops = 0;
                 on_event(PokeEvent::SubscriptionRequired);
                 sleep_interruptible(max_backoff, &shutdown);
                 continue;
             }
             Err(err) => {
                 log::warn!("poke auth provider transient error: {err}");
-                force_refresh = false;
-                failed_access_token = None;
+                // Preserve `force_refresh` and `failed_access_token` across transient errors
+                // (e.g. 503/network/Keychain lock) so the next attempt retries refreshing instead
+                // of re-sending the already-rejected access token to `/v1/sync/ws`.
                 sleep_interruptible(backoff, &shutdown);
-                backoff = (backoff * 2).min(max_backoff);
+                backoff = backoff.saturating_mul(2).min(max_backoff);
                 continue;
             }
         };
@@ -275,35 +281,50 @@ fn run_poke_loop<AuthFn, EventFn>(
             Err(WsError::Http(resp)) => {
                 match resp.status().as_u16() {
                     401 => {
-                        if used_force_refresh {
+                        let reused_different_unrefreshed = used_force_refresh
+                            && !auth.refreshed
+                            && reused_401_hops < MAX_REUSED_UNREFRESHED_401_HOPS
+                            && prev_failed_token
+                                .as_deref()
+                                .map(str::trim)
+                                .is_some_and(|prev| prev != auth.access_token.trim());
+                        if used_force_refresh && !reused_different_unrefreshed {
                             log::warn!(
                                 "poke WS upgrade returned 401 immediately after force_refresh; emitting SessionExpired"
                             );
                             on_event(PokeEvent::SessionExpired);
                             break;
                         }
+                        if reused_different_unrefreshed {
+                            reused_401_hops = reused_401_hops.saturating_add(1);
+                        } else {
+                            reused_401_hops = 0;
+                        }
                         force_refresh = true;
                         failed_access_token = Some(auth.access_token.clone());
                         on_event(PokeEvent::AuthFailed);
                         sleep_interruptible(backoff, &shutdown);
-                        backoff = (backoff * 2).min(max_backoff);
+                        backoff = backoff.saturating_mul(2).min(max_backoff);
                     }
                     402 => {
+                        reused_401_hops = 0;
                         on_event(PokeEvent::SubscriptionRequired);
                         sleep_interruptible(max_backoff, &shutdown);
                     }
                     status => {
+                        reused_401_hops = 0;
                         log::warn!("poke WS upgrade failed with HTTP {status}");
                         sleep_interruptible(backoff, &shutdown);
-                        backoff = (backoff * 2).min(max_backoff);
+                        backoff = backoff.saturating_mul(2).min(max_backoff);
                     }
                 }
                 continue;
             }
             Err(err) => {
+                reused_401_hops = 0;
                 log::warn!("poke WS connect error: {err}");
                 sleep_interruptible(backoff, &shutdown);
-                backoff = (backoff * 2).min(max_backoff);
+                backoff = backoff.saturating_mul(2).min(max_backoff);
                 continue;
             }
         };
@@ -313,8 +334,8 @@ fn run_poke_loop<AuthFn, EventFn>(
             Some(SOCKET_POLL_TIMEOUT),
             Some(SOCKET_WRITE_TIMEOUT),
         );
+        reused_401_hops = 0;
         connected.store(true, Ordering::Release);
-        backoff = config.initial_backoff.max(Duration::from_millis(50));
         on_event(PokeEvent::Connected);
 
         let connected_at = Instant::now();
@@ -386,14 +407,20 @@ fn run_poke_loop<AuthFn, EventFn>(
             }
             let delay = connection_limit_backoff(max_backoff, consecutive_limit_closes);
             consecutive_limit_closes = consecutive_limit_closes.saturating_add(1);
-            backoff = (delay * 2).min(max_backoff);
+            backoff = initial_backoff;
             delay
         } else {
             // Includes close code 4002 (session_revoked / entitlement_revoked), which stays
             // reconnectable so the next upgrade handshake cleanly hits HTTP 401/402.
+            // Only reset backoff after a connection stayed healthy long enough; immediate
+            // disconnect loops must still back off exponentially.
             consecutive_limit_closes = 0;
+            let healthy_window = HEALTHY_SESSION_RESET_WINDOW.min(max_backoff);
+            if connected_at.elapsed() >= healthy_window {
+                backoff = initial_backoff;
+            }
             let delay = backoff;
-            backoff = (backoff * 2).min(max_backoff);
+            backoff = backoff.saturating_mul(2).min(max_backoff);
             delay
         };
         sleep_interruptible(delay, &shutdown);
@@ -502,13 +529,18 @@ fn ensure_rustls_crypto_provider() {
 }
 
 fn sleep_interruptible(duration: Duration, shutdown: &AtomicBool) {
-    let deadline = Instant::now() + duration;
+    let deadline = Instant::now().checked_add(duration);
     while !shutdown.load(Ordering::Acquire) {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let step = (deadline - now).min(Duration::from_millis(100));
+        let step = match deadline {
+            Some(dl) => {
+                let now = Instant::now();
+                if now >= dl {
+                    break;
+                }
+                (dl - now).min(Duration::from_millis(100))
+            }
+            None => Duration::from_millis(100),
+        };
         thread::sleep(step);
     }
 }
@@ -585,6 +617,7 @@ mod tests {
                     server_url: server_url.clone(),
                     device_id: "dev12345".into(),
                     access_token: "tok".into(),
+                    refreshed: false,
                 })
             },
             move |event| events_bg.lock().unwrap().push(event),

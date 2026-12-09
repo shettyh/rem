@@ -20,6 +20,22 @@ use crate::{
 
 const MAX_REMOTE_HLC_DRIFT_MS: u64 = 86_400_000;
 
+fn canonicalize_sync_server_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(split_idx);
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
+            tail
+        )
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn current_wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -125,7 +141,10 @@ impl Collection {
         let existing_account =
             get_sync_meta(&transaction, "account_id")?.filter(|value| !value.is_empty());
         if let (Some(bound_server), Some(bound_account)) = (&existing_server, &existing_account) {
-            if bound_server != server_url || bound_account != account_id {
+            if canonicalize_sync_server_url(bound_server)
+                != canonicalize_sync_server_url(server_url)
+                || bound_account != account_id
+            {
                 return Err(CollectionError::Conflict {
                     kind: "sync_account",
                     id: bound_account.clone(),

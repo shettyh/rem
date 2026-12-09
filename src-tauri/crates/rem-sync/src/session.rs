@@ -62,6 +62,9 @@ pub struct PokeAuth {
     pub server_url: String,
     pub device_id: String,
     pub access_token: String,
+    /// `true` when this call performed a live OAuth token refresh (as opposed to reusing a
+    /// cached or already-rotated Keychain token).
+    pub refreshed: bool,
 }
 
 /// Prepare authenticated WebSocket poke credentials (`server_url`, `device_id`, fresh `access_token`)
@@ -163,8 +166,9 @@ pub fn prepare_poke_auth_for_retry_with_client(
         creds.needs_refresh(effective_now, TOKEN_REFRESH_LEEWAY_MS)
     };
 
+    let mut refreshed = false;
     if should_refresh {
-        creds = refresh_and_persist(
+        let (next_creds, did_live_refresh) = refresh_and_persist_with_status(
             collection,
             store,
             auth_client,
@@ -174,12 +178,15 @@ pub fn prepare_poke_auth_for_retry_with_client(
             &creds,
             &clock,
         )?;
+        creds = next_creds;
+        refreshed = did_live_refresh;
     }
 
     Ok(PokeAuth {
         server_url,
         device_id: state.device_id,
         access_token: creds.bearer_token().to_owned(),
+        refreshed,
     })
 }
 
@@ -223,8 +230,9 @@ pub fn connect_collection(
     let state = collection.sync_state()?;
     let device_id = state.device_id.clone();
 
+    let mut same_binding = false;
     if let (Some(bound_url), Some(bound_account)) = (&state.server_url, &state.account_id) {
-        let same_binding =
+        same_binding =
             normalize_server_url(bound_url) == normalized_url && bound_account == &incoming_account;
         if !same_binding {
             if !reset_existing_binding {
@@ -261,7 +269,19 @@ pub fn connect_collection(
         &incoming_account,
         &device_id,
     );
-    clear_pending_refresh_write(&normalized_url, &incoming_account, &device_id);
+
+    // Snapshot pre-existing credentials when re-authenticating the same binding so an
+    // `enable_cloud_sync` failure restores them instead of wiping a valid Keychain entry.
+    let previous_creds = if same_binding {
+        Some(load_collection_credentials(
+            store,
+            &normalized_url,
+            &incoming_account,
+            &device_id,
+        ))
+    } else {
+        None
+    };
 
     save_collection_credentials(
         store,
@@ -270,16 +290,35 @@ pub fn connect_collection(
         &device_id,
         credentials,
     )?;
+    // Only clear any in-process pending refresh write AFTER the new credentials are saved.
+    clear_pending_refresh_write(&normalized_url, &incoming_account, &device_id);
+
+    let rollback_credentials = || match &previous_creds {
+        Some(Ok(Some(prev))) => {
+            let _ = save_collection_credentials(
+                store,
+                &normalized_url,
+                &incoming_account,
+                &device_id,
+                prev,
+            );
+        }
+        Some(Err(_)) => {}
+        Some(Ok(None)) | None => {
+            let _ = delete_collection_credentials(
+                store,
+                &normalized_url,
+                &incoming_account,
+                &device_id,
+            );
+        }
+    };
+
     let enqueued =
         match collection.enable_cloud_sync(&normalized_url, &incoming_account, clock.now_ms()) {
             Ok(count) => count,
             Err(CollectionError::Conflict { id, .. }) => {
-                let _ = delete_collection_credentials(
-                    store,
-                    &normalized_url,
-                    &incoming_account,
-                    &device_id,
-                );
+                rollback_credentials();
                 return Err(SyncError::AccountMismatch {
                     bound_server_url: state.server_url.unwrap_or_default(),
                     bound_account_id: id,
@@ -288,12 +327,7 @@ pub fn connect_collection(
                 });
             }
             Err(err) => {
-                let _ = delete_collection_credentials(
-                    store,
-                    &normalized_url,
-                    &incoming_account,
-                    &device_id,
-                );
+                rollback_credentials();
                 return Err(SyncError::Collection(err));
             }
         };
@@ -398,47 +432,11 @@ where
 /// Sign out: revoke server refresh token (best-effort), delete local Keychain entry, pause sync.
 /// Local cards and account binding in `sync_meta` remain intact.
 pub fn sign_out(collection: &Collection, store: &dyn CredentialStore) -> Result<(), SyncError> {
-    let state = collection.sync_state()?;
-    if let (Some(server_url), Some(account_id)) = (&state.server_url, &state.account_id) {
-        let lock = refresh_lock_for(server_url, account_id, &state.device_id);
-        let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _cross_process_guard = acquire_cross_process_refresh_lock(
-            collection,
-            server_url,
-            account_id,
-            &state.device_id,
-        );
-
-        let pending = take_pending_refresh_write(server_url, account_id, &state.device_id);
-        let loaded = load_collection_credentials(store, server_url, account_id, &state.device_id)
-            .ok()
-            .flatten();
-        let refresh_to_revoke = pending
-            .as_ref()
-            .and_then(|p| {
-                if loaded.as_ref().and_then(|c| c.refresh_token())
-                    == Some(p.previous_refresh_token.as_str())
-                {
-                    p.updated.refresh_token().map(str::to_owned)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                loaded
-                    .as_ref()
-                    .and_then(|c| c.refresh_token().map(str::to_owned))
-            });
-
-        if let Some(refresh_token) = refresh_to_revoke {
-            if let Ok(auth_client) = HttpAuthClient::new(server_url) {
-                let _ = auth_client.logout(&refresh_token);
-            }
+    sign_out_inner(collection, store, |server_url, refresh_token| {
+        if let Ok(auth_client) = HttpAuthClient::new(server_url) {
+            let _ = auth_client.logout(refresh_token);
         }
-        delete_collection_credentials(store, server_url, account_id, &state.device_id)?;
-    }
-    collection.disable_cloud_sync()?;
-    Ok(())
+    })
 }
 
 pub fn sign_out_with_client(
@@ -446,7 +444,22 @@ pub fn sign_out_with_client(
     store: &dyn CredentialStore,
     auth_client: &dyn AuthClient,
 ) -> Result<(), SyncError> {
+    sign_out_inner(collection, store, |_server_url, refresh_token| {
+        let _ = auth_client.logout(refresh_token);
+    })
+}
+
+fn sign_out_inner<F>(
+    collection: &Collection,
+    store: &dyn CredentialStore,
+    revoke: F,
+) -> Result<(), SyncError>
+where
+    F: Fn(&str, &str),
+{
     let state = collection.sync_state()?;
+    let mut cred_delete_err: Option<SyncError> = None;
+
     if let (Some(server_url), Some(account_id)) = (&state.server_url, &state.account_id) {
         let lock = refresh_lock_for(server_url, account_id, &state.device_id);
         let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -458,32 +471,56 @@ pub fn sign_out_with_client(
         );
 
         let pending = take_pending_refresh_write(server_url, account_id, &state.device_id);
-        let loaded = load_collection_credentials(store, server_url, account_id, &state.device_id)
-            .ok()
-            .flatten();
-        let refresh_to_revoke = pending
-            .as_ref()
-            .and_then(|p| {
-                if loaded.as_ref().and_then(|c| c.refresh_token())
-                    == Some(p.previous_refresh_token.as_str())
-                {
-                    p.updated.refresh_token().map(str::to_owned)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                loaded
-                    .as_ref()
-                    .and_then(|c| c.refresh_token().map(str::to_owned))
-            });
+        let loaded_result =
+            load_collection_credentials(store, server_url, account_id, &state.device_id);
 
-        if let Some(refresh_token) = refresh_to_revoke {
-            let _ = auth_client.logout(&refresh_token);
+        let mut tokens_to_revoke: Vec<String> = Vec::new();
+        match loaded_result {
+            Ok(Some(loaded)) => {
+                let loaded_rt = loaded.refresh_token().map(str::to_owned);
+                if let Some(p) = &pending {
+                    if loaded_rt.as_deref() == Some(p.previous_refresh_token.as_str()) {
+                        if let Some(rt) = p.updated.refresh_token() {
+                            tokens_to_revoke.push(rt.to_owned());
+                        }
+                    } else {
+                        if let Some(rt) = loaded_rt {
+                            tokens_to_revoke.push(rt);
+                        }
+                        if let Some(pending_rt) = p.updated.refresh_token() {
+                            if !tokens_to_revoke.iter().any(|t| t == pending_rt) {
+                                tokens_to_revoke.push(pending_rt.to_owned());
+                            }
+                        }
+                    }
+                } else if let Some(rt) = loaded_rt {
+                    tokens_to_revoke.push(rt);
+                }
+            }
+            Ok(None) | Err(_) => {
+                // Even if Keychain read failed (or returned None), still revoke any in-memory
+                // rotated refresh token so the server session does not stay active.
+                if let Some(rt) = pending
+                    .as_ref()
+                    .and_then(|p| p.updated.refresh_token().map(str::to_owned))
+                {
+                    tokens_to_revoke.push(rt);
+                }
+            }
         }
-        delete_collection_credentials(store, server_url, account_id, &state.device_id)?;
+
+        for refresh_token in tokens_to_revoke {
+            revoke(server_url, &refresh_token);
+        }
+        cred_delete_err =
+            delete_collection_credentials(store, server_url, account_id, &state.device_id).err();
     }
+
+    // Always pause local cloud sync even if Keychain deletion failed, since server logout ran.
     collection.disable_cloud_sync()?;
+    if let Some(err) = cred_delete_err {
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -557,7 +594,7 @@ pub fn delete_cloud_account_with_client(
         Err(err) => return Err(err),
     }
 
-    {
+    let cred_delete_err = {
         let lock = refresh_lock_for(&server_url, &account_id, &state.device_id);
         let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _cross_process_guard = acquire_cross_process_refresh_lock(
@@ -567,9 +604,17 @@ pub fn delete_cloud_account_with_client(
             &state.device_id,
         );
         clear_pending_refresh_write(&server_url, &account_id, &state.device_id);
-        delete_collection_credentials(store, &server_url, &account_id, &state.device_id)?;
-    }
+        delete_collection_credentials(store, &server_url, &account_id, &state.device_id).err()
+    };
+    // The cloud account has already been permanently deleted on the server; unconditionally reset
+    // local sync binding so the collection never remains wedged in Cloud mode.
     collection.reset_cloud_sync()?;
+    if let Some(err) = cred_delete_err {
+        log::warn!(
+            "cloud account deleted and local sync reset, but credential cleanup failed: {err}"
+        );
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -977,6 +1022,30 @@ fn refresh_and_persist(
     stale_creds: &StoredCredentials,
     clock: &WallClockAnchor,
 ) -> Result<StoredCredentials, SyncError> {
+    refresh_and_persist_with_status(
+        collection,
+        store,
+        auth_client,
+        server_url,
+        account_id,
+        device_id,
+        stale_creds,
+        clock,
+    )
+    .map(|(creds, _)| creds)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_and_persist_with_status(
+    collection: &Collection,
+    store: &dyn CredentialStore,
+    auth_client: &dyn AuthClient,
+    server_url: &str,
+    account_id: &str,
+    device_id: &str,
+    stale_creds: &StoredCredentials,
+    clock: &WallClockAnchor,
+) -> Result<(StoredCredentials, bool), SyncError> {
     let Some(stale_refresh) = stale_creds.refresh_token() else {
         return Err(SyncError::Unauthorized);
     };
@@ -998,7 +1067,7 @@ fn refresh_and_persist(
             let rotated = current.refresh_token() != Some(stale_refresh)
                 || current.bearer_token() != stale_creds.bearer_token();
             if rotated && !current.needs_refresh(clock.now_ms(), TOKEN_REFRESH_LEEWAY_MS) {
-                return Ok(current);
+                return Ok((current, false));
             }
             current
         }
@@ -1053,7 +1122,30 @@ fn refresh_and_persist(
             ));
         }
         Ok(Some(current)) if current.refresh_token() != Some(refresh_token) => {
-            return Ok(current);
+            if !current.needs_refresh(clock.now_ms(), TOKEN_REFRESH_LEEWAY_MS) {
+                return Ok((current, false));
+            }
+            if let Some(ext_rt) = current.refresh_token() {
+                if let Ok(ext_resp) = auth_client.refresh_token(ext_rt, device_id) {
+                    let ext_updated =
+                        StoredCredentials::from_oauth_response(ext_resp, clock.now_ms())
+                            .with_device_id(device_id);
+                    if ext_updated.account_id() == account_id
+                        && save_credentials_with_retry(
+                            store,
+                            server_url,
+                            account_id,
+                            device_id,
+                            &ext_updated,
+                        )
+                        .is_ok()
+                    {
+                        return Ok((ext_updated, true));
+                    }
+                }
+            }
+            // External replacement was already expired and could not be refreshed; fall through
+            // to persist our freshly minted `updated` credentials.
         }
         Ok(Some(_)) | Err(_) => {}
     }
@@ -1076,5 +1168,5 @@ fn refresh_and_persist(
         );
         return Err(err);
     }
-    Ok(updated)
+    Ok((updated, true))
 }

@@ -1745,3 +1745,444 @@ fn refresh_retries_once_on_transport_error_and_bounds_retries() {
     assert!(matches!(err, SyncError::Transport(_)));
     assert_eq!(*auth_offline.refresh_attempts.lock().unwrap(), 2);
 }
+
+#[test]
+fn delete_cloud_account_and_sign_out_always_update_local_mode_on_keychain_delete_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DeleteFailStore {
+        inner: MemoryCredentialStore,
+        fail_delete: AtomicBool,
+    }
+    impl CredentialStore for DeleteFailStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            self.inner.save(server_url, account_id, credentials)
+        }
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            if self.fail_delete.load(Ordering::SeqCst) {
+                return Err(SyncError::CredentialStore("keychain delete failed".into()));
+            }
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let server_url = "https://sync-atomic.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_atomic".into(),
+        email: Some("atomic@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-atomic".into(),
+        access_expires_at: 9_999_999,
+        refresh_token: "rt-atomic".into(),
+        device_id: None,
+    };
+
+    // 1. delete_cloud_account resets local DB even when Keychain delete fails after server DELETE.
+    let (_dir1, col1) = open_temp_collection();
+    let store1 = DeleteFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_delete: AtomicBool::new(false),
+    };
+    connect_collection(&col1, &store1, server_url, &creds, 1_000, false).unwrap();
+    store1.fail_delete.store(true, Ordering::SeqCst);
+    let auth1 = MockAuthClient::new("usr_atomic", "jwt-atomic");
+    let del_err = delete_cloud_account_with_client(&col1, &store1, &auth1, 2_000).unwrap_err();
+    assert!(matches!(del_err, SyncError::CredentialStore(_)));
+    assert_eq!(
+        auth1.deleted_tokens.lock().unwrap().as_slice(),
+        &["jwt-atomic"]
+    );
+    let st1 = col1.sync_state().unwrap();
+    assert_eq!(st1.mode, SyncMode::Local);
+    assert!(st1.account_id.is_none());
+    assert!(st1.server_url.is_none());
+
+    // 2. sign_out pauses local cloud sync even when Keychain delete fails after server logout.
+    let (_dir2, col2) = open_temp_collection();
+    let store2 = DeleteFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_delete: AtomicBool::new(false),
+    };
+    connect_collection(&col2, &store2, server_url, &creds, 1_000, false).unwrap();
+    store2.fail_delete.store(true, Ordering::SeqCst);
+    let auth2 = MockAuthClient::new("usr_atomic", "jwt-atomic");
+    let out_err = sign_out_with_client(&col2, &store2, &auth2).unwrap_err();
+    assert!(matches!(out_err, SyncError::CredentialStore(_)));
+    assert_eq!(
+        auth2.logout_tokens.lock().unwrap().as_slice(),
+        &["rt-atomic"]
+    );
+    assert_eq!(col2.sync_state().unwrap().mode, SyncMode::Local);
+}
+
+#[test]
+fn sign_out_revokes_pending_refresh_token_on_load_error_and_connect_preserves_pending_on_save_fail()
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FlakyStore {
+        inner: MemoryCredentialStore,
+        fail_load_once: AtomicBool,
+        fail_save: AtomicBool,
+    }
+    impl CredentialStore for FlakyStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            if self.fail_load_once.swap(false, Ordering::SeqCst) {
+                return Err(SyncError::CredentialStore("transient load error".into()));
+            }
+            self.inner.load(server_url, account_id)
+        }
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            if self.fail_save.load(Ordering::SeqCst) {
+                return Err(SyncError::CredentialStore("transient save error".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let server_url = "https://sync-pending-edge.example.com";
+    let expired = StoredCredentials::OAuth {
+        account_id: "usr_pe".into(),
+        email: Some("pe@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-exp".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-orig".into(),
+        device_id: None,
+    };
+
+    // Part A: failed `connect_collection` save must NOT wipe `pending_refresh_writes`.
+    let (_dir_a, col_a) = open_temp_collection();
+    let store_a = FlakyStore {
+        inner: MemoryCredentialStore::default(),
+        fail_load_once: AtomicBool::new(false),
+        fail_save: AtomicBool::new(false),
+    };
+    connect_collection(&col_a, &store_a, server_url, &expired, 500, false).unwrap();
+    let auth_a = MockAuthClient::new("usr_pe", "jwt-exp");
+    store_a.fail_save.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        fetch_account_with_client(&col_a, &store_a, &auth_a, 2_000),
+        Err(SyncError::CredentialStore(_))
+    ));
+    assert_eq!(*auth_a.refresh_count.lock().unwrap(), 1);
+    // Failed reconnect must preserve the pending write-back slot.
+    assert!(connect_collection(&col_a, &store_a, server_url, &expired, 2_100, false).is_err());
+    store_a.fail_save.store(false, Ordering::SeqCst);
+    let profile = fetch_account_with_client(&col_a, &store_a, &auth_a, 2_200).unwrap();
+    assert_eq!(profile.id, "usr_pe");
+    assert_eq!(
+        *auth_a.refresh_count.lock().unwrap(),
+        1,
+        "pending rotated credential must flush without redundant refresh"
+    );
+
+    // Part B: `sign_out` with Keychain load error still revokes in-memory pending RT.
+    let (_dir_b, col_b) = open_temp_collection();
+    let store_b = FlakyStore {
+        inner: MemoryCredentialStore::default(),
+        fail_load_once: AtomicBool::new(false),
+        fail_save: AtomicBool::new(false),
+    };
+    connect_collection(&col_b, &store_b, server_url, &expired, 500, false).unwrap();
+    let auth_b = MockAuthClient::new("usr_pe", "jwt-exp");
+    store_b.fail_save.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        fetch_account_with_client(&col_b, &store_b, &auth_b, 2_000),
+        Err(SyncError::CredentialStore(_))
+    ));
+    store_b.fail_save.store(false, Ordering::SeqCst);
+    store_b.fail_load_once.store(true, Ordering::SeqCst);
+    sign_out_with_client(&col_b, &store_b, &auth_b).unwrap();
+    assert!(
+        auth_b
+            .logout_tokens
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "rt-orig-rot-1"),
+        "sign_out must revoke in-memory pending rotated refresh token even when load fails"
+    );
+}
+
+#[test]
+fn delete_collection_credentials_propagates_legacy_load_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct LoadFailStore {
+        inner: MemoryCredentialStore,
+        fail_load: AtomicBool,
+    }
+    impl CredentialStore for LoadFailStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            if self.fail_load.load(Ordering::SeqCst) {
+                return Err(SyncError::CredentialStore("keychain locked".into()));
+            }
+            self.inner.load(server_url, account_id)
+        }
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            self.inner.save(server_url, account_id, credentials)
+        }
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let store = LoadFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_load: AtomicBool::new(false),
+    };
+    let url = "https://sync.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_leg_err".into(),
+        email: None,
+        provider: "google".into(),
+        access_token: "jwt".into(),
+        access_expires_at: 9_999_999,
+        refresh_token: "rt".into(),
+        device_id: None,
+    };
+    store.inner.save(url, "usr_leg_err", &creds).unwrap();
+    store.fail_load.store(true, Ordering::SeqCst);
+    let err = delete_collection_credentials(&store, url, "usr_leg_err", "dev00001").unwrap_err();
+    assert!(matches!(err, SyncError::CredentialStore(_)));
+}
+
+#[test]
+fn connect_collection_handles_url_casing_and_restores_credentials_on_same_binding_error() {
+    let (_dir, col) = open_temp_collection();
+    let store = MemoryCredentialStore::default();
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_case".into(),
+        email: Some("case@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-1".into(),
+        access_expires_at: 9_999_999,
+        refresh_token: "rt-1".into(),
+        device_id: None,
+    };
+
+    // Case-insensitive host matching avoids false AccountMismatch.
+    connect_collection(
+        &col,
+        &store,
+        "https://Sync.Example.COM/",
+        &creds,
+        1_000,
+        false,
+    )
+    .unwrap();
+    let reconnected = connect_collection(
+        &col,
+        &store,
+        "https://sync.example.com",
+        &creds,
+        1_100,
+        false,
+    )
+    .unwrap();
+    assert_eq!(reconnected.server_url, "https://sync.example.com");
+
+    // Legacy trailing-slash binding in sync_meta also reconnects cleanly without wiping creds.
+    let (_dir2, col2) = open_temp_collection();
+    let store2 = MemoryCredentialStore::default();
+    col2.enable_cloud_sync("https://Sync.Example.com/", "usr_case", 1_000)
+        .unwrap();
+    let dev2 = col2.sync_state().unwrap().device_id;
+    save_collection_credentials(
+        &store2,
+        "https://sync.example.com",
+        "usr_case",
+        &dev2,
+        &creds,
+    )
+    .unwrap();
+    connect_collection(
+        &col2,
+        &store2,
+        "https://sync.example.com",
+        &creds,
+        1_200,
+        false,
+    )
+    .unwrap();
+    assert!(
+        load_collection_credentials(&store2, "https://sync.example.com", "usr_case", &dev2)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn refresh_and_persist_does_not_return_expired_midflight_external_replacement() {
+    use rem_sync::prepare_poke_auth_for_retry_with_client;
+
+    struct MidFlightReplacingAuth {
+        store: Arc<MemoryCredentialStore>,
+        server_url: String,
+        account_id: String,
+        device_id: String,
+        injected: Mutex<bool>,
+    }
+
+    impl AuthClient for MidFlightReplacingAuth {
+        fn fetch_providers(&self) -> Result<AuthProviders, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_code(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_apple_native(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn refresh_token(
+            &self,
+            refresh_token: &str,
+            _device_id: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            let mut injected = self.injected.lock().unwrap();
+            if !*injected {
+                *injected = true;
+                // Simulate external writer placing an ALREADY-EXPIRED credential in Keychain.
+                let ext = StoredCredentials::OAuth {
+                    account_id: self.account_id.clone(),
+                    email: None,
+                    provider: "google".into(),
+                    access_token: "jwt-expired-external".into(),
+                    access_expires_at: 100,
+                    refresh_token: "rt-external".into(),
+                    device_id: Some(self.device_id.clone()),
+                };
+                save_collection_credentials(
+                    self.store.as_ref(),
+                    &self.server_url,
+                    &self.account_id,
+                    &self.device_id,
+                    &ext,
+                )
+                .unwrap();
+            }
+            Ok(AuthTokenResponse {
+                access_token: format!("jwt-fresh-from-{refresh_token}"),
+                expires_in: 3600,
+                refresh_token: format!("rt-fresh-from-{refresh_token}"),
+                account: AuthAccount {
+                    id: self.account_id.clone(),
+                    email: None,
+                    provider: "google".into(),
+                },
+            })
+        }
+        fn logout(&self, _: &str) -> Result<(), SyncError> {
+            Ok(())
+        }
+        fn get_account(&self, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn start_trial(&self, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_checkout(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_portal(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn delete_account(&self, _: &str) -> Result<(), SyncError> {
+            unimplemented!()
+        }
+    }
+
+    let (_dir, col) = open_temp_collection();
+    let store = Arc::new(MemoryCredentialStore::default());
+    let server_url = "https://sync-midflight.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_mf".into(),
+        email: None,
+        provider: "google".into(),
+        access_token: "jwt-old".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-init".into(),
+        device_id: None,
+    };
+    connect_collection(&col, store.as_ref(), server_url, &creds, 500, false).unwrap();
+    let device_id = col.sync_state().unwrap().device_id;
+    let auth = MidFlightReplacingAuth {
+        store: Arc::clone(&store),
+        server_url: server_url.to_owned(),
+        account_id: "usr_mf".to_owned(),
+        device_id: device_id.clone(),
+        injected: Mutex::new(false),
+    };
+
+    let poke =
+        prepare_poke_auth_for_retry_with_client(&col, store.as_ref(), &auth, 5_000, false, None)
+            .unwrap();
+    assert_ne!(poke.access_token, "jwt-expired-external");
+    assert!(poke.refreshed);
+
+    // Defense-in-depth: u64::MAX expires_in saturates instead of wrapping negative.
+    let huge = StoredCredentials::from_oauth_response(
+        AuthTokenResponse {
+            access_token: "jwt-huge".into(),
+            expires_in: u64::MAX,
+            refresh_token: "rt-huge".into(),
+            account: AuthAccount {
+                id: "usr_mf".into(),
+                email: None,
+                provider: "google".into(),
+            },
+        },
+        5_000,
+    );
+    assert!(!huge.needs_refresh(5_000, 60_000));
+}

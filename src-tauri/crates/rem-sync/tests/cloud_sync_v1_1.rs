@@ -719,6 +719,7 @@ fn poke_listener_sends_auth_headers_handles_401_refresh_poke_ping_and_4001_stop(
                 server_url: server_url.clone(),
                 device_id: "dev12345".into(),
                 access_token: token.into(),
+                refreshed: force_refresh,
             })
         },
         move |event| {

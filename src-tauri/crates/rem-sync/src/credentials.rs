@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::error::SyncError;
 use crate::protocol::AuthTokenResponse;
@@ -60,7 +61,9 @@ impl fmt::Debug for StoredCredentials {
 
 impl StoredCredentials {
     pub fn from_oauth_response(response: AuthTokenResponse, now_ms: i64) -> Self {
-        let ttl_ms = (response.expires_in as i64).saturating_mul(1_000);
+        let ttl_ms = i64::try_from(response.expires_in)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000);
         Self::OAuth {
             account_id: response.account.id,
             email: response.account.email,
@@ -168,7 +171,16 @@ pub trait CredentialStore: Send + Sync {
 }
 
 pub fn normalize_server_url(server_url: &str) -> String {
-    server_url.trim().trim_end_matches('/').to_owned()
+    let trimmed = server_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return trimmed.to_owned();
+    }
+    if let Ok(parsed) = Url::parse(trimmed) {
+        // `Url` canonicalizes case-insensitive scheme and host per RFC 3986 while preserving
+        // path case, query, fragment, and userinfo for downstream validation.
+        return parsed.as_str().trim_end_matches('/').to_owned();
+    }
+    trimmed.to_owned()
 }
 
 /// Build the Keychain account identifier scoped by `(account_id, device_id)`.
@@ -274,7 +286,7 @@ pub fn delete_collection_credentials(
     store.delete(server_url, &scoped_account)?;
 
     if !dev.is_empty() {
-        if let Ok(Some(legacy)) = store.load(server_url, account_id) {
+        if let Some(legacy) = store.load(server_url, account_id)? {
             if legacy.device_id().is_none() || legacy.device_id() == Some(dev) {
                 store.delete(server_url, account_id)?;
             }
