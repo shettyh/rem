@@ -1775,3 +1775,412 @@ fn multi_variant_anki21_and_anki21b_combined_deck_round_trips_cleanly() {
     assert_eq!(reimport.imported_cards, 8);
     assert_eq!(snapshot(&col_21b), snap_21b);
 }
+
+fn build_single_model_apkg_with_media(
+    deck_name: &str,
+    is_cloze: bool,
+    fields: &[&str],
+    qfmt: &str,
+    afmt: &str,
+    notes: &[(&str, &[&str], &[i64])],
+    media_files: &[(&str, &[u8])],
+) -> Vec<u8> {
+    let temp = NamedTempFile::new().unwrap();
+    let conn = Connection::open(temp.path()).unwrap();
+    let crt_secs = (NOW / 1000) - 10 * 86_400;
+
+    let decks_json = serde_json::json!({
+        "10": { "id": 10, "name": deck_name }
+    })
+    .to_string();
+
+    let flds_json: Vec<serde_json::Value> = fields
+        .iter()
+        .map(|name| serde_json::json!({ "name": name }))
+        .collect();
+    let models_json = serde_json::json!({
+        "100": {
+            "id": 100,
+            "name": "TestModel",
+            "type": if is_cloze { 1 } else { 0 },
+            "flds": flds_json,
+            "tmpls": [
+                { "name": "Card 1", "ord": 0, "qfmt": qfmt, "afmt": afmt }
+            ]
+        }
+    })
+    .to_string();
+
+    conn.execute_batch(
+        "
+        CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL, models TEXT NOT NULL, decks TEXT NOT NULL);
+        CREATE TABLE notes (id INTEGER PRIMARY KEY, mid INTEGER NOT NULL, tags TEXT NOT NULL, flds TEXT NOT NULL);
+        CREATE TABLE cards (
+            id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL, ord INTEGER NOT NULL,
+            type INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL, ivl INTEGER NOT NULL,
+            factor INTEGER NOT NULL, reps INTEGER NOT NULL, lapses INTEGER NOT NULL, data TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE revlog (
+            id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, ease INTEGER NOT NULL,
+            ivl INTEGER NOT NULL, lastIvl INTEGER NOT NULL, factor INTEGER NOT NULL,
+            time INTEGER NOT NULL, type INTEGER NOT NULL
+        );
+        ",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO col(id, crt, models, decks) VALUES (1, ?1, ?2, ?3)",
+        params![crt_secs, models_json, decks_json],
+    )
+    .unwrap();
+
+    let mut next_cid = 2001_i64;
+    for (idx, (tags, vals, ords)) in notes.iter().enumerate() {
+        let nid = 1001 + idx as i64;
+        let flds = vals.join("\x1f");
+        conn.execute(
+            "INSERT INTO notes(id, mid, tags, flds) VALUES (?1, 100, ?2, ?3)",
+            params![nid, tags, flds],
+        )
+        .unwrap();
+        for &ord in *ords {
+            conn.execute(
+                "INSERT INTO cards(id, nid, did, ord, type, queue, due, ivl, factor, reps, lapses)
+                 VALUES (?1, ?2, 10, ?3, 0, 0, 1, 0, 0, 0, 0)",
+                params![next_cid, nid, ord],
+            )
+            .unwrap();
+            next_cid += 1;
+        }
+    }
+    drop(conn);
+
+    let db_bytes = std::fs::read(temp.path()).unwrap();
+    let mut media_manifest = serde_json::Map::new();
+    for (idx, (name, _)) in media_files.iter().enumerate() {
+        media_manifest.insert(idx.to_string(), serde_json::Value::String((*name).into()));
+    }
+    let media_json = serde_json::Value::Object(media_manifest).to_string();
+
+    let mut apkg = Vec::new();
+    {
+        let mut zip = ZipWriter::new(std::io::Cursor::new(&mut apkg));
+        let opts = SimpleFileOptions::default();
+        zip.start_file("collection.anki21", opts).unwrap();
+        zip.write_all(&db_bytes).unwrap();
+        zip.start_file("media", opts).unwrap();
+        zip.write_all(media_json.as_bytes()).unwrap();
+        for (idx, (_, bytes)) in media_files.iter().enumerate() {
+            zip.start_file(idx.to_string(), opts).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    apkg
+}
+
+#[test]
+fn apkg_math_placeholders_cannot_bypass_link_escaping_attributes_or_gfm_table_pipes() {
+    let front_html = concat!(
+        r#"<!-- \(ignored_comment\) -->"#,
+        r#"<a href="https://ok.com">\(foo](javascript:alert(1))\)</a> "#,
+        r#"<a href="https://ok.com/\(x)[evil](javascript:alert(2))\)">attr-link</a> "#,
+        r#"<a href="https://ok.com"><b>\(bar](javascript:alert(3))\)</b></a> "#,
+        r#"<img src="https://ok.com/\(y)[evil](javascript:alert(4))\)" alt="\(z](javascript:alert(5))\)"> "#,
+        r#"[sound:\(aud](javascript:alert(6))\).mp3] "#,
+        r#"\(x < y \implies y > x\) and \(\|v\|\)"#,
+    );
+    let back_html = concat!(
+        r#"<table>"#,
+        r#"<tr><th>Expr</th><th>Note</th></tr>"#,
+        r#"<tr><td>\(a | b\)</td><td>pipe</td></tr>"#,
+        r#"<tr><td>\(\|x\|\)</td><td>norm</td></tr>"#,
+        "<tr><td>\\[\na\nb\n\\]</td><td>multiline</td></tr>",
+        r#"</table>"#,
+        r#"<table><tr><td>\(\|single_col\|\)</td></tr></table>"#,
+    );
+
+    let apkg = build_single_model_apkg(
+        "MathSecurity",
+        false,
+        &["Front", "Back"],
+        "{{Front}}",
+        "{{Back}}",
+        &[("", &[front_html, back_html], &[0])],
+    );
+
+    let (_dir, col) = open_temp_collection();
+    col.import_apkg_bytes(&apkg, NOW).unwrap();
+    let deck = col.list_decks().unwrap().into_iter().next().unwrap();
+    let card = col
+        .list_cards(&deck.id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let front_lower = card.front.to_ascii_lowercase();
+    assert!(
+        card.front
+            .contains(r"[$foo\](javascript:alert(1))$](https://ok.com)"),
+        "link-text math breakout was not escaped: {}",
+        card.front
+    );
+    assert!(
+        card.front
+            .contains(r"[**$bar\](javascript:alert(3))$**](https://ok.com)"),
+        "nested inline link-text math breakout was not escaped: {}",
+        card.front
+    );
+    assert!(
+        card.front.contains(
+            "[attr-link](https://ok.com/\\%28x%29[evil]%28javascript:alert%282%29%29\\%29)"
+        ),
+        "href attribute math delimiters were not sanitized: {}",
+        card.front
+    );
+    // Verify zero unescaped `](javascript:` anywhere in front (every `](` is preceded by odd `\`).
+    let bytes = front_lower.as_bytes();
+    let mut search = 0;
+    while let Some(rel) = front_lower[search..].find("](javascript:") {
+        let pos = search + rel;
+        let mut backslashes = 0usize;
+        let mut k = pos;
+        while k > 0 && bytes[k - 1] == b'\\' {
+            backslashes += 1;
+            k -= 1;
+        }
+        assert_eq!(
+            backslashes % 2,
+            1,
+            "leaked unescaped javascript: Markdown link at byte {pos} in front: {}",
+            card.front
+        );
+        search = pos + "](javascript:".len();
+    }
+    assert!(
+        !card.front.contains("ignored_comment"),
+        "HTML comment leaked: {}",
+        card.front
+    );
+    assert!(
+        card.front.contains(r"$x < y \implies y > x$"),
+        "non-table math comparison was corrupted: {}",
+        card.front
+    );
+    assert!(
+        card.front.contains(r"$\|v\|$"),
+        "non-table norm math was corrupted: {}",
+        card.front
+    );
+
+    assert!(
+        card.back.contains(r"| $a \| b$ | pipe |"),
+        "GFM table math pipe was not escaped: {}",
+        card.back
+    );
+    assert!(
+        card.back.contains(r"| $\|x\|$ | norm |"),
+        "GFM table already-escaped LaTeX norm was broken: {}",
+        card.back
+    );
+    assert!(
+        !card.back.contains(r"$\\|x\\|$"),
+        "GFM table double-escaped LaTeX norm pipe: {}",
+        card.back
+    );
+    assert!(
+        card.back.contains("| $$a b$$ | multiline |"),
+        "GFM table multiline display math broke row: {}",
+        card.back
+    );
+    assert!(
+        card.back.contains(r"$\|single_col\|$"),
+        "1-col layout table math was altered: {}",
+        card.back
+    );
+}
+
+#[test]
+fn apkg_sanitize_deck_name_colon_segments_preview_and_import_agree() {
+    let cases = [
+        ("Notes:: : ::Sub", "Notes::Sub"),
+        ("A:::B", "A::B"),
+        ("Notes:: : : : ::Sub", "Notes::Sub"),
+        (":::", "Imported Anki"),
+        ("CS :: Rust: Ownership", "CS::Rust: Ownership"),
+        ("A::B:", "A::B:"),
+    ];
+
+    for (raw_deck_name, expected_name) in cases {
+        let apkg = build_single_model_apkg(
+            raw_deck_name,
+            false,
+            &["Front", "Back"],
+            "{{Front}}",
+            "{{Back}}",
+            &[("", &["Q", "A"], &[0])],
+        );
+
+        let (_dir, col) = open_temp_collection();
+        let preview = col
+            .preview_apkg_bytes(&apkg, NOW)
+            .unwrap_or_else(|err| panic!("preview failed for {raw_deck_name:?}: {err}"));
+        assert_eq!(preview.total_cards, 1);
+        assert_eq!(preview.added, vec![expected_name.to_string()]);
+
+        let imported = col
+            .import_apkg_bytes(&apkg, NOW)
+            .unwrap_or_else(|err| panic!("import failed for {raw_deck_name:?}: {err}"));
+        assert_eq!(imported.imported_cards, 1);
+        assert_eq!(imported.added, vec![expected_name.to_string()]);
+
+        let decks = col.list_decks().unwrap();
+        let imported_deck = decks
+            .iter()
+            .find(|d| d.name == expected_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected deck {expected_name:?} in {:?}",
+                    decks.iter().map(|d| &d.name).collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(col.list_cards(&imported_deck.id).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn apkg_skipped_cards_do_not_import_or_count_orphan_media() {
+    const FAKE_PNG_1: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 1];
+    const FAKE_PNG_2: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 2];
+
+    // 1. Only media is on a skipped empty-cloze card -> 0 preview media, 0 imported media, 0 orphans.
+    let apkg_only_orphan = build_single_model_apkg_with_media(
+        "ClozeOrphan",
+        true,
+        &["Front", "Back"],
+        "{{cloze:Front}}",
+        "{{cloze:Front}}<br>{{Back}}",
+        &[
+            ("", &["{{c1::valid}}", ""], &[0]),
+            ("", &[r#"Prefix {{c1::}} <img src="orphan.png">"#, ""], &[0]),
+        ],
+        &[("orphan.png", FAKE_PNG_1)],
+    );
+
+    let (_dir1, col1) = open_temp_collection();
+    let preview1 = col1.preview_apkg_bytes(&apkg_only_orphan, NOW).unwrap();
+    let imported1 = col1.import_apkg_bytes(&apkg_only_orphan, NOW).unwrap();
+    let orphans1 = col1.orphan_asset_summaries().unwrap();
+    assert_eq!(
+        (
+            preview1.media_count,
+            imported1.imported_media,
+            orphans1.len()
+        ),
+        (0, 0, 0),
+        "skipped empty-cloze card leaked orphan media: preview={}, imported={}, orphans={orphans1:?}",
+        preview1.media_count,
+        imported1.imported_media
+    );
+
+    // 2. Shared media on kept card is retained while media exclusive to skipped empty-front card is dropped.
+    let apkg_mixed = build_single_model_apkg_with_media(
+        "MixedOrphan",
+        false,
+        &["Front", "Back"],
+        "{{Front}}",
+        "{{Back}}",
+        &[
+            ("", &[r#"Kept <img src="shared.png">"#, "Answer"], &[0]),
+            (
+                "",
+                &[
+                    "   ",
+                    r#"<img src="shared.png"><img src="orphan_only.png">"#,
+                ],
+                &[0],
+            ),
+        ],
+        &[("shared.png", FAKE_PNG_1), ("orphan_only.png", FAKE_PNG_2)],
+    );
+
+    let (_dir2, col2) = open_temp_collection();
+    let preview2 = col2.preview_apkg_bytes(&apkg_mixed, NOW).unwrap();
+    let imported2 = col2.import_apkg_bytes(&apkg_mixed, NOW).unwrap();
+    let orphans2 = col2.orphan_asset_summaries().unwrap();
+    assert_eq!(preview2.total_cards, 1);
+    assert_eq!(imported2.imported_cards, 1);
+    assert_eq!(
+        (
+            preview2.media_count,
+            imported2.imported_media,
+            orphans2.len()
+        ),
+        (1, 1, 0),
+        "expected only shared media to remain: preview={}, imported={}, orphans={orphans2:?}",
+        preview2.media_count,
+        imported2.imported_media
+    );
+}
+
+#[test]
+fn apkg_furigana_cloze_filter_preserves_delimiter_for_non_kanji_bases() {
+    let apkg = build_single_model_apkg(
+        "Japanese::ClozeFurigana",
+        true,
+        &["Front", "Back"],
+        "{{furigana:cloze:Front}}",
+        "{{furigana:cloze:Front}}<br>{{Back}}",
+        &[
+            ("", &["{{c1::カタカナ[かたかな]}}", ""], &[0]),
+            ("", &["{{c1::食べ[たべ]}}", ""], &[0]),
+            ("", &["{{c1::a[r]}}", ""], &[0]),
+            ("", &["{{c1::勉強[べんきょう]::食べ[たべ]}}", ""], &[0]),
+        ],
+    );
+
+    let (_dir, col) = open_temp_collection();
+    col.import_apkg_bytes(&apkg, NOW).unwrap();
+
+    let deck = col
+        .list_decks()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "Japanese::ClozeFurigana")
+        .unwrap();
+    let cards = col.list_cards(&deck.id).unwrap();
+    assert_eq!(cards.len(), 4);
+
+    let expected_fronts = [
+        ("{{c1::{カタカナ|かたかな}}}", "[...]"),
+        ("{{c1::{食べ|たべ}}}", "[...]"),
+        ("{{c1::{a|r}}}", "[...]"),
+        ("{{c1::{勉強|べんきょう}::{食べ|たべ}}}", "[{食べ|たべ}]"),
+    ];
+    for (expected, expected_question) in expected_fronts {
+        let card = cards
+            .iter()
+            .find(|c| c.front == expected)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected cloze furigana front {expected:?}, got: {:?}",
+                    cards.iter().map(|c| &c.front).collect::<Vec<_>>()
+                )
+            });
+        let spans = rem_core::cloze::parse_cloze_spans(&card.front);
+        assert_eq!(
+            spans.len(),
+            1,
+            "expected 1 parsed cloze span for {:?}",
+            card.front
+        );
+        assert_eq!(spans[0].index, 1);
+        let rendered_q = rem_core::render_cloze_question(&card.front, 1);
+        assert_eq!(
+            rendered_q, expected_question,
+            "unexpected rendered cloze question for {:?}",
+            card.front
+        );
+    }
+}

@@ -28,7 +28,7 @@ pub(super) struct MediaLoader<'a, R: Read + Seek> {
     lowercase_to_key: HashMap<String, String>,
     filename_to_hash: HashMap<String, Option<String>>,
     svg_shapes_by_key: HashMap<String, Option<Vec<RawSvgShape>>>,
-    pub(super) referenced_keys: HashSet<String>,
+    pub(super) preview_hashes: HashSet<String>,
     pub(super) loaded_assets: HashMap<String, ParsedMediaAsset>,
     total_decompressed_bytes: usize,
     warning_count: u32,
@@ -54,7 +54,7 @@ impl<'a, R: Read + Seek> MediaLoader<'a, R> {
             lowercase_to_key,
             filename_to_hash: HashMap::new(),
             svg_shapes_by_key: HashMap::new(),
-            referenced_keys: HashSet::new(),
+            preview_hashes: HashSet::new(),
             loaded_assets: HashMap::new(),
             total_decompressed_bytes: 0,
             warning_count: 0,
@@ -189,8 +189,8 @@ impl<'a, R: Read + Seek> MediaLoader<'a, R> {
 
         if !self.load_media {
             // Preview mode: entry presence already verified without decompressing bytes into RAM.
-            self.referenced_keys.insert(zip_key.clone());
             let placeholder = hex::encode(Sha256::digest(zip_key.as_bytes()));
+            self.preview_hashes.insert(placeholder.clone());
             self.filename_to_hash
                 .insert(trimmed.to_owned(), Some(placeholder.clone()));
             return Ok(Some(placeholder));
@@ -245,7 +245,6 @@ impl<'a, R: Read + Seek> MediaLoader<'a, R> {
             self.loaded_assets
                 .insert(hash.clone(), ParsedMediaAsset { mime, bytes });
         }
-        self.referenced_keys.insert(zip_key);
         self.filename_to_hash
             .insert(trimmed.to_owned(), Some(hash.clone()));
         Ok(Some(hash))

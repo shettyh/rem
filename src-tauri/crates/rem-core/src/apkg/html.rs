@@ -20,7 +20,7 @@ pub(super) fn html_to_markdown<R: Read + Seek>(
     // Protect Anki math spans before HTML parsing so `<` / `>` inside LaTeX (e.g. `\(x < y\)`)
     // are never stripped as HTML tags, and decode entities inside math once.
     let (with_math_tokens, math_blocks) = protect_anki_math_delimiters(&stripped);
-    let converted = convert_html_structure(&with_math_tokens, media)?;
+    let converted = convert_html_structure(&with_math_tokens, &math_blocks, media)?;
     let restored = restore_math_placeholders(&converted, &math_blocks);
     Ok(normalize_markdown_whitespace(&restored))
 }
@@ -77,64 +77,107 @@ const MATH_TOKEN_PREFIX: &str = "\u{E100}REM_MATH_";
 const MATH_TOKEN_SUFFIX: &str = "\u{E101}";
 
 fn protect_anki_math_delimiters(input: &str) -> (String, Vec<String>) {
-    let mut blocks = Vec::new();
-    let mut s = input.to_owned();
-    s = protect_delimited(&s, r"\[", r"\]", "$$", "$$", false, &mut blocks);
-    s = protect_delimited(&s, r"\(", r"\)", "$", "$", false, &mut blocks);
-    s = protect_delimited(&s, "[latex]", "[/latex]", "$$", "$$", true, &mut blocks);
-    s = protect_delimited(&s, "[$$]", "[/$$]", "$$", "$$", true, &mut blocks);
-    s = protect_delimited(&s, "[$]", "[/$]", "$", "$", true, &mut blocks);
-    (s, blocks)
-}
+    if !input.contains('\\') && !input.contains('[') {
+        return (input.to_owned(), Vec::new());
+    }
 
-fn protect_delimited(
-    input: &str,
-    open: &str,
-    close: &str,
-    new_open: &str,
-    new_close: &str,
-    case_insensitive: bool,
-    blocks: &mut Vec<String>,
-) -> String {
-    let haystack = if case_insensitive {
-        input.to_ascii_lowercase()
-    } else {
-        input.to_owned()
-    };
-    let open_key = if case_insensitive {
-        open.to_ascii_lowercase()
-    } else {
-        open.to_owned()
-    };
-    let close_key = if case_insensitive {
-        close.to_ascii_lowercase()
-    } else {
-        close.to_owned()
-    };
-    if !haystack.contains(&open_key) {
-        return input.to_owned();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut pos = 0;
-    while let Some(rel_start) = haystack[pos..].find(&open_key) {
-        let start = pos + rel_start;
-        out.push_str(&input[pos..start]);
-        let body_start = start + open.len();
-        if let Some(rel_end) = haystack[body_start..].find(&close_key) {
-            let end = body_start + rel_end;
-            let body = decode_html_entities(input[body_start..end].trim());
-            let idx = blocks.len();
-            blocks.push(format!("{new_open}{body}{new_close}"));
-            out.push_str(&format!("{MATH_TOKEN_PREFIX}{idx}{MATH_TOKEN_SUFFIX}"));
-            pos = end + close.len();
-        } else {
-            out.push_str(&input[start..]);
-            pos = input.len();
-            break;
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut blocks = Vec::new();
+    let mut tag_scanner = HtmlTagEndScanner::new(input);
+    let mut lower: Option<String> = None;
+    // Per-delimiter "no closing delimiter exists anywhere ahead" flags to keep unclosed
+    // delimiter spam strictly O(N): 0=\[, 1=\(, 2=[latex], 3=[$$], 4=[$].
+    let mut no_more_close = [false; 5];
+    let mut i = 0usize;
+
+    while i < len {
+        if bytes[i] == b'<' {
+            // Skip HTML comments `<!-- ... -->` verbatim so math delimiters inside comments
+            // are never turned into placeholders.
+            if input[i..].starts_with("<!--") {
+                if let Some(rel_end) = input[i + 4..].find("-->") {
+                    let end = i + 4 + rel_end + 3;
+                    out.push_str(&input[i..end]);
+                    i = end;
+                } else {
+                    out.push_str(&input[i..]);
+                    break;
+                }
+                continue;
+            }
+            // Skip HTML tags `<tag ...>` verbatim (respecting quoted attribute values) so
+            // attributes (`href`, `src`, `alt`, etc.) never receive math placeholders, while
+            // `\(x < y\)` outside tags still protects `<` / `>`.
+            let looks_like_tag = bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!');
+            if looks_like_tag {
+                if let Some(gt_pos) = tag_scanner.find_tag_end(i) {
+                    out.push_str(&input[i..=gt_pos]);
+                    i = gt_pos + 1;
+                    continue;
+                }
+            }
         }
+
+        let matched = if bytes[i] == b'\\' {
+            if input[i..].starts_with(r"\[") {
+                Some((0usize, 2usize, r"\]", "$$", false))
+            } else if input[i..].starts_with(r"\(") {
+                Some((1usize, 2usize, r"\)", "$", false))
+            } else {
+                None
+            }
+        } else if bytes[i] == b'[' {
+            if bytes
+                .get(i..i + 7)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"[latex]"))
+            {
+                Some((2usize, 7usize, "[/latex]", "$$", true))
+            } else if input[i..].starts_with("[$$]") {
+                Some((3usize, 4usize, "[/$$]", "$$", false))
+            } else if input[i..].starts_with("[$]") {
+                Some((4usize, 3usize, "[/$]", "$", false))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((kind, open_len, close_pat, delim, case_insensitive)) = matched {
+            if !no_more_close[kind] {
+                let body_start = i + open_len;
+                let rel_end = if case_insensitive {
+                    let hay = lower.get_or_insert_with(|| input.to_ascii_lowercase());
+                    hay[body_start..].find(close_pat)
+                } else {
+                    input[body_start..].find(close_pat)
+                };
+                if let Some(rel_end) = rel_end {
+                    let end = body_start + rel_end;
+                    let body = decode_html_entities(input[body_start..end].trim());
+                    let idx = blocks.len();
+                    blocks.push(format!("{delim}{body}{delim}"));
+                    out.push_str(MATH_TOKEN_PREFIX);
+                    out.push_str(&idx.to_string());
+                    out.push_str(MATH_TOKEN_SUFFIX);
+                    i = end + close_pat.len();
+                    continue;
+                } else {
+                    no_more_close[kind] = true;
+                }
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.push_str(&input[pos..]);
-    out
+
+    (out, blocks)
 }
 
 fn restore_math_placeholders(input: &str, blocks: &[String]) -> String {
@@ -177,6 +220,7 @@ fn restore_math_placeholders(input: &str, blocks: &[String]) -> String {
 fn resolve_sound_tags<R: Read + Seek>(
     input: &str,
     inline_only: bool,
+    math_blocks: &[String],
     media: &mut MediaLoader<'_, R>,
 ) -> Result<String, CollectionError> {
     if !input.contains('[') {
@@ -195,7 +239,10 @@ fn resolve_sound_tags<R: Read + Seek>(
             break;
         };
         let filename = input[name_start..name_start + rel_end].trim();
-        let clean_label = filename.replace(['[', ']', '(', ')'], "").trim().to_owned();
+        let clean_label = restore_math_placeholders(filename, math_blocks)
+            .replace(['[', ']', '(', ')'], "")
+            .trim()
+            .to_owned();
         let label = if clean_label.is_empty() {
             "Audio".to_owned()
         } else {
@@ -740,6 +787,7 @@ enum HtmlFrame {
 
 struct HtmlConverter<'a, 'b, R: Read + Seek> {
     media: &'a mut MediaLoader<'b, R>,
+    math_blocks: &'a [String],
     root_out: String,
     frames: Vec<HtmlFrame>,
     /// Tracks the last closed single-line emphasis marker (`"**"`, `"*"`, `"~~"`) at each nesting
@@ -756,9 +804,10 @@ struct HtmlConverter<'a, 'b, R: Read + Seek> {
 }
 
 impl<'a, 'b, R: Read + Seek> HtmlConverter<'a, 'b, R> {
-    fn new(media: &'a mut MediaLoader<'b, R>, cap: usize) -> Self {
+    fn new(media: &'a mut MediaLoader<'b, R>, math_blocks: &'a [String], cap: usize) -> Self {
         Self {
             media,
+            math_blocks,
             root_out: String::with_capacity(cap),
             frames: Vec::new(),
             emphasis_stack: vec![None],
@@ -943,13 +992,19 @@ impl<'a, 'b, R: Read + Seek> HtmlConverter<'a, 'b, R> {
 
         let decoded = decode_html_entities(&raw);
         if self.in_pre() {
-            self.active_buf_mut().push_str(&decoded);
+            if self.in_link() {
+                let restored = restore_math_placeholders(&decoded, self.math_blocks);
+                let escaped = escape_markdown_link_text(&restored);
+                self.active_buf_mut().push_str(&escaped);
+            } else {
+                self.active_buf_mut().push_str(&decoded);
+            }
             return Ok(());
         }
 
         let collapsed = collapse_html_whitespace(&decoded);
         let inline_only = self.in_inline_only_context();
-        let with_audio = resolve_sound_tags(&collapsed, inline_only, self.media)?;
+        let with_audio = resolve_sound_tags(&collapsed, inline_only, self.math_blocks, self.media)?;
         let processed = if self.in_code() || self.in_link() {
             with_audio
         } else {
@@ -957,15 +1012,10 @@ impl<'a, 'b, R: Read + Seek> HtmlConverter<'a, 'b, R> {
         };
 
         if self.in_link() {
-            let mut escaped = String::with_capacity(processed.len());
-            for ch in processed.chars() {
-                match ch {
-                    '\\' => escaped.push_str(r"\\"),
-                    '[' => escaped.push_str(r"\["),
-                    ']' => escaped.push_str(r"\]"),
-                    _ => escaped.push(ch),
-                }
-            }
+            // Restore math placeholders before escaping link text so LaTeX spans inside `<a>`
+            // cannot smuggle unescaped `](...)` link breakouts past escaping.
+            let restored = restore_math_placeholders(&processed, self.math_blocks);
+            let escaped = escape_markdown_link_text(&restored);
             self.push_cleaned_text(&escaped);
         } else {
             self.push_cleaned_text(&processed);
@@ -1696,8 +1746,20 @@ impl<'a, 'b, R: Read + Seek> HtmlConverter<'a, 'b, R> {
                     return;
                 }
 
-                // Multi-column data table -> GFM pipe table (escape `|` inside cells so `{base\|reading}` stays intact!).
-                let escape_cell = |s: &str| s.replace('|', r"\|");
+                // Multi-column data table -> GFM pipe table: restore math placeholders before
+                // flattening newlines and escaping unescaped `|` so math pipes (`$a | b$`, `$\|x\|$`)
+                // and ruby (`{base\|reading}`) stay inside their cell without breaking columns.
+                let math_blocks = self.math_blocks;
+                let escape_cell = |s: &str| {
+                    let restored = restore_math_placeholders(s, math_blocks);
+                    let single_line = restored
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    escape_gfm_table_cell(&single_line)
+                };
                 let pad_row = |row: &[(String, bool)]| -> Vec<String> {
                     let mut cells: Vec<String> = row.iter().map(|(c, _)| escape_cell(c)).collect();
                     while cells.len() < max_cols {
@@ -1741,11 +1803,49 @@ impl<'a, 'b, R: Read + Seek> HtmlConverter<'a, 'b, R> {
     }
 }
 
+fn escape_markdown_link_text(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => escaped.push_str(r"\\"),
+            '[' => escaped.push_str(r"\["),
+            ']' => escaped.push_str(r"\]"),
+            '\r' | '\n' => escaped.push(' '),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn escape_gfm_table_cell(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut backslashes = 0usize;
+    for ch in input.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            out.push(ch);
+        } else if ch == '|' {
+            // Only escape pipes preceded by an even number of backslashes so already-escaped
+            // LaTeX norms (`\|x\|`) remain valid GFM-escaped pipes instead of becoming `\\|`.
+            if backslashes.is_multiple_of(2) {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push('|');
+        } else {
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn convert_html_structure<R: Read + Seek>(
     input: &str,
+    math_blocks: &[String],
     media: &mut MediaLoader<'_, R>,
 ) -> Result<String, CollectionError> {
-    let mut conv = HtmlConverter::new(media, input.len());
+    let mut conv = HtmlConverter::new(media, math_blocks, input.len());
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut tag_scanner = HtmlTagEndScanner::new(input);

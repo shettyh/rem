@@ -922,7 +922,7 @@ fn find_anki_furigana_base_start(out: &str, min_start: usize) -> usize {
     let tail = &out[min_start..];
     let mut idx = tail.len();
     for (pos, ch) in tail.char_indices().rev() {
-        if ch.is_whitespace() || matches!(ch, '>' | '<' | '[' | ']' | '{' | '}' | '(' | ')') {
+        if ch.is_whitespace() || matches!(ch, '>' | '<' | '[' | ']' | '{' | '}' | '(' | ')' | ':') {
             break;
         }
         idx = pos;
