@@ -4,8 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rem_core::{Collection, SyncMode};
 use rem_sync::{
     connect_collection, create_polar_checkout_authenticated, create_polar_portal_authenticated,
-    delete_cloud_account, fetch_account_authenticated, open_system_browser, prepare_poke_auth,
-    run_loopback_oauth, sign_out, spawn_poke_listener, start_trial_authenticated,
+    credential_token_hash, delete_cloud_account, fetch_account_authenticated,
+    load_collection_credentials, open_system_browser, prepare_poke_auth_for_retry,
+    run_loopback_oauth, sign_out, spawn_poke_listener_with_retry, start_trial_authenticated,
     sync_authenticated, verify_dev_token, AccountProfile, AuthClient, AuthProviders,
     CredentialStore, EntitlementInfo, EntitlementState, HttpAuthClient, KeyringCredentialStore,
     OAuthProvider, PokeEvent, PokeListenerConfig, PokeListenerHandle, StoredCredentials, SyncError,
@@ -75,6 +76,8 @@ struct SyncRuntimeState {
     last_synced_at: Option<i64>,
     last_error: Option<String>,
     needs_reauth: bool,
+    expired_refresh_token_hash: Option<[u8; 32]>,
+    last_known_signed_in: bool,
     subscription_required: bool,
     upgrade_url: Option<String>,
     entitlement: Option<EntitlementInfo>,
@@ -93,6 +96,47 @@ impl SyncRuntimeState {
             .map(|e| !e.sync_enabled)
             .unwrap_or(self.subscription_required)
     }
+
+    fn maybe_auto_clear_reauth(&mut self, creds: &StoredCredentials) -> bool {
+        if !self.needs_reauth {
+            return false;
+        }
+        let Some(expired_hash) = self.expired_refresh_token_hash else {
+            return false;
+        };
+        if credential_token_hash(creds) != expired_hash {
+            self.needs_reauth = false;
+            self.expired_refresh_token_hash = None;
+            self.last_error = None;
+            self.activity = Some(SyncActivity::Idle);
+            return true;
+        }
+        false
+    }
+}
+
+enum StoredCredsLookup {
+    Unbound,
+    Loaded(Option<StoredCredentials>),
+    StoreError,
+}
+
+enum PokeCredLookup {
+    Ready(StoredCredentials),
+    SignedOut,
+    TransientStoreError,
+}
+
+enum PokeReconcileAction {
+    Stop {
+        old_handle: Option<PokeListenerHandle>,
+        was_connected: bool,
+    },
+    Noop,
+    Spawn {
+        old_handle: Option<PokeListenerHandle>,
+        next_gen: u64,
+    },
 }
 
 #[derive(Default)]
@@ -104,28 +148,65 @@ pub struct SyncManager {
 
 impl SyncManager {
     pub fn snapshot(&self, collection: &Collection) -> Result<SyncStatusSnapshot, String> {
+        let store = KeyringCredentialStore;
+        self.snapshot_with_store(collection, &store)
+    }
+
+    fn snapshot_with_store(
+        &self,
+        collection: &Collection,
+        store: &dyn CredentialStore,
+    ) -> Result<SyncStatusSnapshot, String> {
         let state = collection.sync_state().map_err(|err| err.to_string())?;
         let pending_outbox = collection
             .pending_outbox_count()
             .map_err(|err| err.to_string())?;
 
-        let store = KeyringCredentialStore;
-        let stored = match (&state.server_url, &state.account_id) {
-            (Some(url), Some(account_id)) => store.load(url, account_id).ok().flatten(),
-            _ => None,
+        let lookup = match (&state.server_url, &state.account_id) {
+            (Some(url), Some(account_id)) => {
+                match load_collection_credentials(store, url, account_id, &state.device_id) {
+                    Ok(creds) => StoredCredsLookup::Loaded(creds),
+                    Err(err) => {
+                        log::warn!(
+                            "rem-sync credential store read error during status snapshot: {err}"
+                        );
+                        StoredCredsLookup::StoreError
+                    }
+                }
+            }
+            _ => StoredCredsLookup::Unbound,
         };
 
         let mut rt = self
             .runtime
             .lock()
             .map_err(|_| "sync runtime lock poisoned".to_owned())?;
-        if let Some(creds) = &stored {
-            rt.cached_email = creds.email().map(str::to_owned);
-            rt.cached_provider = Some(creds.provider().to_owned());
-        } else if state.account_id.is_none() {
-            rt.cached_email = None;
-            rt.cached_provider = None;
-        }
+
+        let (stored, signed_in) = match lookup {
+            StoredCredsLookup::Loaded(Some(creds)) => {
+                rt.last_known_signed_in = true;
+                rt.cached_email = creds.email().map(str::to_owned);
+                rt.cached_provider = Some(creds.provider().to_owned());
+                rt.maybe_auto_clear_reauth(&creds);
+                (Some(creds), true)
+            }
+            StoredCredsLookup::Loaded(None) => {
+                rt.last_known_signed_in = false;
+                (None, false)
+            }
+            StoredCredsLookup::Unbound => {
+                rt.last_known_signed_in = false;
+                rt.cached_email = None;
+                rt.cached_provider = None;
+                (None, false)
+            }
+            StoredCredsLookup::StoreError => {
+                // Keep last-known signed-in state on transient Keychain errors (e.g. locked
+                // Keychain after wake) rather than flashing Setup mode.
+                let presumed_signed_in = rt.last_known_signed_in || state.mode == SyncMode::Cloud;
+                (None, presumed_signed_in)
+            }
+        };
 
         let activity = rt.activity.unwrap_or(SyncActivity::Idle);
         Ok(SyncStatusSnapshot {
@@ -142,13 +223,13 @@ impl SyncManager {
                 .as_ref()
                 .map(|c| c.provider().to_owned())
                 .or_else(|| rt.cached_provider.clone()),
-            signed_in: stored.is_some(),
+            signed_in,
             device_id: state.device_id,
             last_seq: state.last_seq,
             pending_outbox,
             last_synced_at: rt.last_synced_at,
             last_error: rt.last_error.clone(),
-            needs_reauth: rt.needs_reauth && stored.is_some(),
+            needs_reauth: rt.needs_reauth && signed_in,
             subscription_required: rt.subscription_required,
             upgrade_url: rt.upgrade_url.clone(),
             entitlement: rt.entitlement.clone(),
@@ -180,22 +261,20 @@ impl SyncManager {
     }
 
     fn stop_poke_listener_for_gen(&self, expected_gen: u64) -> bool {
-        let (old_handle, changed) = match self.runtime.lock() {
+        let old_handle = match self.runtime.lock() {
             Ok(mut rt) => {
                 if rt.poke_generation != expected_gen {
                     return false;
                 }
                 rt.poke_generation = rt.poke_generation.wrapping_add(1);
                 let old = rt.poke_listener.take();
-                let had_listener = old.is_some();
-                let was_connected = rt.poke_connected;
                 rt.poke_connected = false;
-                (old, had_listener || was_connected)
+                old
             }
             Err(_) => return false,
         };
         drop(old_handle);
-        changed
+        true
     }
 
     fn set_poke_connected_for_gen(&self, expected_gen: u64, connected: bool) -> bool {
@@ -218,34 +297,105 @@ impl SyncManager {
             .unwrap_or(false)
     }
 
+    fn prepare_poke_reconcile(
+        &self,
+        collection: &Collection,
+        store: &dyn CredentialStore,
+        force_restart: bool,
+    ) -> PokeReconcileAction {
+        let lookup = match collection.sync_state() {
+            Ok(state) if state.mode == SyncMode::Cloud => {
+                match (&state.server_url, &state.account_id) {
+                    (Some(url), Some(account_id)) => {
+                        match load_collection_credentials(store, url, account_id, &state.device_id)
+                        {
+                            Ok(Some(creds)) => PokeCredLookup::Ready(creds),
+                            Ok(None) => PokeCredLookup::SignedOut,
+                            Err(err) => {
+                                log::warn!(
+                                    "rem-sync credential store read error during poke reconcile: {err}"
+                                );
+                                PokeCredLookup::TransientStoreError
+                            }
+                        }
+                    }
+                    _ => PokeCredLookup::SignedOut,
+                }
+            }
+            _ => PokeCredLookup::SignedOut,
+        };
+
+        let Ok(mut rt) = self.runtime.lock() else {
+            return PokeReconcileAction::Noop;
+        };
+
+        match lookup {
+            PokeCredLookup::Ready(creds) => {
+                rt.last_known_signed_in = true;
+                rt.maybe_auto_clear_reauth(&creds);
+                if rt.is_sync_paused() || rt.needs_reauth {
+                    rt.poke_generation = rt.poke_generation.wrapping_add(1);
+                    let old_handle = rt.poke_listener.take();
+                    let was_connected = rt.poke_connected;
+                    rt.poke_connected = false;
+                    return PokeReconcileAction::Stop {
+                        old_handle,
+                        was_connected,
+                    };
+                }
+                if rt.poke_listener.as_ref().is_some_and(|h| !h.is_finished()) && !force_restart {
+                    return PokeReconcileAction::Noop;
+                }
+                rt.poke_generation = rt.poke_generation.wrapping_add(1);
+                let old_handle = rt.poke_listener.take();
+                rt.poke_connected = false;
+                PokeReconcileAction::Spawn {
+                    old_handle,
+                    next_gen: rt.poke_generation,
+                }
+            }
+            PokeCredLookup::TransientStoreError => {
+                if rt.is_sync_paused() || rt.needs_reauth {
+                    rt.poke_generation = rt.poke_generation.wrapping_add(1);
+                    let old_handle = rt.poke_listener.take();
+                    let was_connected = rt.poke_connected;
+                    rt.poke_connected = false;
+                    return PokeReconcileAction::Stop {
+                        old_handle,
+                        was_connected,
+                    };
+                }
+                // Keep any running poke listener alive across transient Keychain lock errors.
+                PokeReconcileAction::Noop
+            }
+            PokeCredLookup::SignedOut => {
+                rt.last_known_signed_in = false;
+                rt.poke_generation = rt.poke_generation.wrapping_add(1);
+                let old_handle = rt.poke_listener.take();
+                let was_connected = rt.poke_connected;
+                rt.poke_connected = false;
+                PokeReconcileAction::Stop {
+                    old_handle,
+                    was_connected,
+                }
+            }
+        }
+    }
+
     fn reconcile_poke_listener_inner(
         &self,
         app: &AppHandle,
         collection: &Collection,
         force_restart: bool,
     ) {
-        let should_run = match collection.sync_state() {
-            Ok(state) if state.mode == SyncMode::Cloud => {
-                match (&state.server_url, &state.account_id) {
-                    (Some(url), Some(account_id)) => {
-                        let store = KeyringCredentialStore;
-                        store.load(url, account_id).ok().flatten().is_some()
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
-
-        let (old_handle, next_gen) = match self.runtime.lock() {
-            Ok(mut rt) => {
-                if !should_run || rt.is_sync_paused() || rt.needs_reauth {
-                    rt.poke_generation = rt.poke_generation.wrapping_add(1);
-                    let old = rt.poke_listener.take();
-                    let was_connected = rt.poke_connected;
-                    rt.poke_connected = false;
-                    drop(rt);
-                    drop(old);
+        let store = KeyringCredentialStore;
+        let (old_handle, next_gen) =
+            match self.prepare_poke_reconcile(collection, &store, force_restart) {
+                PokeReconcileAction::Stop {
+                    old_handle,
+                    was_connected,
+                } => {
+                    drop(old_handle);
                     if was_connected {
                         if let Ok(snap) = self.snapshot(collection) {
                             emit_status(app, &snap);
@@ -253,23 +403,29 @@ impl SyncManager {
                     }
                     return;
                 }
-                if rt.poke_listener.as_ref().is_some_and(|h| !h.is_finished()) && !force_restart {
-                    return;
-                }
-                rt.poke_generation = rt.poke_generation.wrapping_add(1);
-                let old = rt.poke_listener.take();
-                rt.poke_connected = false;
-                (old, rt.poke_generation)
-            }
-            Err(_) => return,
-        };
+                PokeReconcileAction::Noop => return,
+                PokeReconcileAction::Spawn {
+                    old_handle,
+                    next_gen,
+                } => (old_handle, next_gen),
+            };
         drop(old_handle);
 
         let app_for_auth = app.clone();
-        let auth_provider = move |force_refresh: bool| {
+        let auth_provider = move |force_refresh: bool, failed_access_token: Option<&str>| {
+            let manager = app_for_auth.state::<SyncManager>();
+            if !manager.is_current_poke_gen(next_gen) {
+                return Err(SyncError::NotConfigured("poke listener superseded".into()));
+            }
             let collection = app_for_auth.state::<Collection>();
             let store = KeyringCredentialStore;
-            prepare_poke_auth(&collection, &store, now_millis(), force_refresh)
+            prepare_poke_auth_for_retry(
+                &collection,
+                &store,
+                now_millis(),
+                force_refresh,
+                failed_access_token,
+            )
         };
 
         let app_for_events = app.clone();
@@ -305,8 +461,9 @@ impl SyncManager {
                 }
                 PokeEvent::SessionExpired => {
                     if manager.stop_poke_listener_for_gen(next_gen) {
-                        manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
                         let collection = app_for_events.state::<Collection>();
+                        manager
+                            .record_session_expired(&collection, SESSION_EXPIRED_MESSAGE.to_owned());
                         if let Ok(snap) = manager.snapshot(&collection) {
                             emit_status(&app_for_events, &snap);
                         }
@@ -346,7 +503,10 @@ impl SyncManager {
                                 manager.record_account_profile(&profile);
                             }
                             Err(SyncError::Unauthorized) => {
-                                manager.record_session_expired(SESSION_EXPIRED_MESSAGE.to_owned());
+                                manager.record_session_expired(
+                                    &collection,
+                                    SESSION_EXPIRED_MESSAGE.to_owned(),
+                                );
                             }
                             Err(_) => {
                                 manager.record_subscription_required(
@@ -371,7 +531,8 @@ impl SyncManager {
             }
         };
 
-        let handle = spawn_poke_listener(auth_provider, on_event, PokeListenerConfig::default());
+        let handle =
+            spawn_poke_listener_with_retry(auth_provider, on_event, PokeListenerConfig::default());
         let discarded = match self.runtime.lock() {
             Ok(mut rt) => {
                 if rt.poke_generation == next_gen {
@@ -400,6 +561,8 @@ impl SyncManager {
             rt.subscription_required = !sync_enabled;
             rt.upgrade_url = profile.upgrade_url.clone();
             rt.needs_reauth = false;
+            rt.expired_refresh_token_hash = None;
+            rt.last_known_signed_in = true;
             if sync_enabled
                 || matches!(
                     profile.entitlement.as_ref().map(|e| e.state),
@@ -422,17 +585,40 @@ impl SyncManager {
         }
     }
 
-    fn record_session_expired(&self, message: String) {
+    fn record_session_expired(&self, collection: &Collection, message: String) {
+        let store = KeyringCredentialStore;
+        self.record_session_expired_with_store(collection, &store, message);
+    }
+
+    fn record_session_expired_with_store(
+        &self,
+        collection: &Collection,
+        store: &dyn CredentialStore,
+        message: String,
+    ) {
+        let expired_hash = collection.sync_state().ok().and_then(|state| {
+            let (Some(url), Some(account_id)) = (&state.server_url, &state.account_id) else {
+                return None;
+            };
+            load_collection_credentials(store, url, account_id, &state.device_id)
+                .ok()
+                .flatten()
+                .map(|creds| credential_token_hash(&creds))
+        });
+
         if let Ok(mut rt) = self.runtime.lock() {
             rt.activity = Some(SyncActivity::Error);
             rt.last_error = Some(message);
             rt.needs_reauth = true;
+            rt.expired_refresh_token_hash = expired_hash;
         }
     }
 
     fn clear_needs_reauth(&self) {
         if let Ok(mut rt) = self.runtime.lock() {
             rt.needs_reauth = false;
+            rt.expired_refresh_token_hash = None;
+            rt.last_known_signed_in = true;
             rt.last_error = None;
             rt.activity = Some(SyncActivity::Idle);
         }
@@ -443,6 +629,7 @@ impl SyncManager {
             rt.activity = Some(SyncActivity::Idle);
             rt.last_error = Some(message);
             rt.needs_reauth = false;
+            rt.expired_refresh_token_hash = None;
             rt.subscription_required = true;
             rt.upgrade_url = upgrade_url;
         }
@@ -454,6 +641,8 @@ impl SyncManager {
             rt.last_synced_at = Some(now);
             rt.last_error = None;
             rt.needs_reauth = false;
+            rt.expired_refresh_token_hash = None;
+            rt.last_known_signed_in = true;
             rt.subscription_required = false;
             rt.upgrade_url = None;
         }
@@ -464,6 +653,8 @@ impl SyncManager {
             rt.activity = Some(SyncActivity::Idle);
             rt.last_error = None;
             rt.needs_reauth = false;
+            rt.expired_refresh_token_hash = None;
+            rt.last_known_signed_in = false;
             rt.subscription_required = false;
             rt.upgrade_url = None;
             rt.entitlement = None;
@@ -514,7 +705,7 @@ fn handle_command_auth_error(
     let msg = format_sync_error(err);
     if matches!(err, SyncError::Unauthorized) {
         manager.stop_poke_listener();
-        manager.record_session_expired(msg.clone());
+        manager.record_session_expired(collection, msg.clone());
         if let Ok(snap) = manager.snapshot(collection) {
             emit_status(app, &snap);
         }
@@ -552,7 +743,7 @@ fn run_sync_with_lock_held(
     let store = KeyringCredentialStore;
     match sync_authenticated(collection, &store, now) {
         Ok(report) => {
-            manager.record_success(now);
+            manager.record_success(now_millis());
             manager.reconcile_poke_listener(app, collection);
             if report.applied_ops > 0 {
                 let _ = app.emit(EVENT_STORAGE_REMOTE_APPLIED, report.applied_ops);
@@ -578,7 +769,7 @@ fn run_sync_with_lock_held(
         Err(SyncError::Unauthorized) => {
             manager.stop_poke_listener();
             let msg = SESSION_EXPIRED_MESSAGE.to_owned();
-            manager.record_session_expired(msg.clone());
+            manager.record_session_expired(collection, msg.clone());
             if let Ok(snap) = manager.snapshot(collection) {
                 emit_status(app, &snap);
             }
@@ -955,5 +1146,205 @@ mod tests {
         assert!(!manager.is_current_poke_gen(0));
         assert!(manager.is_current_poke_gen(1));
         assert!(!manager.set_poke_connected_for_gen(0, true));
+    }
+
+    struct TempTestCollection {
+        dir: std::path::PathBuf,
+        collection: Collection,
+    }
+
+    impl TempTestCollection {
+        fn open(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "rem-sync-manager-test-{}-{}-{n}",
+                label,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let collection = Collection::open(dir.join("rem.sqlite")).unwrap();
+            Self { dir, collection }
+        }
+    }
+
+    impl Drop for TempTestCollection {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn stop_poke_listener_for_gen_handles_early_event_before_listener_handle_is_installed() {
+        let manager = SyncManager::default();
+        // Before `rt.poke_listener = Some(handle)` runs, `poke_listener` is None and `poke_connected` is false.
+        assert!(manager.is_current_poke_gen(0));
+        assert!(
+            manager.stop_poke_listener_for_gen(0),
+            "early SessionExpired for active generation must not be dropped when handle is not yet stored"
+        );
+        assert!(!manager.is_current_poke_gen(0));
+        assert!(manager.is_current_poke_gen(1));
+        // Stale / duplicate stop for gen 0 is ignored.
+        assert!(!manager.stop_poke_listener_for_gen(0));
+    }
+
+    #[test]
+    fn sync_manager_auto_clears_needs_reauth_when_keychain_token_changes() {
+        use rem_sync::{save_collection_credentials, MemoryCredentialStore};
+
+        let temp = TempTestCollection::open("reauth");
+        let store = MemoryCredentialStore::default();
+        let server_url = "https://sync.example.com";
+        let account_id = "usr_reauth";
+
+        let initial_creds = StoredCredentials::OAuth {
+            account_id: account_id.into(),
+            email: Some("alice@example.com".into()),
+            provider: "apple".into(),
+            access_token: "jwt-old".into(),
+            access_expires_at: 999_999,
+            refresh_token: "rt-expired".into(),
+            device_id: None,
+        };
+        connect_collection(&temp.collection, &store, server_url, &initial_creds, 1_000, false)
+            .unwrap();
+        let device_id = temp.collection.sync_state().unwrap().device_id;
+
+        let manager = SyncManager::default();
+        manager.record_session_expired_with_store(
+            &temp.collection,
+            &store,
+            SESSION_EXPIRED_MESSAGE.to_owned(),
+        );
+
+        // Same token in Keychain -> needs_reauth stays true and poke stays stopped.
+        let snap1 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        assert!(snap1.signed_in);
+        assert!(snap1.needs_reauth);
+        assert!(matches!(
+            manager.prepare_poke_reconcile(&temp.collection, &store, false),
+            PokeReconcileAction::Stop { .. }
+        ));
+
+        // Simulate `rem sync login` in CLI replacing the refresh token in Keychain.
+        let cli_creds = StoredCredentials::OAuth {
+            account_id: account_id.into(),
+            email: Some("alice@example.com".into()),
+            provider: "apple".into(),
+            access_token: "jwt-from-cli".into(),
+            access_expires_at: 9_999_999,
+            refresh_token: "rt-fresh-from-cli".into(),
+            device_id: Some(device_id.clone()),
+        };
+        save_collection_credentials(&store, server_url, account_id, &device_id, &cli_creds)
+            .unwrap();
+
+        // snapshot() auto-clears needs_reauth & last_error.
+        let snap2 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        assert!(snap2.signed_in);
+        assert!(!snap2.needs_reauth);
+        assert!(snap2.last_error.is_none());
+        assert_eq!(snap2.activity, SyncActivity::Idle);
+
+        // Also verify prepare_poke_reconcile() auto-clears needs_reauth directly and allows poke spawn.
+        manager.record_session_expired_with_store(
+            &temp.collection,
+            &store,
+            SESSION_EXPIRED_MESSAGE.to_owned(),
+        );
+        let cli_creds_2 = StoredCredentials::OAuth {
+            account_id: account_id.into(),
+            email: Some("alice@example.com".into()),
+            provider: "apple".into(),
+            access_token: "jwt-from-cli-2".into(),
+            access_expires_at: 9_999_999,
+            refresh_token: "rt-fresh-from-cli-2".into(),
+            device_id: Some(device_id.clone()),
+        };
+        save_collection_credentials(&store, server_url, account_id, &device_id, &cli_creds_2)
+            .unwrap();
+        assert!(matches!(
+            manager.prepare_poke_reconcile(&temp.collection, &store, false),
+            PokeReconcileAction::Spawn { .. }
+        ));
+        let snap3 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        assert!(!snap3.needs_reauth);
+    }
+
+    #[test]
+    fn sync_manager_preserves_signed_in_and_poke_listener_on_transient_credential_store_error() {
+        use rem_sync::MemoryCredentialStore;
+
+        struct LockedKeychainStore {
+            inner: MemoryCredentialStore,
+            locked: Mutex<bool>,
+        }
+
+        impl CredentialStore for LockedKeychainStore {
+            fn load(
+                &self,
+                server_url: &str,
+                account_id: &str,
+            ) -> Result<Option<StoredCredentials>, SyncError> {
+                if *self.locked.lock().unwrap() {
+                    return Err(SyncError::CredentialStore("Keychain is locked".into()));
+                }
+                self.inner.load(server_url, account_id)
+            }
+
+            fn save(
+                &self,
+                server_url: &str,
+                account_id: &str,
+                credentials: &StoredCredentials,
+            ) -> Result<(), SyncError> {
+                self.inner.save(server_url, account_id, credentials)
+            }
+
+            fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+                self.inner.delete(server_url, account_id)
+            }
+        }
+
+        let temp = TempTestCollection::open("locked");
+        let store = LockedKeychainStore {
+            inner: MemoryCredentialStore::default(),
+            locked: Mutex::new(false),
+        };
+        let server_url = "https://sync.example.com";
+        let creds = StoredCredentials::OAuth {
+            account_id: "usr_lock".into(),
+            email: Some("locked@example.com".into()),
+            provider: "google".into(),
+            access_token: "jwt-1".into(),
+            access_expires_at: 999_999,
+            refresh_token: "rt-1".into(),
+            device_id: None,
+        };
+        connect_collection(&temp.collection, &store, server_url, &creds, 1_000, false).unwrap();
+
+        let manager = SyncManager::default();
+        let healthy = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        assert!(healthy.signed_in);
+        assert_eq!(healthy.email.as_deref(), Some("locked@example.com"));
+
+        // Lock Keychain transiently: MUST keep signed_in=true and MUST NOT tear down poke listener.
+        *store.locked.lock().unwrap() = true;
+        let during_lock = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        assert!(
+            during_lock.signed_in,
+            "transient Keychain lock error must not flash signed_in=false"
+        );
+        assert_eq!(during_lock.email.as_deref(), Some("locked@example.com"));
+        assert!(
+            matches!(
+                manager.prepare_poke_reconcile(&temp.collection, &store, false),
+                PokeReconcileAction::Noop
+            ),
+            "transient Keychain lock error must not stop running poke listener"
+        );
     }
 }

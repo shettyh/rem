@@ -8,13 +8,14 @@ use reqwest::blocking::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::StatusCode;
 
-use crate::auth_client::validate_server_url;
+use crate::auth_client::{format_api_error_body, validate_server_url};
 use crate::credentials::normalize_server_url;
 use crate::error::SyncError;
 use crate::protocol::{
     DownloadedAsset, MissingAssetsRequest, MissingAssetsResponse, SyncRequest, SyncResponse,
 };
 
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Compress `POST /v1/sync` JSON request bodies larger than 2 KiB with gzip.
 pub const GZIP_REQUEST_THRESHOLD_BYTES: usize = 2 * 1024;
@@ -53,6 +54,7 @@ impl HttpTransport {
             ));
         }
         let client = Client::builder()
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(concat!("rem-sync/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -109,7 +111,7 @@ impl SyncTransport for HttpTransport {
             .body(body)
             .send()
             .map_err(|error| SyncError::Transport(error.to_string()))?;
-        let response = check_status(response)?;
+        let response = check_status("/v1/sync", response)?;
         response
             .json::<SyncResponse>()
             .map_err(|error| SyncError::InvalidResponse(error.to_string()))
@@ -125,7 +127,7 @@ impl SyncTransport for HttpTransport {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let response = check_status(response)?;
+        let response = check_status("/v1/bootstrap", response)?;
         let snapshot = response
             .json::<CompactedSnapshot>()
             .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
@@ -142,7 +144,7 @@ impl SyncTransport for HttpTransport {
             })
             .send()
             .map_err(|error| SyncError::Transport(error.to_string()))?;
-        let response = check_status(response)?;
+        let response = check_status("/v1/assets/missing", response)?;
         let parsed: MissingAssetsResponse = response
             .json()
             .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
@@ -158,7 +160,7 @@ impl SyncTransport for HttpTransport {
             .body(bytes.to_vec())
             .send()
             .map_err(|error| SyncError::Transport(error.to_string()))?;
-        check_status(response)?;
+        check_status("/v1/assets/{hash} PUT", response)?;
         Ok(())
     }
 
@@ -169,7 +171,7 @@ impl SyncTransport for HttpTransport {
             .header(AUTHORIZATION, self.auth_header())
             .send()
             .map_err(|error| SyncError::Transport(error.to_string()))?;
-        let response = check_status(response)?;
+        let response = check_status("/v1/assets/{hash} GET", response)?;
         let mime = response
             .headers()
             .get(CONTENT_TYPE)
@@ -193,6 +195,7 @@ struct SubscriptionErrorBody {
 }
 
 fn check_status(
+    endpoint: &str,
     response: reqwest::blocking::Response,
 ) -> Result<reqwest::blocking::Response, SyncError> {
     let status = response.status();
@@ -201,7 +204,11 @@ fn check_status(
     }
     let body = response.text().unwrap_or_default();
     match status {
-        StatusCode::UNAUTHORIZED => Err(SyncError::Unauthorized),
+        StatusCode::UNAUTHORIZED => {
+            let clean = format_api_error_body(&body);
+            log::warn!("rem-sync transport 401 on {endpoint}: {clean}");
+            Err(SyncError::Unauthorized)
+        }
         StatusCode::PAYMENT_REQUIRED => {
             let parsed = serde_json::from_str::<SubscriptionErrorBody>(&body).ok();
             let message = parsed

@@ -2,9 +2,10 @@ use std::env;
 
 use rem_core::{Collection, SyncMode};
 use rem_sync::{
-    connect_collection, fetch_account_authenticated, open_system_browser, run_loopback_oauth,
-    sign_out, sync_authenticated, sync_with_http, verify_dev_token, CredentialStore,
-    EntitlementInfo, EntitlementState, KeyringCredentialStore, SyncReport, DEFAULT_OAUTH_TIMEOUT,
+    connect_collection, fetch_account_authenticated, load_collection_credentials,
+    open_system_browser, run_loopback_oauth, sign_out, sync_authenticated, sync_with_http,
+    verify_dev_token, EntitlementInfo, EntitlementState, KeyringCredentialStore, SyncReport,
+    DEFAULT_OAUTH_TIMEOUT,
 };
 use serde::Serialize;
 
@@ -99,7 +100,11 @@ pub fn show_sync_status(collection: &Collection, output: OutputFormat) -> Result
         None
     } else {
         match (&state.server_url, &state.account_id) {
-            (Some(url), Some(account_id)) => store.load(url, account_id).ok().flatten(),
+            (Some(url), Some(account_id)) => {
+                load_collection_credentials(&store, url, account_id, &state.device_id)
+                    .ok()
+                    .flatten()
+            }
             _ => None,
         }
     };
@@ -219,7 +224,7 @@ pub fn sync_login(collection: &Collection, args: SyncLoginArgs) -> Result<(), Cl
         &store,
         &args.server,
         &credentials,
-        now,
+        now_millis(),
         args.reset_binding,
     )?;
 

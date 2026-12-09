@@ -15,6 +15,7 @@ ws = ["dep:tungstenite", "dep:rustls"]
 base64 = "0.23"
 flate2 = "1"
 keyring = { version = "3", optional = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+log = "0.4"
 rem-core = { path = "../rem-core" }
 reqwest = { version = "0.13", features = ["blocking", "json", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"], optional = true }

@@ -6,9 +6,9 @@ use rem_core::{
     RemoteSyncOp, ReviewCommit, StudyGradeOutcome, StudyRequest, StudySession, SyncMode,
 };
 use rem_sync::{
-    connect_collection, sign_out_with_client, sync_collection, sync_collection_with_options,
-    sync_with_credentials, AccountProfile, AuthAccount, AuthClient, AuthProviders,
-    AuthTokenResponse, CredentialStore, DownloadedAsset, MemoryCredentialStore, StoredCredentials,
+    connect_collection, load_collection_credentials, sign_out_with_client, sync_collection,
+    sync_collection_with_options, sync_with_credentials, AccountProfile, AuthAccount, AuthClient,
+    AuthProviders, AuthTokenResponse, DownloadedAsset, MemoryCredentialStore, StoredCredentials,
     SyncError, SyncOptions, SyncRequest, SyncResponse, SyncTransport, MAX_MISSING_ASSETS_CHUNK,
 };
 use sha2::{Digest, Sha256};
@@ -372,6 +372,7 @@ impl SimDevice {
             access_token: initial_token.clone(),
             access_expires_at: now + 900_000,
             refresh_token: format!("rt-init-{idx}"),
+            device_id: None,
         };
         connect_collection(&collection, &store, SERVER_URL, &creds, now, false).unwrap();
         let device_id = collection.sync_state().unwrap().device_id;
@@ -396,6 +397,7 @@ impl SimDevice {
             access_token: token.clone(),
             access_expires_at: now + 900_000,
             refresh_token: format!("rt-reconn-{}-{seq}", self.device_id),
+            device_id: None,
         };
         connect_collection(
             &self.collection,
@@ -436,11 +438,14 @@ impl SimDevice {
             )
             .map(|_| ())
         } else {
-            let token = self
-                .store
-                .load(SERVER_URL, ACCOUNT_ID)?
-                .map(|c| c.bearer_token().to_owned())
-                .unwrap_or_else(|| "signed-out".into());
+            let token = load_collection_credentials(
+                &self.store,
+                SERVER_URL,
+                ACCOUNT_ID,
+                &self.device_id,
+            )?
+            .map(|c| c.bearer_token().to_owned())
+            .unwrap_or_else(|| "signed-out".into());
             let transport = DeviceTransport {
                 server: Arc::clone(server),
                 device_id: self.device_id.clone(),
@@ -980,7 +985,10 @@ fn mid_push_concurrent_undo_emits_undo_op_and_converges_across_devices() {
 
     let hook_session = Arc::clone(&session_slot);
     let hook_fired = Arc::clone(&undo_fired);
-    let creds_a = dev_a.store.load(SERVER_URL, ACCOUNT_ID).unwrap().unwrap();
+    let creds_a =
+        load_collection_credentials(&dev_a.store, SERVER_URL, ACCOUNT_ID, &dev_a.device_id)
+            .unwrap()
+            .unwrap();
     let hooked_transport = DeviceTransport {
         server: Arc::clone(&server),
         device_id: dev_a.device_id.clone(),

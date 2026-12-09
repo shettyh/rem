@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::SyncError;
 use crate::protocol::AuthTokenResponse;
@@ -21,6 +22,8 @@ pub enum StoredCredentials {
         access_token: String,
         access_expires_at: i64,
         refresh_token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     DevToken { account_id: String, token: String },
@@ -34,6 +37,7 @@ impl fmt::Debug for StoredCredentials {
                 email,
                 provider,
                 access_expires_at,
+                device_id,
                 ..
             } => f
                 .debug_struct("StoredCredentials::OAuth")
@@ -41,6 +45,7 @@ impl fmt::Debug for StoredCredentials {
                 .field("email", email)
                 .field("provider", provider)
                 .field("access_expires_at", access_expires_at)
+                .field("device_id", device_id)
                 .field("access_token", &"<redacted>")
                 .field("refresh_token", &"<redacted>")
                 .finish(),
@@ -63,6 +68,41 @@ impl StoredCredentials {
             access_token: response.access_token,
             access_expires_at: now_ms.saturating_add(ttl_ms),
             refresh_token: response.refresh_token,
+            device_id: None,
+        }
+    }
+
+    pub fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::OAuth { device_id, .. } => device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty()),
+            Self::DevToken { .. } => None,
+        }
+    }
+
+    pub fn with_device_id(self, device_id: &str) -> Self {
+        let trimmed = device_id.trim();
+        match self {
+            Self::OAuth {
+                account_id,
+                email,
+                provider,
+                access_token,
+                access_expires_at,
+                refresh_token,
+                ..
+            } => Self::OAuth {
+                account_id,
+                email,
+                provider,
+                access_token,
+                access_expires_at,
+                refresh_token,
+                device_id: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+            },
+            dev @ Self::DevToken { .. } => dev,
         }
     }
 
@@ -129,6 +169,120 @@ pub trait CredentialStore: Send + Sync {
 
 pub fn normalize_server_url(server_url: &str) -> String {
     server_url.trim().trim_end_matches('/').to_owned()
+}
+
+/// Build the Keychain account identifier scoped by `(account_id, device_id)`.
+///
+/// Falls back to `account_id` alone when `device_id` is empty.
+pub fn scoped_credential_account(account_id: &str, device_id: &str) -> String {
+    let acct = account_id.trim();
+    let dev = device_id.trim();
+    if dev.is_empty() {
+        acct.to_owned()
+    } else {
+        format!("{acct}|{dev}")
+    }
+}
+
+/// Compute a deterministic SHA-256 fingerprint of a credential's active session token
+/// (refresh token for OAuth, bearer token for dev tokens) without exposing secret material.
+pub fn credential_token_hash(credentials: &StoredCredentials) -> [u8; 32] {
+    let secret = credentials
+        .refresh_token()
+        .unwrap_or_else(|| credentials.bearer_token());
+    let digest = Sha256::digest(secret.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Load credentials for a specific `(server_url, account_id, device_id)`, transparently migrating
+/// legacy unscoped entries (`account_id`) to the device-scoped key (`"{account_id}|{device_id}"`).
+///
+/// Legacy migration is one-way and safe against cross-device contamination:
+/// - If a legacy entry is already stamped for a *different* `device_id`, it is ignored (`Ok(None)`).
+/// - Otherwise, the entry is stamped with `device_id`, written to the scoped key, and **only after
+///   the scoped save succeeds**, the legacy entry is deleted.
+pub fn load_collection_credentials(
+    store: &dyn CredentialStore,
+    server_url: &str,
+    account_id: &str,
+    device_id: &str,
+) -> Result<Option<StoredCredentials>, SyncError> {
+    let dev = device_id.trim();
+    if dev.is_empty() {
+        return store.load(server_url, account_id);
+    }
+
+    let scoped_account = scoped_credential_account(account_id, dev);
+    if let Some(creds) = store.load(server_url, &scoped_account)? {
+        return Ok(Some(creds));
+    }
+
+    let Some(legacy) = store.load(server_url, account_id)? else {
+        return Ok(None);
+    };
+
+    if let Some(other_device) = legacy.device_id() {
+        if other_device != dev {
+            log::warn!(
+                "ignoring legacy credential entry stamped for different device_id ({other_device} != {dev})"
+            );
+            return Ok(None);
+        }
+    }
+
+    let migrated = legacy.with_device_id(dev);
+    match store.save(server_url, &scoped_account, &migrated) {
+        Ok(()) => {
+            if let Err(err) = store.delete(server_url, account_id) {
+                log::warn!("failed to delete legacy credential after scoped migration: {err}");
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "failed to save migrated scoped credential; preserving legacy entry: {err}"
+            );
+        }
+    }
+
+    Ok(Some(migrated))
+}
+
+/// Save credentials under the device-scoped key `"{account_id}|{device_id}"`, stamping `device_id`
+/// onto OAuth credentials.
+pub fn save_collection_credentials(
+    store: &dyn CredentialStore,
+    server_url: &str,
+    account_id: &str,
+    device_id: &str,
+    credentials: &StoredCredentials,
+) -> Result<(), SyncError> {
+    let scoped_account = scoped_credential_account(account_id, device_id);
+    let stamped = credentials.clone().with_device_id(device_id);
+    store.save(server_url, &scoped_account, &stamped)
+}
+
+/// Delete credentials for `(server_url, account_id, device_id)`, removing both the scoped entry
+/// and any legacy unscoped entry belonging to this device (or unstamped).
+pub fn delete_collection_credentials(
+    store: &dyn CredentialStore,
+    server_url: &str,
+    account_id: &str,
+    device_id: &str,
+) -> Result<(), SyncError> {
+    let dev = device_id.trim();
+    let scoped_account = scoped_credential_account(account_id, dev);
+    store.delete(server_url, &scoped_account)?;
+
+    if !dev.is_empty() {
+        if let Ok(Some(legacy)) = store.load(server_url, account_id) {
+            if legacy.device_id().is_none() || legacy.device_id() == Some(dev) {
+                store.delete(server_url, account_id)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn keyring_account_key(server_url: &str, account_id: &str) -> String {

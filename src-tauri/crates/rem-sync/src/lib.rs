@@ -31,13 +31,15 @@ pub use coalesce::{coalesce_outbox_batch, CoalescedBatch};
 #[cfg(feature = "keyring")]
 pub use credentials::KeyringCredentialStore;
 pub use credentials::{
-    normalize_server_url, CredentialStore, MemoryCredentialStore, StoredCredentials,
+    credential_token_hash, delete_collection_credentials, load_collection_credentials,
+    normalize_server_url, save_collection_credentials, scoped_credential_account, CredentialStore,
+    MemoryCredentialStore, StoredCredentials,
 };
 pub use error::SyncError;
 #[cfg(feature = "ws")]
 pub use poke::{
-    build_poke_ws_url, parse_poke_message, spawn_poke_listener, PokeEvent, PokeListenerConfig,
-    PokeListenerHandle, POKE_CLOSE_ACCOUNT_DELETED,
+    build_poke_ws_url, parse_poke_message, spawn_poke_listener, spawn_poke_listener_with_retry,
+    PokeEvent, PokeListenerConfig, PokeListenerHandle, POKE_CLOSE_ACCOUNT_DELETED,
 };
 pub use protocol::{
     AccountProfile, AuthAccount, AuthProviders, AuthTokenResponse, DownloadedAsset,
@@ -49,8 +51,9 @@ pub use session::{
     connect_collection, create_polar_checkout_authenticated, create_polar_checkout_with_client,
     create_polar_portal_authenticated, create_polar_portal_with_client, delete_cloud_account,
     delete_cloud_account_with_client, fetch_account_authenticated, fetch_account_with_client,
-    prepare_poke_auth, prepare_poke_auth_with_client, sign_out, sign_out_with_client,
-    start_trial_authenticated, start_trial_with_client, sync_authenticated, sync_with_credentials,
+    prepare_poke_auth, prepare_poke_auth_for_retry, prepare_poke_auth_for_retry_with_client,
+    prepare_poke_auth_with_client, sign_out, sign_out_with_client, start_trial_authenticated,
+    start_trial_with_client, sync_authenticated, sync_with_credentials,
     verify_apple_transaction_authenticated, verify_apple_transaction_with_client, verify_dev_token,
     verify_dev_token_with_client, ConnectResult, PokeAuth,
 };
