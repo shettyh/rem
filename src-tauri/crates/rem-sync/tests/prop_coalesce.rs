@@ -62,6 +62,7 @@ enum Action {
         deck: usize,
         name_ver: u8,
         color_idx: u8,
+        icon_mode: u8,
         settings_ver: u8,
     },
     DeckDelete {
@@ -74,6 +75,7 @@ enum Action {
     CardContentPatch {
         card: usize,
         ver: u8,
+        meta_mode: u8,
     },
     CardSuspendPatch {
         card: usize,
@@ -133,17 +135,24 @@ fn arb_learning_leech_flags() -> impl Strategy<Value = (bool, bool)> {
 
 fn arb_action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        3 => (0usize..3, 0u8..5, 0u8..4, 0u8..4).prop_map(
-            |(deck, name_ver, color_idx, settings_ver)| Action::DeckUpsert {
+        3 => (0usize..3, 0u8..5, 0u8..4, 0u8..4, 0u8..4).prop_map(
+            |(deck, name_ver, color_idx, icon_mode, settings_ver)| Action::DeckUpsert {
                 deck,
                 name_ver,
                 color_idx,
+                icon_mode,
                 settings_ver,
             },
         ),
         1 => (0usize..3).prop_map(|deck| Action::DeckDelete { deck }),
         4 => (0usize..4, 0u8..4).prop_map(|(card, ver)| Action::CardCreate { card, ver }),
-        4 => (0usize..4, 0u8..8).prop_map(|(card, ver)| Action::CardContentPatch { card, ver }),
+        4 => (0usize..4, 0u8..8, 0u8..4).prop_map(|(card, ver, meta_mode)| {
+            Action::CardContentPatch {
+                card,
+                ver,
+                meta_mode,
+            }
+        }),
         3 => (0usize..4, any::<bool>())
             .prop_map(|(card, suspended)| Action::CardSuspendPatch { card, suspended }),
         5 => (0usize..4, 1u32..10, arb_learning_leech_flags()).prop_map(
@@ -213,12 +222,18 @@ fn build_outbox(deck_created_at: [i64; 3], steps: Vec<(Action, HlcStep)>) -> Vec
                     deck,
                     name_ver,
                     color_idx,
+                    icon_mode,
                     settings_ver,
                 } => SyncOp::DeckUpsert {
                     id: format!("d{deck}"),
                     name: format!("Deck {deck} v{name_ver}"),
                     color: deck_color(color_idx),
-                    icon: None,
+                    icon: match icon_mode % 4 {
+                        0 => None,
+                        1 => Some(None),
+                        2 => Some(Some("🦀".into())),
+                        _ => Some(Some("🔥".into())),
+                    },
                     settings: deck_settings(settings_ver),
                     created_at: deck_created_at[deck],
                     hlc,
@@ -240,11 +255,27 @@ fn build_outbox(deck_created_at: [i64; 3], steps: Vec<(Action, HlcStep)>) -> Vec
                     cloze_index: None,
                     hlc,
                 },
-                Action::CardContentPatch { card, ver } => SyncOp::CardContentPatch {
+                Action::CardContentPatch {
+                    card,
+                    ver,
+                    meta_mode,
+                } => SyncOp::CardContentPatch {
                     id: format!("c{card}"),
                     front: format!("Q{card}-edit-{ver}"),
                     back: format!("A{card}-edit-{ver}"),
                     tags: vec![format!("tag{ver}")],
+                    sibling_group_id: match meta_mode % 4 {
+                        0 => None,
+                        1 => Some(None),
+                        2 => Some(Some(format!("grp-{card}"))),
+                        _ => Some(Some(format!("grp-alt-{card}"))),
+                    },
+                    cloze_index: match meta_mode % 4 {
+                        0 => None,
+                        1 => Some(None),
+                        2 => Some(Some(1)),
+                        _ => Some(Some(2)),
+                    },
                     hlc,
                 },
                 Action::CardSuspendPatch { card, suspended } => SyncOp::CardSuspendPatch {
@@ -408,6 +439,7 @@ fn coalesce_shrinks_coalescable_batch_and_partial_acks_expand_exact_slices() {
                 deck: 0,
                 name_ver: 0,
                 color_idx: 0,
+                icon_mode: 0,
                 settings_ver: 0,
             },
             HlcStep::Advance(1),
@@ -418,16 +450,25 @@ fn coalesce_shrinks_coalescable_batch_and_partial_acks_expand_exact_slices() {
                 deck: 0,
                 name_ver: 2,
                 color_idx: 2,
+                icon_mode: 0,
                 settings_ver: 2,
             },
             HlcStep::Advance(1),
         ),
         (
-            Action::CardContentPatch { card: 0, ver: 1 },
+            Action::CardContentPatch {
+                card: 0,
+                ver: 1,
+                meta_mode: 1,
+            },
             HlcStep::Advance(1),
         ),
         (
-            Action::CardContentPatch { card: 0, ver: 2 },
+            Action::CardContentPatch {
+                card: 0,
+                ver: 2,
+                meta_mode: 1,
+            },
             HlcStep::Advance(1),
         ),
         (
@@ -502,6 +543,7 @@ fn equal_and_decreasing_hlcs_do_not_fold_and_preserve_snapshot_reducer_semantics
                 deck: 0,
                 name_ver: 1,
                 color_idx: 0,
+                icon_mode: 0,
                 settings_ver: 0,
             },
             HlcStep::Advance(10),
@@ -511,6 +553,7 @@ fn equal_and_decreasing_hlcs_do_not_fold_and_preserve_snapshot_reducer_semantics
                 deck: 0,
                 name_ver: 2,
                 color_idx: 1,
+                icon_mode: 0,
                 settings_ver: 1,
             },
             HlcStep::Equal,
@@ -521,6 +564,7 @@ fn equal_and_decreasing_hlcs_do_not_fold_and_preserve_snapshot_reducer_semantics
                 deck: 0,
                 name_ver: 3,
                 color_idx: 2,
+                icon_mode: 0,
                 settings_ver: 2,
             },
             HlcStep::StepBack(5),
@@ -528,10 +572,21 @@ fn equal_and_decreasing_hlcs_do_not_fold_and_preserve_snapshot_reducer_semantics
         (Action::CardCreate { card: 0, ver: 0 }, HlcStep::Advance(1)),
         // CardContentPatch equal HLC tie
         (
-            Action::CardContentPatch { card: 0, ver: 1 },
+            Action::CardContentPatch {
+                card: 0,
+                ver: 1,
+                meta_mode: 1,
+            },
             HlcStep::Advance(5),
         ),
-        (Action::CardContentPatch { card: 0, ver: 2 }, HlcStep::Equal),
+        (
+            Action::CardContentPatch {
+                card: 0,
+                ver: 2,
+                meta_mode: 1,
+            },
+            HlcStep::Equal,
+        ),
         // CardSuspendPatch equal HLC tie
         (
             Action::CardSuspendPatch {
@@ -588,4 +643,190 @@ fn expand_acked_ids_passes_through_unknown_ids_and_deduplicates() {
     let batch = coalesce_outbox_batch(vec![]);
     let expanded = batch.expand_acked_ids(&["ext-1".into(), "ext-1".into(), "ext-2".into()]);
     assert_eq!(expanded, vec!["ext-1".to_owned(), "ext-2".to_owned()]);
+}
+
+#[test]
+fn coalesce_deck_upsert_does_not_promote_icon_over_intervening_peer_op() {
+    let peer_clear = SyncOp::DeckUpsert {
+        id: "d0".into(),
+        name: "Deck".into(),
+        color: "#111111".into(),
+        icon: Some(None),
+        settings: DeckSettings::default(),
+        created_at: 1_760_000_000_000,
+        hlc: "1760000000002-0000-dev00002".into(),
+    };
+    let pending = vec![
+        OutboxOp {
+            id: 1,
+            op_id: "outbox-1".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#2ec4b6".into(),
+                icon: Some(Some("🦀".into())),
+                settings: DeckSettings::default(),
+                created_at: 1_760_000_000_000,
+                hlc: "1760000000000-0000-dev00001".into(),
+            },
+            created_at: 1_760_000_000_010,
+        },
+        OutboxOp {
+            id: 2,
+            op_id: "outbox-2".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#f59e0b".into(),
+                icon: None,
+                settings: DeckSettings::default(),
+                created_at: 1_760_000_000_000,
+                hlc: "1760000000114-0000-a1b2c3d4".into(),
+            },
+            created_at: 1_760_000_000_020,
+        },
+    ];
+
+    let batch = coalesce_outbox_batch(pending.clone());
+    assert_eq!(batch.ops.len(), 2);
+
+    let mut raw_reducer = SnapshotReducer::default();
+    raw_reducer.apply_op(None, &peer_clear).unwrap();
+    for op in &pending {
+        raw_reducer.apply_op(None, &op.payload).unwrap();
+    }
+    let raw_snap = raw_reducer.finish();
+
+    let mut coalesced_reducer = SnapshotReducer::default();
+    coalesced_reducer.apply_op(None, &peer_clear).unwrap();
+    for op in &batch.ops {
+        coalesced_reducer.apply_op(None, &op.payload).unwrap();
+    }
+    let coalesced_snap = coalesced_reducer.finish();
+
+    assert_eq!(coalesced_snap, raw_snap);
+    assert_eq!(coalesced_snap.decks[0].icon, None);
+}
+
+#[test]
+fn coalesce_deck_upsert_non_monotonic_single_batch_preserves_higher_hlc_slot() {
+    let pending = vec![
+        OutboxOp {
+            id: 1,
+            op_id: "op-1".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#111111".into(),
+                icon: Some(Some("🦀".into())),
+                settings: DeckSettings::default(),
+                created_at: 1_760_000_000_000,
+                hlc: "1760000002000-0000-dev00001".into(),
+            },
+            created_at: 1_760_000_000_010,
+        },
+        OutboxOp {
+            id: 2,
+            op_id: "op-2".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#222222".into(),
+                icon: Some(Some("🔥".into())),
+                settings: DeckSettings::default(),
+                created_at: 1_760_000_000_000,
+                hlc: "1760000001500-0000-dev00002".into(),
+            },
+            created_at: 1_760_000_000_020,
+        },
+        OutboxOp {
+            id: 3,
+            op_id: "op-3".into(),
+            payload: SyncOp::DeckUpsert {
+                id: "d0".into(),
+                name: "Deck".into(),
+                color: "#333333".into(),
+                icon: None,
+                settings: DeckSettings::default(),
+                created_at: 1_760_000_000_000,
+                hlc: "1760000002500-0000-dev00001".into(),
+            },
+            created_at: 1_760_000_000_030,
+        },
+    ];
+
+    let batch = coalesce_outbox_batch(pending.clone());
+    assert_eq!(
+        reduce_ops(batch.ops.iter().map(|o| &o.payload)),
+        reduce_ops(pending.iter().map(|o| &o.payload))
+    );
+}
+
+#[test]
+fn coalesce_card_content_patch_guards_tristate_fields_and_non_monotonic_hlc() {
+    let base_ops = [
+        SyncOp::DeckUpsert {
+            id: "d0".into(),
+            name: "Deck".into(),
+            color: "#111111".into(),
+            icon: Some(None),
+            settings: DeckSettings::default(),
+            created_at: 1_760_000_000_000,
+            hlc: "1760000000000-0000-dev00001".into(),
+        },
+        SyncOp::CardCreate {
+            id: "c0".into(),
+            deck_id: "d0".into(),
+            front: "{{c1::One}}".into(),
+            back: "A".into(),
+            tags: vec![],
+            created_at: 1_760_000_000_001,
+            initial_due: 1_760_000_000_001,
+            provenance: CardProvenance::default(),
+            sibling_group_id: Some("grp-1".into()),
+            cloze_index: Some(1),
+            hlc: "1760000000001-0000-dev00001".into(),
+        },
+    ];
+
+    // Explicit clear followed by legacy omitted patch must NOT fold (otherwise the clear is lost).
+    let pending = vec![
+        OutboxOp {
+            id: 1,
+            op_id: "p-clear".into(),
+            payload: SyncOp::CardContentPatch {
+                id: "c0".into(),
+                front: "Plain".into(),
+                back: "A".into(),
+                tags: vec![],
+                sibling_group_id: Some(None),
+                cloze_index: Some(None),
+                hlc: "1760000001000-0000-dev00001".into(),
+            },
+            created_at: 1_760_000_001_000,
+        },
+        OutboxOp {
+            id: 2,
+            op_id: "p-omit".into(),
+            payload: SyncOp::CardContentPatch {
+                id: "c0".into(),
+                front: "Plain v2".into(),
+                back: "A".into(),
+                tags: vec![],
+                sibling_group_id: None,
+                cloze_index: None,
+                hlc: "1760000002000-0000-dev00001".into(),
+            },
+            created_at: 1_760_000_002_000,
+        },
+    ];
+
+    let batch = coalesce_outbox_batch(pending.clone());
+    assert_eq!(batch.ops.len(), 2);
+
+    let raw_snap = reduce_ops(base_ops.iter().chain(pending.iter().map(|o| &o.payload)));
+    let coal_snap = reduce_ops(base_ops.iter().chain(batch.ops.iter().map(|o| &o.payload)));
+    assert_eq!(coal_snap, raw_snap);
+    assert_eq!(coal_snap.cards[0].sibling_group_id, None);
+    assert_eq!(coal_snap.cards[0].cloze_index, None);
 }

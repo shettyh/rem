@@ -704,3 +704,98 @@ fn legacy_v9_deck_upsert_omitting_icon_preserves_existing_v10_icon_while_explici
     dev_b.apply_remote_ops(&[clear_remote], &[], 11).unwrap();
     assert_eq!(dev_b.get_deck(&deck.id).unwrap().unwrap().icon, None);
 }
+
+#[test]
+fn apply_bootstrap_snapshot_preserves_local_icon_when_snapshot_omitted_icon_and_clears_on_explicit_null(
+) {
+    let init_op = RemoteSyncOp {
+        seq: 1,
+        op_id: "op-init".into(),
+        device_id: "dev00001".into(),
+        payload: SyncOp::DeckUpsert {
+            id: "d0".into(),
+            name: "Deck".into(),
+            color: "#111111".into(),
+            icon: None,
+            settings: DeckSettings::default(),
+            created_at: NOW - 1_000,
+            hlc: Hlc::new((NOW - 1_000) as u64, 0, "dev00001")
+                .unwrap()
+                .to_string(),
+        },
+    };
+    let remote_omit_icon_op = RemoteSyncOp {
+        seq: 2,
+        op_id: "op-remote-omit".into(),
+        device_id: "dev00002".into(),
+        payload: SyncOp::DeckUpsert {
+            id: "d0".into(),
+            name: "Deck Renamed".into(),
+            color: "#222222".into(),
+            icon: None,
+            settings: DeckSettings::default(),
+            created_at: NOW - 1_000,
+            hlc: Hlc::new(NOW as u64, 0, "dev00002").unwrap().to_string(),
+        },
+    };
+
+    let (_dir_direct, col_direct) = open_temp_collection();
+    let (_dir_boot, col_boot) = open_temp_collection();
+
+    for col in [&col_direct, &col_boot] {
+        col.apply_remote_ops(std::slice::from_ref(&init_op), &[], 1)
+            .unwrap();
+        col.update_deck(
+            "d0",
+            DeckPatch {
+                icon: Some(Some("🦀".into())),
+                ..DeckPatch::default()
+            },
+            NOW - 200,
+        )
+        .unwrap();
+    }
+
+    col_direct
+        .apply_remote_ops(std::slice::from_ref(&remote_omit_icon_op), &[], 2)
+        .unwrap();
+
+    let mut reducer = SnapshotReducer::default();
+    reducer.apply_op(Some(1), &init_op.payload).unwrap();
+    reducer
+        .apply_op(Some(2), &remote_omit_icon_op.payload)
+        .unwrap();
+    let snapshot = reducer.to_snapshot();
+    assert!(snapshot.decks[0].icon_omitted);
+    col_boot.apply_bootstrap_snapshot(&snapshot).unwrap();
+
+    assert_eq!(
+        col_direct.get_deck("d0").unwrap().unwrap().icon.as_deref(),
+        Some("🦀")
+    );
+    assert_eq!(
+        col_boot.get_deck("d0").unwrap().unwrap().icon,
+        col_direct.get_deck("d0").unwrap().unwrap().icon,
+        "apply_bootstrap_snapshot must preserve local deck icon when snapshot deck omitted icon"
+    );
+
+    // Explicit clear (`icon: Some(None)`) sets `icon_omitted = false` and DOES clear local icon.
+    let explicit_clear_op = SyncOp::DeckUpsert {
+        id: "d0".into(),
+        name: "Deck Cleared".into(),
+        color: "#333333".into(),
+        icon: Some(None),
+        settings: DeckSettings::default(),
+        created_at: NOW - 1_000,
+        hlc: Hlc::new((NOW + 100) as u64, 0, "dev00002")
+            .unwrap()
+            .to_string(),
+    };
+    reducer.apply_op(Some(3), &explicit_clear_op).unwrap();
+    let cleared_snapshot = reducer.finish();
+    assert!(!cleared_snapshot.decks[0].icon_omitted);
+    col_boot
+        .apply_bootstrap_snapshot(&cleared_snapshot)
+        .unwrap();
+    assert_eq!(col_boot.get_deck("d0").unwrap().unwrap().icon, None);
+}

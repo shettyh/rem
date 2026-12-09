@@ -386,6 +386,18 @@ pub enum SyncOp {
         front: String,
         back: String,
         tags: Vec<String>,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        sibling_group_id: Option<Option<Id>>,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        cloze_index: Option<Option<u32>>,
         hlc: String,
     },
     CardSuspendPatch {
@@ -483,6 +495,7 @@ impl SyncOp {
                 reviewed_at,
                 scheduling,
                 last_again_at,
+                review_log_id,
                 ..
             } => {
                 validate_id(card_id, "card_id")?;
@@ -490,6 +503,9 @@ impl SyncOp {
                 validate_timestamp(*reviewed_at, "reviewed_at")?;
                 if let Some(last_again_at) = last_again_at {
                     validate_timestamp(*last_again_at, "last_again_at")?;
+                }
+                if let Some(review_log_id) = review_log_id {
+                    validate_id(review_log_id, "review_log_id")?;
                 }
                 scheduling.validate()?;
             }
@@ -499,6 +515,7 @@ impl SyncOp {
                 undone_at,
                 scheduling,
                 last_again_at,
+                removed_review_log_id,
                 ..
             } => {
                 validate_id(card_id, "card_id")?;
@@ -506,6 +523,9 @@ impl SyncOp {
                 validate_timestamp(*undone_at, "undone_at")?;
                 if let Some(last_again_at) = last_again_at {
                     validate_timestamp(*last_again_at, "last_again_at")?;
+                }
+                if let Some(removed_review_log_id) = removed_review_log_id {
+                    validate_id(removed_review_log_id, "removed_review_log_id")?;
                 }
                 scheduling.validate()?;
             }

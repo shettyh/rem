@@ -356,6 +356,8 @@ fn sync_ops_match_the_cloud_wire_contract() {
                 front: "Q2".into(),
                 back: "A2".into(),
                 tags: vec!["rust".into()],
+                sibling_group_id: Some(None),
+                cloze_index: Some(None),
                 hlc: hlc.into(),
             },
             "cardContentPatch",

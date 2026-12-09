@@ -515,6 +515,8 @@ fn arb_causal_stream() -> impl Strategy<Value = CausalStream> {
                             front,
                             back,
                             tags,
+                            sibling_group_id: None,
+                            cloze_index: None,
                             hlc: make_hlc(wall_ms, counter, &dev),
                         }
                     }
@@ -1072,6 +1074,7 @@ fn from_snapshot_sanitizes_orphans_tombstoned_rows_and_rejects_invalid_header() 
                 name: "Live".into(),
                 color: "#7e6cff".into(),
                 icon: None,
+                icon_omitted: false,
                 settings: DeckSettings::default(),
                 created_at: 1000,
                 updated_at: 1000,
@@ -1082,6 +1085,7 @@ fn from_snapshot_sanitizes_orphans_tombstoned_rows_and_rejects_invalid_header() 
                 name: "Dead".into(),
                 color: "#7e6cff".into(),
                 icon: None,
+                icon_omitted: false,
                 settings: DeckSettings::default(),
                 created_at: 1000,
                 updated_at: 1000,

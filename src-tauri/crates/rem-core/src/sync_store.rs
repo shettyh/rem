@@ -404,19 +404,21 @@ impl Collection {
                     applied_decks += 1;
                 }
                 Some(current_hlc) if deck_hlc.as_str() > current_hlc.as_str() => {
+                    let update_icon = !deck.icon_omitted || sanitized_icon.is_some();
                     transaction.execute(
                         "UPDATE decks SET
                             name = ?2,
                             color = ?3,
-                            icon = ?4,
-                            settings_json = ?5,
-                            updated_at = MAX(updated_at, ?6),
-                            hlc = ?7
+                            icon = CASE WHEN ?4 THEN ?5 ELSE icon END,
+                            settings_json = ?6,
+                            updated_at = MAX(updated_at, ?7),
+                            hlc = ?8
                          WHERE id = ?1",
                         params![
                             deck.id,
                             normalized_name,
                             deck.color,
+                            update_icon,
                             sanitized_icon,
                             settings_json,
                             deck.updated_at,
@@ -538,6 +540,13 @@ impl Collection {
                         card.front = snap_card.front.clone();
                         card.back = snap_card.back.clone();
                         card.tags = normalize_user_tags(&snap_card.tags);
+                        card.sibling_group_id = snap_card
+                            .sibling_group_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        card.cloze_index = snap_card.cloze_index.filter(|&idx| idx >= 1);
                         content_hlc = snap_content_hlc;
                         referenced_assets.extend(asset_refs(&card.front));
                         referenced_assets.extend(asset_refs(&card.back));
@@ -578,6 +587,8 @@ impl Collection {
                                 suspended_hlc = ?11,
                                 scheduling_hlc = ?12,
                                 leech_hlc = ?13,
+                                sibling_group_id = ?14,
+                                cloze_index = ?15,
                                 local_revision = local_revision + 1
                              WHERE id = ?1",
                             params![
@@ -594,6 +605,8 @@ impl Collection {
                                 suspended_hlc,
                                 scheduling_hlc,
                                 leech_hlc,
+                                card.sibling_group_id,
+                                card.cloze_index,
                             ],
                         )?;
                         mutated = true;
@@ -1107,6 +1120,8 @@ fn apply_one_remote_op(
             front,
             back,
             tags,
+            sibling_group_id,
+            cloze_index,
             hlc: _,
         } => {
             if is_tombstoned(transaction, id)? {
@@ -1132,16 +1147,39 @@ fn apply_one_remote_op(
                 merged_tags.insert(0, "leech".into());
             }
             let tags_json = serde_json::to_string(&merged_tags)?;
+            let next_sibling = match sibling_group_id {
+                Some(next) => next
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                None => card.sibling_group_id.clone(),
+            };
+            let next_cloze = match cloze_index {
+                Some(next) => next.filter(|&idx| idx >= 1),
+                None => card.cloze_index,
+            };
             transaction.execute(
                 "UPDATE cards SET
                     front = ?2,
                     back = ?3,
                     tags_json = ?4,
-                    updated_at = MAX(updated_at, ?5),
-                    content_hlc = ?6,
+                    sibling_group_id = ?5,
+                    cloze_index = ?6,
+                    updated_at = MAX(updated_at, ?7),
+                    content_hlc = ?8,
                     local_revision = local_revision + 1
                  WHERE id = ?1",
-                params![id, front, back, tags_json, wall_ms, hlc],
+                params![
+                    id,
+                    front,
+                    back,
+                    tags_json,
+                    next_sibling,
+                    next_cloze,
+                    wall_ms,
+                    hlc
+                ],
             )?;
             Ok(true)
         }
@@ -1564,68 +1602,44 @@ fn enqueue_bootstrap_for_collection(
 
         if !logs.is_empty() {
             let last_index = logs.len() - 1;
+            let latest_reviewed_at = logs[last_index].reviewed_at;
+            let sched_hlc = if scheduling_hlc.is_empty() {
+                let hlc = next_hlc(transaction, now.max(latest_reviewed_at))?;
+                transaction.execute(
+                    "UPDATE cards SET scheduling_hlc = ?2 WHERE id = ?1",
+                    params![card.id, hlc],
+                )?;
+                hlc
+            } else {
+                scheduling_hlc.clone()
+            };
             for (index, log) in logs.into_iter().enumerate() {
-                if index < last_index {
-                    let hlc = next_hlc(transaction, now.max(log.reviewed_at))?;
-                    let op_id = if only_unstamped {
-                        Uuid::new_v4().to_string()
-                    } else {
-                        format!("boot:{device_id}:review-log:{}", log.id)
-                    };
-                    if enqueue_outbox_op(
-                        transaction,
-                        &op_id,
-                        &SyncOp::CardReview {
-                            card_id: card.id.clone(),
-                            deck_id: card.deck_id.clone(),
-                            reviewed_at: log.reviewed_at,
-                            grade: Some(log.grade),
-                            scheduling: FsrsState::initial(card.created_at),
-                            last_again_at: None,
-                            leech_suspended: false,
-                            leech_tag_added: false,
-                            review_log_id: Some(log.id),
-                            hlc,
-                        },
-                        now,
-                    )? {
-                        enqueued += 1;
-                    }
+                let is_last = index == last_index;
+                let op_id = if only_unstamped {
+                    Uuid::new_v4().to_string()
+                } else if is_last {
+                    format!("boot:{device_id}:card-sched:{}", card.id)
                 } else {
-                    let sched_hlc = if scheduling_hlc.is_empty() {
-                        let hlc = next_hlc(transaction, now.max(log.reviewed_at))?;
-                        transaction.execute(
-                            "UPDATE cards SET scheduling_hlc = ?2 WHERE id = ?1",
-                            params![card.id, hlc],
-                        )?;
-                        hlc
-                    } else {
-                        scheduling_hlc.clone()
-                    };
-                    let op_id = if only_unstamped {
-                        Uuid::new_v4().to_string()
-                    } else {
-                        format!("boot:{device_id}:card-sched:{}", card.id)
-                    };
-                    if enqueue_outbox_op(
-                        transaction,
-                        &op_id,
-                        &SyncOp::CardReview {
-                            card_id: card.id.clone(),
-                            deck_id: card.deck_id.clone(),
-                            reviewed_at: log.reviewed_at,
-                            grade: Some(log.grade),
-                            scheduling: card.scheduling.clone(),
-                            last_again_at: card.last_again_at,
-                            leech_suspended: false,
-                            leech_tag_added: has_leech,
-                            review_log_id: Some(log.id),
-                            hlc: sched_hlc,
-                        },
-                        now,
-                    )? {
-                        enqueued += 1;
-                    }
+                    format!("boot:{device_id}:review-log:{}", log.id)
+                };
+                if enqueue_outbox_op(
+                    transaction,
+                    &op_id,
+                    &SyncOp::CardReview {
+                        card_id: card.id.clone(),
+                        deck_id: card.deck_id.clone(),
+                        reviewed_at: log.reviewed_at,
+                        grade: Some(log.grade),
+                        scheduling: card.scheduling.clone(),
+                        last_again_at: card.last_again_at,
+                        leech_suspended: false,
+                        leech_tag_added: is_last && has_leech,
+                        review_log_id: Some(log.id),
+                        hlc: sched_hlc.clone(),
+                    },
+                    now,
+                )? {
+                    enqueued += 1;
                 }
             }
         } else if has_non_initial_sched {
@@ -2110,6 +2124,7 @@ mod tests {
                 name: "Snap Future".into(),
                 color: "#4f46e5".into(),
                 icon: None,
+                icon_omitted: false,
                 settings: DeckSettings::default(),
                 created_at: now,
                 updated_at: now,
@@ -2259,6 +2274,7 @@ mod tests {
                 name: "Bad Snap".into(),
                 color: "#ffffff".into(),
                 icon: None,
+                icon_omitted: false,
                 settings: DeckSettings {
                     fsrs_weights: Some(vec![1.0, 2.0]),
                     ..DeckSettings::default()
@@ -2281,6 +2297,7 @@ mod tests {
                 name: "OK Snap".into(),
                 color: "#ffffff".into(),
                 icon: None,
+                icon_omitted: false,
                 settings: DeckSettings::default(),
                 created_at: now,
                 updated_at: now,

@@ -1054,6 +1054,8 @@ fn leech_hlc_commutes_and_content_patch_never_resurrects_undone_leech_tag() {
             front: "Q edited".into(),
             back: "A edited".into(),
             tags: vec!["leech".into(), "u2".into()],
+            sibling_group_id: None,
+            cloze_index: None,
             hlc: format!("{:013}-0001-devleg01", NOW + 200),
         },
     });
