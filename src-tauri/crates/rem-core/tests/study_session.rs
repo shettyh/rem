@@ -874,3 +874,289 @@ fn grading_and_undo_update_preexisting_uuid_keyed_daily_stats_row_without_unique
         if last_was_new { (3, 4) } else { (4, 3) }
     );
 }
+
+#[test]
+fn compute_stats_handles_extreme_timestamps_without_panicking() {
+    let (_temp, collection) = collection();
+
+    let near_min_ms: i64 = -8_334_599_425_581_210;
+    let underflow = collection.compute_stats(None, 365, near_min_ms);
+    assert!(
+        matches!(underflow, Err(rem_core::CollectionError::InvalidInput(_))),
+        "expected InvalidInput on NaiveDate underflow, got {underflow:?}"
+    );
+
+    let near_max_ms: i64 = 8_210_266_362_400_816;
+    let overflow = collection.compute_stats(None, 1, near_max_ms);
+    assert!(
+        matches!(overflow, Err(rem_core::CollectionError::InvalidInput(_))),
+        "expected InvalidInput on NaiveDate overflow, got {overflow:?}"
+    );
+
+    // `compute_today_summary` (and `compute_streak`) must also never panic near NaiveDate::MIN.
+    let summary_min = collection.compute_today_summary(near_min_ms);
+    assert!(
+        summary_min.is_ok()
+            || matches!(summary_min, Err(rem_core::CollectionError::InvalidInput(_))),
+        "unexpected error near NaiveDate::MIN: {summary_min:?}"
+    );
+}
+
+#[test]
+fn reload_current_skips_deleted_and_suspended_queued_cards_and_refreshes_siblings() {
+    let (_temp, collection) = collection();
+    let deck = collection.create_deck("Reload", NOW - 100).unwrap();
+    collection
+        .update_deck(
+            &deck.id,
+            DeckPatch {
+                settings: Some(DeckSettings {
+                    bury_related: false,
+                    learn_steps: String::new(),
+                    ..deck.settings.clone()
+                }),
+                ..DeckPatch::default()
+            },
+            NOW - 95,
+        )
+        .unwrap();
+
+    // Case 1: current and next queued card are both externally deleted.
+    let card_a = collection
+        .create_card(&deck.id, "Q1", "A1", vec![], NOW - 90)
+        .unwrap();
+    let card_b = collection
+        .create_card(&deck.id, "Q2", "A2", vec![], NOW - 89)
+        .unwrap();
+    let mut session =
+        StudySession::start(&collection, StudyRequest::deck(deck.id.clone()), NOW).unwrap();
+    assert_eq!(session.view().current.as_ref().unwrap().id, card_a.id);
+    collection.delete_card(&card_a.id, NOW + 1).unwrap();
+    collection.delete_card(&card_b.id, NOW + 2).unwrap();
+    let view = session.reload_current(&collection, NOW + 3).unwrap();
+    assert!(view.current.is_none());
+    assert_eq!(view.remaining, 0);
+
+    // Case 2: current is deleted, next queued card is externally suspended, third card is live.
+    let card_c = collection
+        .create_card(&deck.id, "Q3", "A3", vec![], NOW - 80)
+        .unwrap();
+    let card_d = collection
+        .create_card(&deck.id, "Q4", "A4", vec![], NOW - 79)
+        .unwrap();
+    let card_e = collection
+        .create_card(&deck.id, "Q5", "A5", vec![], NOW - 78)
+        .unwrap();
+    let mut session =
+        StudySession::start(&collection, StudyRequest::deck(deck.id.clone()), NOW + 10).unwrap();
+    assert_eq!(session.view().current.as_ref().unwrap().id, card_c.id);
+    collection.delete_card(&card_c.id, NOW + 11).unwrap();
+    collection
+        .update_card(
+            &card_d.id,
+            CardPatch {
+                suspended: Some(true),
+                ..CardPatch::default()
+            },
+            NOW + 12,
+        )
+        .unwrap();
+    let view = session.reload_current(&collection, NOW + 13).unwrap();
+    assert_eq!(view.current.as_ref().unwrap().id, card_e.id);
+    assert_eq!(view.remaining, 1);
+
+    // Case 3: suspending or deleting current cloze card via `update_cloze_note` still refreshes
+    // remaining queued siblings even when an unrelated card is promoted to current first.
+    let cloze_deck = collection.create_deck("ClozeReload", NOW - 100).unwrap();
+    collection
+        .update_deck(
+            &cloze_deck.id,
+            DeckPatch {
+                settings: Some(DeckSettings {
+                    bury_related: false,
+                    learn_steps: String::new(),
+                    ..cloze_deck.settings.clone()
+                }),
+                ..DeckPatch::default()
+            },
+            NOW - 95,
+        )
+        .unwrap();
+    let clozes = collection
+        .create_card_or_cloze(
+            &cloze_deck.id,
+            "{{c1::Alpha}} and {{c2::Beta}}",
+            "Before",
+            vec![],
+            NOW - 70,
+        )
+        .unwrap();
+    let unrelated = collection
+        .create_card(&cloze_deck.id, "Middle", "Ans", vec![], NOW - 60)
+        .unwrap();
+    // Put c1 as Learning (first, reps=1 -> suspended on cloze removal), unrelated as Review
+    // (second), c2 as New (third).
+    set_scheduling(&collection, &clozes[0].id, scheduling(1, NOW - 20));
+    set_scheduling(&collection, &unrelated.id, scheduling(2, NOW - 10));
+
+    let mut cloze_session = StudySession::start(
+        &collection,
+        StudyRequest::deck(cloze_deck.id.clone()),
+        NOW + 20,
+    )
+    .unwrap();
+    assert_eq!(
+        cloze_session.view().current.as_ref().unwrap().id,
+        clozes[0].id
+    );
+    // Remove c1 (suspends reviewed c1) and update c2's content/revision in one `update_cloze_note` call.
+    collection
+        .update_cloze_note(
+            &clozes[1].id,
+            "Plain Alpha and {{c2::Beta Updated}}",
+            "After",
+            vec![],
+            NOW + 21,
+        )
+        .unwrap();
+    assert!(
+        collection
+            .get_card(&clozes[0].id)
+            .unwrap()
+            .unwrap()
+            .suspended
+    );
+
+    let reloaded = cloze_session.reload_current(&collection, NOW + 22).unwrap();
+    assert_eq!(reloaded.current.as_ref().unwrap().id, unrelated.id);
+
+    // Grade unrelated -> next current is c2, which must have refreshed content & revision.
+    cloze_session.reveal(NOW + 23).unwrap();
+    let StudyGradeOutcome::Graded { view } = cloze_session
+        .grade(&collection, Grade::Good, NOW + 24)
+        .unwrap()
+    else {
+        panic!("expected unrelated card to grade cleanly");
+    };
+    let c2 = view.current.as_ref().unwrap();
+    assert_eq!(c2.id, clozes[1].id);
+    assert_eq!(c2.back, "After");
+    cloze_session.reveal(NOW + 25).unwrap();
+    assert!(matches!(
+        cloze_session
+            .grade(&collection, Grade::Good, NOW + 26)
+            .unwrap(),
+        StudyGradeOutcome::Graded { .. }
+    ));
+
+    // Case 4: unreviewed cloze deletion via `update_cloze_note` deletes current and still refreshes
+    // remaining queued siblings.
+    let del_deck = collection
+        .create_deck("ClozeDeleteReload", NOW - 100)
+        .unwrap();
+    collection
+        .update_deck(
+            &del_deck.id,
+            DeckPatch {
+                settings: Some(DeckSettings {
+                    bury_related: false,
+                    learn_steps: String::new(),
+                    ..del_deck.settings.clone()
+                }),
+                ..DeckPatch::default()
+            },
+            NOW - 95,
+        )
+        .unwrap();
+    let unreviewed = collection
+        .create_card_or_cloze(
+            &del_deck.id,
+            "{{c1::One}} and {{c2::Two}}",
+            "Initial",
+            vec![],
+            NOW - 70,
+        )
+        .unwrap();
+    let mut del_session =
+        StudySession::start(&collection, StudyRequest::deck(del_deck.id), NOW + 30).unwrap();
+    assert_eq!(
+        del_session.view().current.as_ref().unwrap().id,
+        unreviewed[0].id
+    );
+    collection
+        .update_cloze_note(
+            &unreviewed[1].id,
+            "Plain One and {{c2::Two Edited}}",
+            "Edited",
+            vec![],
+            NOW + 31,
+        )
+        .unwrap();
+    assert!(collection.get_card(&unreviewed[0].id).unwrap().is_none());
+
+    let del_reloaded = del_session.reload_current(&collection, NOW + 32).unwrap();
+    let promoted = del_reloaded.current.as_ref().unwrap();
+    assert_eq!(promoted.id, unreviewed[1].id);
+    assert_eq!(promoted.back, "Edited");
+    del_session.reveal(NOW + 33).unwrap();
+    assert!(matches!(
+        del_session
+            .grade(&collection, Grade::Good, NOW + 34)
+            .unwrap(),
+        StudyGradeOutcome::Graded { .. }
+    ));
+}
+
+#[test]
+fn reveal_before_midnight_grade_after_midnight_keeps_sibling_buried() {
+    let day2_midnight_ms = Local
+        .from_local_datetime(
+            &chrono::NaiveDate::from_ymd_opt(2025, 10, 15)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        )
+        .earliest()
+        .unwrap()
+        .timestamp_millis();
+    let t_create = day2_midnight_ms - 86_400_000;
+    let t_reveal = day2_midnight_ms - 1_000;
+    let t_grade = day2_midnight_ms + 1_000;
+    let t_check = day2_midnight_ms + 2_000;
+
+    let (_temp, collection) = collection();
+    let deck = collection.create_deck("ClozeMidnight", t_create).unwrap();
+    collection
+        .update_deck(
+            &deck.id,
+            DeckPatch {
+                settings: Some(DeckSettings {
+                    learn_steps: "30m".into(),
+                    bury_related: true,
+                    ..DeckSettings::default()
+                }),
+                ..DeckPatch::default()
+            },
+            t_create,
+        )
+        .unwrap();
+    collection
+        .create_card_or_cloze(&deck.id, "{{c1::alpha}} {{c2::beta}}", "", vec![], t_create)
+        .unwrap();
+
+    let mut session =
+        StudySession::start(&collection, StudyRequest::deck(deck.id.clone()), t_reveal).unwrap();
+    session.reveal(t_reveal).unwrap();
+    let StudyGradeOutcome::Graded { view } =
+        session.grade(&collection, Grade::Hard, t_grade).unwrap()
+    else {
+        panic!("expected learning-step grade to succeed");
+    };
+    assert_eq!(view.remaining, 0);
+
+    // 1 second later on the same Day 2: sibling c2 must remain buried in both new sessions and summary.
+    let fresh =
+        StudySession::start(&collection, StudyRequest::deck(deck.id.clone()), t_check).unwrap();
+    let summary = collection.compute_today_summary(t_check).unwrap();
+    assert_eq!((fresh.view().remaining, summary.total_due), (0, 0));
+}

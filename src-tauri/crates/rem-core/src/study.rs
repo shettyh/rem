@@ -216,8 +216,28 @@ impl StudySession {
                 ));
             }
         }
-        if all_decks_mode {
-            queue.shuffle(&mut rand::rng());
+        if !custom_study {
+            let mut in_progress = Vec::new();
+            let mut review = Vec::new();
+            let mut new = Vec::new();
+            for item in queue {
+                match item.card.scheduling.state {
+                    1 | 3 => in_progress.push(item),
+                    2 => review.push(item),
+                    0 => new.push(item),
+                    _ => {}
+                }
+            }
+            if all_decks_mode {
+                let mut rng = rand::rng();
+                in_progress.shuffle(&mut rng);
+                review.shuffle(&mut rng);
+                new.shuffle(&mut rng);
+            }
+            queue = Vec::with_capacity(in_progress.len() + review.len() + new.len());
+            queue.extend(in_progress);
+            queue.extend(review);
+            queue.extend(new);
         }
 
         let mut session = Self {
@@ -309,10 +329,12 @@ impl StudySession {
         let current = self.current.as_ref().ok_or_else(|| {
             CollectionError::InvalidInput("study session has no current card".into())
         })?;
-        let next = self
-            .next_states
-            .as_ref()
-            .ok_or_else(|| CollectionError::InvalidInput("study choices are unavailable".into()))?
+        if self.next_states.is_none() {
+            return Err(CollectionError::InvalidInput(
+                "study choices are unavailable".into(),
+            ));
+        }
+        let next = next_states(&current.card.scheduling, &current.settings, now)?
             .get(grade)
             .clone();
         let pre_state = current.card.scheduling.state;
@@ -542,53 +564,82 @@ impl StudySession {
         collection: &Collection,
         now: i64,
     ) -> Result<StudyView, CollectionError> {
-        let Some(current) = self.current.as_mut() else {
-            return Ok(self.view());
-        };
-        let current_id = current.card.id.clone();
-        let Some((reloaded_card, reloaded_revision)) =
-            load_card_with_revision(collection, &current_id)?
-        else {
-            if self
-                .last_grade
-                .as_ref()
-                .is_some_and(|undo| undo.previous_item.card.id == current_id)
-            {
+        let mut groups_to_refresh: HashSet<String> = HashSet::new();
+        while let Some(current) = self.current.as_ref() {
+            let current_id = current.card.id.clone();
+            let current_group = current.card.sibling_group_id.clone();
+            let Some((reloaded_card, reloaded_revision)) =
+                load_card_with_revision(collection, &current_id)?
+            else {
+                if self
+                    .last_grade
+                    .as_ref()
+                    .is_some_and(|undo| undo.previous_item.card.id == current_id)
+                {
+                    self.last_grade = None;
+                }
+                if let Some(group_id) = current_group {
+                    groups_to_refresh.insert(group_id);
+                }
+                self.queue.retain(|item| item.card.id != current_id);
+                self.discard_current();
+                self.select_next(now);
+                continue;
+            };
+            if self.last_grade.as_ref().is_some_and(|undo| {
+                undo.previous_item.card.id == current_id
+                    && undo.expected_revision != reloaded_revision
+            }) {
                 self.last_grade = None;
             }
-            self.discard_current();
-            self.select_next(now);
-            return Ok(self.view());
-        };
-        if self.last_grade.as_ref().is_some_and(|undo| {
-            undo.previous_item.card.id == current_id && undo.expected_revision != reloaded_revision
-        }) {
-            self.last_grade = None;
+            if reloaded_card.suspended {
+                if self
+                    .last_grade
+                    .as_ref()
+                    .is_some_and(|undo| undo.previous_item.card.id == current_id)
+                {
+                    self.last_grade = None;
+                }
+                if let Some(group_id) = current_group {
+                    groups_to_refresh.insert(group_id);
+                }
+                if let Some(group_id) = reloaded_card.sibling_group_id {
+                    groups_to_refresh.insert(group_id);
+                }
+                self.queue.retain(|item| item.card.id != current_id);
+                self.discard_current();
+                self.select_next(now);
+                continue;
+            }
+            if let Some(group_id) = current_group {
+                groups_to_refresh.insert(group_id);
+            }
+            if let Some(group_id) = reloaded_card.sibling_group_id.clone() {
+                groups_to_refresh.insert(group_id);
+            }
+            let current = self.current.as_mut().expect("current card present");
+            current.card = reloaded_card;
+            current.local_revision = reloaded_revision;
+            if self.revealed && !self.preview {
+                self.next_states = Some(next_states(
+                    &current.card.scheduling,
+                    &current.settings,
+                    now,
+                )?);
+            }
+            break;
         }
-        if reloaded_card.suspended {
-            let card_id = reloaded_card.id.clone();
-            self.queue.retain(|item| item.card.id != card_id);
-            self.discard_current();
-            self.select_next(now);
-            return Ok(self.view());
-        }
-        let reloaded_group = reloaded_card.sibling_group_id.clone();
-        let current = self.current.as_mut().expect("current card present");
-        current.card = reloaded_card;
-        current.local_revision = reloaded_revision;
-        if self.revealed && !self.preview {
-            self.next_states = Some(next_states(
-                &current.card.scheduling,
-                &current.settings,
-                now,
-            )?);
-        }
-        // Also refresh any queued siblings in the same sibling group so `update_cloze_note`
+        // Also refresh any queued siblings in affected sibling groups so `update_cloze_note`
         // doesn't leave queued siblings with stale content or stale `local_revision`.
-        if let Some(group_id) = reloaded_group.as_deref() {
+        if !groups_to_refresh.is_empty() {
             let mut refreshed = Vec::with_capacity(self.queue.len());
             for mut item in self.queue.drain(..) {
-                if item.card.sibling_group_id.as_deref() == Some(group_id) {
+                if item
+                    .card
+                    .sibling_group_id
+                    .as_deref()
+                    .is_some_and(|group_id| groups_to_refresh.contains(group_id))
+                {
                     if let Some((sib_card, sib_rev)) =
                         load_card_with_revision(collection, &item.card.id)?
                     {
@@ -786,19 +837,30 @@ fn build_deck_queue(
     } else {
         new.sort_by_key(|item| item.card.created_at);
     }
+    in_progress.sort_by_key(|item| item.card.scheduling.due);
     review.sort_by_key(|item| item.card.scheduling.due);
-    in_progress.extend(take_capped_respecting_siblings(
+    let mut seen_groups: HashSet<String> = HashSet::new();
+    if settings.bury_related {
+        for item in &in_progress {
+            if let Some(group_id) = item.card.sibling_group_id.as_deref() {
+                seen_groups.insert(group_id.to_owned());
+            }
+        }
+    }
+    let mut queue = in_progress;
+    queue.extend(take_capped_respecting_siblings(
         review,
         review_slots,
         settings.bury_related,
+        &mut seen_groups,
     ));
-    in_progress.sort_by_key(|item| item.card.scheduling.due);
-    in_progress.extend(take_capped_respecting_siblings(
+    queue.extend(take_capped_respecting_siblings(
         new,
         new_slots,
         settings.bury_related,
+        &mut seen_groups,
     ));
-    in_progress
+    queue
 }
 
 /// Select items up to `slots`. When `bury_related` is enabled, multiple siblings from the same
@@ -809,6 +871,7 @@ fn take_capped_respecting_siblings(
     items: Vec<StudyItem>,
     slots: usize,
     bury_related: bool,
+    seen_groups: &mut HashSet<String>,
 ) -> Vec<StudyItem> {
     if slots == 0 {
         return Vec::new();
@@ -817,7 +880,6 @@ fn take_capped_respecting_siblings(
         return items.into_iter().take(slots).collect();
     }
     let mut selected = Vec::new();
-    let mut seen_groups: HashSet<String> = HashSet::new();
     let mut used_slots = 0usize;
     for item in items {
         if let Some(group_id) = item.card.sibling_group_id.as_deref() {
