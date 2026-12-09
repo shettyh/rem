@@ -1228,10 +1228,9 @@ fn scoped_keychain_migration_writes_scoped_before_deleting_legacy_and_rejects_de
     store.inner.save(server_url, account_id, &legacy).unwrap();
 
     *store.fail_saves.lock().unwrap() = true;
-    let loaded_during_lock =
-        load_collection_credentials(&store, server_url, account_id, dev_a)
-            .unwrap()
-            .unwrap();
+    let loaded_during_lock = load_collection_credentials(&store, server_url, account_id, dev_a)
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded_during_lock.device_id(), Some(dev_a));
     // Legacy must still exist because scoped save failed.
     assert!(store.inner.load(server_url, account_id).unwrap().is_some());
@@ -1297,13 +1296,11 @@ fn scoped_keychain_migration_writes_scoped_before_deleting_legacy_and_rejects_de
     };
     save_collection_credentials(&store, server_url, account_id, dev_b, &dev_b_creds).unwrap();
     delete_collection_credentials(&store, server_url, account_id, dev_b).unwrap();
-    assert!(
-        store
-            .inner
-            .load(server_url, &scoped_credential_account(account_id, dev_b))
-            .unwrap()
-            .is_none()
-    );
+    assert!(store
+        .inner
+        .load(server_url, &scoped_credential_account(account_id, dev_b))
+        .unwrap()
+        .is_none());
     assert!(
         store.inner.load(server_url, account_id).unwrap().is_some(),
         "legacy entry belonging to dev_other must survive dev_b sign-out"
@@ -1333,14 +1330,21 @@ fn scoped_keychain_migration_writes_scoped_before_deleting_legacy_and_rejects_de
     };
     connect_collection(&collection, &shared_store, server_url, &creds, 1_000, false).unwrap();
     // Simulate a leftover unstamped legacy entry alongside the scoped key.
-    shared_store.save(server_url, "usr_cleanup", &creds).unwrap();
+    shared_store
+        .save(server_url, "usr_cleanup", &creds)
+        .unwrap();
     let auth = MockAuthClient::new("usr_cleanup", "jwt-c");
     sign_out_with_client(&collection, &shared_store, &auth).unwrap();
-    assert!(shared_store.load(server_url, "usr_cleanup").unwrap().is_none());
+    assert!(shared_store
+        .load(server_url, "usr_cleanup")
+        .unwrap()
+        .is_none());
 
     // Account switch with reset_existing_binding=true cleans up previous account's scoped + legacy.
     connect_collection(&collection, &shared_store, server_url, &creds, 1_100, false).unwrap();
-    shared_store.save(server_url, "usr_cleanup", &creds).unwrap();
+    shared_store
+        .save(server_url, "usr_cleanup", &creds)
+        .unwrap();
     let creds2 = StoredCredentials::OAuth {
         account_id: "usr_cleanup_2".into(),
         email: Some("c2@example.com".into()),
@@ -1352,17 +1356,28 @@ fn scoped_keychain_migration_writes_scoped_before_deleting_legacy_and_rejects_de
     };
     connect_collection(&collection, &shared_store, server_url, &creds2, 1_200, true).unwrap();
     let dev_id = collection.sync_state().unwrap().device_id;
-    assert!(shared_store.load(server_url, "usr_cleanup").unwrap().is_none());
     assert!(shared_store
-        .load(server_url, &scoped_credential_account("usr_cleanup", &dev_id))
+        .load(server_url, "usr_cleanup")
+        .unwrap()
+        .is_none());
+    assert!(shared_store
+        .load(
+            server_url,
+            &scoped_credential_account("usr_cleanup", &dev_id)
+        )
         .unwrap()
         .is_none());
 
     // delete_cloud_account cleans up scoped + legacy.
-    shared_store.save(server_url, "usr_cleanup_2", &creds2).unwrap();
+    shared_store
+        .save(server_url, "usr_cleanup_2", &creds2)
+        .unwrap();
     let auth2 = MockAuthClient::new("usr_cleanup_2", "jwt-c2");
     delete_cloud_account_with_client(&collection, &shared_store, &auth2, 1_300).unwrap();
-    assert!(shared_store.load(server_url, "usr_cleanup_2").unwrap().is_none());
+    assert!(shared_store
+        .load(server_url, "usr_cleanup_2")
+        .unwrap()
+        .is_none());
     assert!(shared_store
         .load(
             server_url,

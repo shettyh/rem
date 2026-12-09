@@ -240,9 +240,7 @@ pub fn load_collection_credentials(
             }
         }
         Err(err) => {
-            log::warn!(
-                "failed to save migrated scoped credential; preserving legacy entry: {err}"
-            );
+            log::warn!("failed to save migrated scoped credential; preserving legacy entry: {err}");
         }
     }
 

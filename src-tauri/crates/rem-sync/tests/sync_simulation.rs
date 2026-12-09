@@ -438,14 +438,10 @@ impl SimDevice {
             )
             .map(|_| ())
         } else {
-            let token = load_collection_credentials(
-                &self.store,
-                SERVER_URL,
-                ACCOUNT_ID,
-                &self.device_id,
-            )?
-            .map(|c| c.bearer_token().to_owned())
-            .unwrap_or_else(|| "signed-out".into());
+            let token =
+                load_collection_credentials(&self.store, SERVER_URL, ACCOUNT_ID, &self.device_id)?
+                    .map(|c| c.bearer_token().to_owned())
+                    .unwrap_or_else(|| "signed-out".into());
             let transport = DeviceTransport {
                 server: Arc::clone(server),
                 device_id: self.device_id.clone(),

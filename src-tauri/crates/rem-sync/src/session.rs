@@ -149,9 +149,7 @@ pub fn prepare_poke_auth_for_retry_with_client(
         &account_id,
         &state.device_id,
     )?
-    .ok_or_else(|| {
-        SyncError::NotAuthenticated("no stored credentials for this account".into())
-    })?;
+    .ok_or_else(|| SyncError::NotAuthenticated("no stored credentials for this account".into()))?;
 
     let already_rotated_past_failed = failed_access_token
         .map(str::trim)
@@ -361,9 +359,7 @@ where
         &account_id,
         &state.device_id,
     )?
-    .ok_or_else(|| {
-        SyncError::NotAuthenticated("no stored credentials for this account".into())
-    })?;
+    .ok_or_else(|| SyncError::NotAuthenticated("no stored credentials for this account".into()))?;
 
     if creds.needs_refresh(clock.now_ms(), TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
@@ -406,8 +402,12 @@ pub fn sign_out(collection: &Collection, store: &dyn CredentialStore) -> Result<
     if let (Some(server_url), Some(account_id)) = (&state.server_url, &state.account_id) {
         let lock = refresh_lock_for(server_url, account_id, &state.device_id);
         let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _cross_process_guard =
-            acquire_cross_process_refresh_lock(collection, server_url, account_id, &state.device_id);
+        let _cross_process_guard = acquire_cross_process_refresh_lock(
+            collection,
+            server_url,
+            account_id,
+            &state.device_id,
+        );
 
         let pending = take_pending_refresh_write(server_url, account_id, &state.device_id);
         let loaded = load_collection_credentials(store, server_url, account_id, &state.device_id)
@@ -450,8 +450,12 @@ pub fn sign_out_with_client(
     if let (Some(server_url), Some(account_id)) = (&state.server_url, &state.account_id) {
         let lock = refresh_lock_for(server_url, account_id, &state.device_id);
         let _in_process_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _cross_process_guard =
-            acquire_cross_process_refresh_lock(collection, server_url, account_id, &state.device_id);
+        let _cross_process_guard = acquire_cross_process_refresh_lock(
+            collection,
+            server_url,
+            account_id,
+            &state.device_id,
+        );
 
         let pending = take_pending_refresh_write(server_url, account_id, &state.device_id);
         let loaded = load_collection_credentials(store, server_url, account_id, &state.device_id)
@@ -520,9 +524,7 @@ pub fn delete_cloud_account_with_client(
         &account_id,
         &state.device_id,
     )?
-    .ok_or_else(|| {
-        SyncError::NotAuthenticated("sign in again before deleting account".into())
-    })?;
+    .ok_or_else(|| SyncError::NotAuthenticated("sign in again before deleting account".into()))?;
 
     if creds.needs_refresh(clock.now_ms(), TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(
@@ -730,9 +732,7 @@ where
         &account_id,
         &state.device_id,
     )?
-    .ok_or_else(|| {
-        SyncError::NotAuthenticated("no stored credentials for this account".into())
-    })?;
+    .ok_or_else(|| SyncError::NotAuthenticated("no stored credentials for this account".into()))?;
 
     if creds.needs_refresh(clock.now_ms(), TOKEN_REFRESH_LEEWAY_MS) {
         creds = refresh_and_persist(

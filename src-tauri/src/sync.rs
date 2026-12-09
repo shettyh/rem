@@ -462,8 +462,10 @@ impl SyncManager {
                 PokeEvent::SessionExpired => {
                     if manager.stop_poke_listener_for_gen(next_gen) {
                         let collection = app_for_events.state::<Collection>();
-                        manager
-                            .record_session_expired(&collection, SESSION_EXPIRED_MESSAGE.to_owned());
+                        manager.record_session_expired(
+                            &collection,
+                            SESSION_EXPIRED_MESSAGE.to_owned(),
+                        );
                         if let Ok(snap) = manager.snapshot(&collection) {
                             emit_status(&app_for_events, &snap);
                         }
@@ -1209,8 +1211,15 @@ mod tests {
             refresh_token: "rt-expired".into(),
             device_id: None,
         };
-        connect_collection(&temp.collection, &store, server_url, &initial_creds, 1_000, false)
-            .unwrap();
+        connect_collection(
+            &temp.collection,
+            &store,
+            server_url,
+            &initial_creds,
+            1_000,
+            false,
+        )
+        .unwrap();
         let device_id = temp.collection.sync_state().unwrap().device_id;
 
         let manager = SyncManager::default();
@@ -1221,7 +1230,9 @@ mod tests {
         );
 
         // Same token in Keychain -> needs_reauth stays true and poke stays stopped.
-        let snap1 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        let snap1 = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
         assert!(snap1.signed_in);
         assert!(snap1.needs_reauth);
         assert!(matches!(
@@ -1243,7 +1254,9 @@ mod tests {
             .unwrap();
 
         // snapshot() auto-clears needs_reauth & last_error.
-        let snap2 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        let snap2 = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
         assert!(snap2.signed_in);
         assert!(!snap2.needs_reauth);
         assert!(snap2.last_error.is_none());
@@ -1270,7 +1283,9 @@ mod tests {
             manager.prepare_poke_reconcile(&temp.collection, &store, false),
             PokeReconcileAction::Spawn { .. }
         ));
-        let snap3 = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        let snap3 = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
         assert!(!snap3.needs_reauth);
     }
 
@@ -1327,13 +1342,17 @@ mod tests {
         connect_collection(&temp.collection, &store, server_url, &creds, 1_000, false).unwrap();
 
         let manager = SyncManager::default();
-        let healthy = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        let healthy = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
         assert!(healthy.signed_in);
         assert_eq!(healthy.email.as_deref(), Some("locked@example.com"));
 
         // Lock Keychain transiently: MUST keep signed_in=true and MUST NOT tear down poke listener.
         *store.locked.lock().unwrap() = true;
-        let during_lock = manager.snapshot_with_store(&temp.collection, &store).unwrap();
+        let during_lock = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
         assert!(
             during_lock.signed_in,
             "transient Keychain lock error must not flash signed_in=false"
