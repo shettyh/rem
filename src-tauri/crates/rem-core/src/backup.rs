@@ -44,8 +44,9 @@ impl Collection {
                 "SELECT id, deck_id, card_id, reviewed_at, grade
                  FROM review_logs WHERE deck_id = ?1 ORDER BY reviewed_at, rowid",
             )?;
+            let export_names = disambiguate_export_deck_names(&decks);
             let mut backups = Vec::with_capacity(decks.len());
-            for deck in decks {
+            for (deck, export_name) in decks.into_iter().zip(export_names) {
                 let cards = card_stmt
                     .query_map([&deck.id], card_from_row)?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -80,7 +81,7 @@ impl Collection {
                     })
                     .collect();
                 backups.push(DeckBackup {
-                    name: deck.name,
+                    name: export_name,
                     created_at: deck.created_at,
                     scheduler_kind: deck.scheduler_kind,
                     color: Some(deck.color),
@@ -298,7 +299,7 @@ fn parse_deck_settings(raw: Option<&Value>) -> DeckSettings {
                 .collect();
             if let Some(weights) = weights {
                 let as_f32: Vec<f32> = weights.iter().map(|&w| w as f32).collect();
-                if fsrs::FSRS::new(&as_f32).is_ok() {
+                if matches!(as_f32.len(), 17 | 19 | 21 | 34) && fsrs::FSRS::new(&as_f32).is_ok() {
                     settings.fsrs_weights = Some(weights);
                 }
             }
@@ -536,6 +537,48 @@ fn parse_reviews(raw: Option<&Value>) -> Result<Vec<ReviewBackup>, CollectionErr
             Ok(ReviewBackup { reviewed_at, grade })
         })
         .collect()
+}
+
+/// Disambiguate duplicate deck names on backup export (`"Name (2)"`, `"Name (3)"`, ...)
+/// while keeping the first deck's exact name and avoiding collisions with any existing or
+/// ancestor deck name in the exported collection.
+fn disambiguate_export_deck_names(decks: &[crate::Deck]) -> Vec<String> {
+    let normalized: Vec<String> = decks
+        .iter()
+        .map(|deck| {
+            crate::deck_tree::normalize_deck_name(&deck.name)
+                .unwrap_or_else(|_| deck.name.trim().to_owned())
+        })
+        .collect();
+    let mut reserved: HashSet<String> = HashSet::with_capacity(normalized.len());
+    for name in &normalized {
+        for ancestor in crate::deck_tree::deck_ancestor_paths(name) {
+            reserved.insert(ancestor);
+        }
+        reserved.insert(name.clone());
+    }
+    let mut used: HashSet<String> = HashSet::with_capacity(normalized.len());
+    let mut resolved = Vec::with_capacity(normalized.len());
+
+    for base in normalized {
+        if used.insert(base.clone()) {
+            resolved.push(base);
+            continue;
+        }
+        let mut suffix: usize = 2;
+        let unique = loop {
+            let candidate = format!("{base} ({suffix})");
+            if !reserved.contains(&candidate) && !used.contains(&candidate) {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        reserved.insert(unique.clone());
+        used.insert(unique.clone());
+        resolved.push(unique);
+    }
+
+    resolved
 }
 
 fn parse_timestamp(value: Option<&Value>) -> Option<i64> {

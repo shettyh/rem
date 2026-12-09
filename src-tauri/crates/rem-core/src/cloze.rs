@@ -29,7 +29,7 @@ pub fn parse_cloze_spans(text: &str) -> Vec<ClozeSpan> {
         return Vec::new();
     };
     let scan_limit = (last_close + 2).min(len);
-    let code_ranges = find_code_ranges(text);
+    let code_ranges = find_markdown_code_ranges(text);
 
     let mut spans: Vec<ClozeSpan> = Vec::new();
     let mut stack: Vec<OpenMarker> = Vec::new();
@@ -162,7 +162,15 @@ pub fn parse_cloze_spans(text: &str) -> Vec<ClozeSpan> {
 
 /// Locate all Markdown fenced code blocks (`` ``` `` / `~~~`) and inline backtick code spans
 /// in linear O(N) time, returning sorted non-overlapping byte ranges `[start, end)`.
-pub(crate) fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
+///
+/// Line breaks follow CommonMark §2.1 (`\r\n`, `\n`, and bare `\r`). Inline backtick spans are
+/// scoped to a single paragraph outside fenced blocks, so an unmatched backtick cannot match
+/// across a fenced code boundary or a blank-line paragraph break (`\n\n`, `\r\n\r\n`, `\r\r`).
+pub(crate) fn find_markdown_code_ranges(text: &str) -> Vec<(usize, usize)> {
+    if !text.contains('`') && !text.contains("~~~") {
+        return Vec::new();
+    }
+
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut fenced: Vec<(usize, usize)> = Vec::new();
@@ -170,24 +178,16 @@ pub(crate) fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
 
     while pos < len {
         let line_start = pos;
-        let line_end = match bytes[pos..].iter().position(|&b| b == b'\n') {
-            Some(rel) => pos + rel,
-            None => len,
-        };
-        let next_pos = if line_end < len { line_end + 1 } else { len };
-        let line = text[line_start..line_end].trim_end_matches('\r');
+        let (line_end, next_pos) = crate::occlusion::next_line_span(bytes, pos);
+        let line = &text[line_start..line_end];
 
         if let Some((fence_char, fence_len)) = parse_fence_opener(line) {
             let mut scan = next_pos;
             let mut block_end = len;
             while scan < len {
                 let c_start = scan;
-                let c_end = match bytes[scan..].iter().position(|&b| b == b'\n') {
-                    Some(rel) => scan + rel,
-                    None => len,
-                };
-                let c_next = if c_end < len { c_end + 1 } else { len };
-                let c_line = text[c_start..c_end].trim_end_matches('\r');
+                let (c_end, c_next) = crate::occlusion::next_line_span(bytes, scan);
+                let c_line = &text[c_start..c_end];
                 if is_fence_closer(c_line, fence_char, fence_len) {
                     block_end = c_next;
                     break;
@@ -201,40 +201,84 @@ pub(crate) fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
         pos = next_pos;
     }
 
-    // Collect backtick runs outside fenced code blocks in one linear pass so inline code matching
-    // stays strictly O(N) even on adversarial inputs.
+    // Match inline backticks within each paragraph segment outside fenced code blocks.
+    let mut inline: Vec<(usize, usize)> = Vec::new();
+    let mut gap_start = 0usize;
+    for &(f_start, f_end) in &fenced {
+        collect_inline_code_in_gap(bytes, gap_start, f_start, &mut inline);
+        gap_start = f_end;
+    }
+    collect_inline_code_in_gap(bytes, gap_start, len, &mut inline);
+
+    let mut ranges = fenced;
+    ranges.extend(inline);
+    ranges.sort_by_key(|&(start, _)| start);
+    ranges
+}
+
+pub(crate) fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
+    find_markdown_code_ranges(text)
+}
+
+fn collect_inline_code_in_gap(
+    bytes: &[u8],
+    gap_start: usize,
+    gap_end: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if gap_start >= gap_end {
+        return;
+    }
+
+    let gap_bytes = &bytes[..gap_end];
+    let mut para_start = gap_start;
+    let mut pos = gap_start;
+    while pos < gap_end {
+        let line_start = pos;
+        let (line_end, next_pos) = crate::occlusion::next_line_span(gap_bytes, pos);
+        let is_blank = bytes[line_start..line_end]
+            .iter()
+            .all(|&b| matches!(b, b' ' | b'\t'));
+        if is_blank {
+            match_inline_backticks_in_paragraph(bytes, para_start, line_start, out);
+            para_start = next_pos;
+        }
+        pos = next_pos;
+    }
+    match_inline_backticks_in_paragraph(bytes, para_start, gap_end, out);
+}
+
+fn match_inline_backticks_in_paragraph(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if start >= end || !bytes[start..end].contains(&b'`') {
+        return;
+    }
+
     let mut runs_by_len: HashMap<usize, VecDeque<(usize, usize)>> = HashMap::new();
     let mut all_runs: Vec<(usize, usize)> = Vec::new();
-    let mut f_idx = 0usize;
-    let mut i = 0usize;
-    while i < len {
-        while f_idx < fenced.len() && fenced[f_idx].1 <= i {
-            f_idx += 1;
-        }
-        if let Some(&(f_start, f_end)) = fenced.get(f_idx) {
-            if i >= f_start && i < f_end {
-                i = f_end;
-                continue;
-            }
-        }
+    let mut i = start;
+    while i < end {
         if bytes[i] == b'`' {
-            let start = i;
-            while i < len && bytes[i] == b'`' {
+            let run_start = i;
+            while i < end && bytes[i] == b'`' {
                 i += 1;
             }
-            let run_len = i - start;
-            all_runs.push((start, i));
+            let run_len = i - run_start;
+            all_runs.push((run_start, i));
             runs_by_len
                 .entry(run_len)
                 .or_default()
-                .push_back((start, i));
+                .push_back((run_start, i));
         } else {
             i += 1;
         }
     }
 
-    let mut inline: Vec<(usize, usize)> = Vec::new();
-    let mut cursor = 0usize;
+    let mut cursor = start;
     for (run_start, run_end) in all_runs {
         if run_start < cursor {
             continue;
@@ -245,31 +289,12 @@ pub(crate) fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
                 queue.pop_front();
             }
             if let Some(&(_close_start, close_end)) = queue.front() {
-                // Ensure no fenced code block sits between opener and closer.
-                let crosses_fence = fenced
-                    .binary_search_by(|&(fs, fe)| {
-                        if fe <= run_start {
-                            std::cmp::Ordering::Less
-                        } else if fs >= close_end {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
-                    .is_ok();
-                if !crosses_fence {
-                    queue.pop_front();
-                    inline.push((run_start, close_end));
-                    cursor = close_end;
-                }
+                queue.pop_front();
+                out.push((run_start, close_end));
+                cursor = close_end;
             }
         }
     }
-
-    let mut ranges = fenced;
-    ranges.extend(inline);
-    ranges.sort_by_key(|&(start, _)| start);
-    ranges
 }
 
 fn parse_fence_opener(line: &str) -> Option<(u8, usize)> {
