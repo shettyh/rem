@@ -14,10 +14,11 @@ use rem_core::{
     ReviewCommit, SnapshotReducer, StudyRequest, StudySession,
 };
 use rem_sync::{
-    build_poke_ws_url, prepare_poke_auth_with_client, spawn_poke_listener, sync_collection,
-    sync_with_http, AccountProfile, AuthAccount, AuthClient, AuthProviders, AuthTokenResponse,
-    CredentialStore, DownloadedAsset, MemoryCredentialStore, PokeAuth, PokeEvent,
-    PokeListenerConfig, StoredCredentials, SyncError, SyncRequest, SyncResponse, SyncTransport,
+    build_poke_ws_url, prepare_poke_auth_for_retry_with_client, prepare_poke_auth_with_client,
+    save_collection_credentials, spawn_poke_listener, sync_collection, sync_with_http,
+    AccountProfile, AuthAccount, AuthClient, AuthProviders, AuthTokenResponse, CredentialStore,
+    DownloadedAsset, MemoryCredentialStore, PokeAuth, PokeEvent, PokeListenerConfig,
+    StoredCredentials, SyncError, SyncRequest, SyncResponse, SyncTransport,
     ASSET_TRANSFER_CONCURRENCY, POKE_CLOSE_ACCOUNT_DELETED,
 };
 use tempfile::tempdir;
@@ -854,6 +855,7 @@ fn prepare_poke_auth_uses_cached_token_and_refreshes_on_expiry_or_force() {
         access_token: "initial-jwt".into(),
         access_expires_at: 500_000,
         refresh_token: "refresh-0".into(),
+        device_id: None,
     };
     store.save(SERVER_URL, ACCOUNT_ID, &creds).unwrap();
 
@@ -871,6 +873,74 @@ fn prepare_poke_auth_uses_cached_token_and_refreshes_on_expiry_or_force() {
 
     // Within expiry leeway -> rotates again.
     let a3 = prepare_poke_auth_with_client(&col, &store, &auth_client, 999_000, false).unwrap();
+    assert_eq!(a3.access_token, "fresh-token-2");
+    assert_eq!(*auth_client.refreshes.lock().unwrap(), 2);
+}
+
+#[test]
+fn prepare_poke_auth_for_retry_skips_rotation_when_keychain_already_rotated() {
+    let (_dir, col) = open_collection();
+    let store = MemoryCredentialStore::default();
+    let auth_client = MockRefreshAuthClient {
+        refreshes: Mutex::new(0),
+    };
+
+    col.enable_cloud_sync(SERVER_URL, ACCOUNT_ID, 1_000)
+        .unwrap();
+    let device_id = col.sync_state().unwrap().device_id;
+
+    // Keychain already holds a fresh token rotated by `sync_now`, different from the WS token that 401'd.
+    let rotated = StoredCredentials::OAuth {
+        account_id: ACCOUNT_ID.into(),
+        email: Some("test@example.com".into()),
+        provider: "apple".into(),
+        access_token: "rotated-by-sync-now".into(),
+        access_expires_at: 500_000,
+        refresh_token: "refresh-new".into(),
+        device_id: Some(device_id.clone()),
+    };
+    save_collection_credentials(&store, SERVER_URL, ACCOUNT_ID, &device_id, &rotated).unwrap();
+
+    // force_refresh=true with an older failed_access_token reuses Keychain's newer unexpired token!
+    let a1 = prepare_poke_auth_for_retry_with_client(
+        &col,
+        &store,
+        &auth_client,
+        100_000,
+        true,
+        Some("stale-ws-jwt"),
+    )
+    .unwrap();
+    assert_eq!(a1.access_token, "rotated-by-sync-now");
+    assert_eq!(
+        *auth_client.refreshes.lock().unwrap(),
+        0,
+        "must skip redundant refresh when Keychain already holds a different unexpired access token"
+    );
+
+    // If the failed token matches what is currently in Keychain, force_refresh DOES rotate.
+    let a2 = prepare_poke_auth_for_retry_with_client(
+        &col,
+        &store,
+        &auth_client,
+        100_000,
+        true,
+        Some("rotated-by-sync-now"),
+    )
+    .unwrap();
+    assert_eq!(a2.access_token, "fresh-token-1");
+    assert_eq!(*auth_client.refreshes.lock().unwrap(), 1);
+
+    // Even if failed_access_token differs, if the Keychain token is already expired, it refreshes.
+    let a3 = prepare_poke_auth_for_retry_with_client(
+        &col,
+        &store,
+        &auth_client,
+        2_000_000,
+        true,
+        Some("some-other-token"),
+    )
+    .unwrap();
     assert_eq!(a3.access_token, "fresh-token-2");
     assert_eq!(*auth_client.refreshes.lock().unwrap(), 2);
 }

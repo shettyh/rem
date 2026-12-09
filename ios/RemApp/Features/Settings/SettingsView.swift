@@ -416,21 +416,25 @@ struct SettingsView: View {
 
             Group {
                 if showApple && showGoogle {
-                    adaptiveButtonPair {
-                        reconnectAppleButton(boundServerUrl: boundServerUrl)
-                    } second: {
-                        reconnectGoogleButton(boundServerUrl: boundServerUrl)
-                    }
-                } else {
                     VStack(alignment: .leading, spacing: 10) {
-                        if showApple {
+                        adaptiveButtonPair {
                             reconnectAppleButton(boundServerUrl: boundServerUrl)
-                        }
-                        if showGoogle {
+                        } second: {
                             reconnectGoogleButton(boundServerUrl: boundServerUrl)
                         }
+                        retrySessionButton
+                            .frame(maxWidth: primaryActionMaxWidth)
                     }
-                    .frame(maxWidth: primaryActionMaxWidth)
+                } else {
+                    adaptiveButtonPair {
+                        if showApple {
+                            reconnectAppleButton(boundServerUrl: boundServerUrl)
+                        } else {
+                            reconnectGoogleButton(boundServerUrl: boundServerUrl)
+                        }
+                    } second: {
+                        retrySessionButton
+                    }
                 }
             }
             .padding(.top, 2)
@@ -446,8 +450,38 @@ struct SettingsView: View {
         .padding(.vertical, 4)
     }
 
+    private var retrySessionButton: some View {
+        let isRetrying = appState.isCheckingEntitlement || appState.isSyncing
+        let isDisabled = isRetrying || appState.isAuthenticating
+        return Button {
+            Task { await appState.checkAccessAndRetrySync() }
+        } label: {
+            HStack(spacing: 8) {
+                if isRetrying {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(RemColor.text)
+                }
+                Text(isRetrying ? "Retrying…" : "Retry")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(RemColor.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .buttonStyle(RemAuthButtonStyle())
+        .hoverEffect(.highlight)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.6 : 1.0)
+        .accessibilityIdentifier("settings.retrySessionButton")
+    }
+
     private func reconnectAppleButton(boundServerUrl: String?) -> some View {
-        SignInWithAppleButton(.signIn) { request in
+        let isBusy = appState.isAuthenticating || appState.isCheckingEntitlement || appState.isSyncing
+        return SignInWithAppleButton(.signIn) { request in
             let rawNonce = AuthSessionManager.generateNonce()
             pendingAppleNonce = rawNonce
             request.requestedScopes = [.email]
@@ -479,13 +513,14 @@ struct SettingsView: View {
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .hoverEffect(.highlight)
         .id(colorScheme)
-        .disabled(appState.isAuthenticating)
-        .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+        .disabled(isBusy)
+        .opacity(isBusy ? 0.6 : 1.0)
         .accessibilityIdentifier("settings.reconnectAppleButton")
     }
 
     private func reconnectGoogleButton(boundServerUrl: String?) -> some View {
-        Button {
+        let isBusy = appState.isAuthenticating || appState.isCheckingEntitlement || appState.isSyncing
+        return Button {
             Task {
                 await appState.signIn(
                     provider: .google,
@@ -504,8 +539,8 @@ struct SettingsView: View {
         }
         .buttonStyle(RemAuthButtonStyle())
         .hoverEffect(.highlight)
-        .disabled(appState.isAuthenticating)
-        .opacity(appState.isAuthenticating ? 0.6 : 1.0)
+        .disabled(isBusy)
+        .opacity(isBusy ? 0.6 : 1.0)
         .accessibilityIdentifier("settings.reconnectGoogleButton")
     }
 

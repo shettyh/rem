@@ -8,8 +8,10 @@ use std::time::Duration;
 use rem_core::{Collection, SyncMode};
 use rem_sync::{
     build_authorize_url, connect_collection, create_polar_checkout_with_client,
-    create_polar_portal_with_client, delete_cloud_account_with_client, fetch_account_with_client,
-    generate_oauth_state, generate_pkce_pair, sign_out_with_client, start_trial_with_client,
+    create_polar_portal_with_client, delete_cloud_account_with_client,
+    delete_collection_credentials, fetch_account_with_client, generate_oauth_state,
+    generate_pkce_pair, load_collection_credentials, save_collection_credentials,
+    scoped_credential_account, sign_out_with_client, start_trial_with_client,
     sync_with_credentials, validate_server_url, verify_apple_transaction_with_client,
     verify_dev_token_with_client, AccountProfile, AuthAccount, AuthClient, AuthProviders,
     AuthTokenResponse, CredentialStore, DownloadedAsset, EntitlementInfo, EntitlementState,
@@ -298,8 +300,10 @@ fn token_refresh_on_expiry_and_on_401_persists_rotated_credentials() {
         access_token: "jwt-initial".into(),
         access_expires_at: 2_000, // already near expiry at now = 1_990
         refresh_token: "rt-1".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 1_500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     let auth = MockAuthClient::new("usr_alice", "jwt-initial");
     let expected = Arc::new(Mutex::new("jwt-refreshed-1".to_owned()));
@@ -321,7 +325,9 @@ fn token_refresh_on_expiry_and_on_401_persists_rotated_credentials() {
     assert_eq!(report.pushed_ops, 1);
     assert_eq!(*auth.refresh_count.lock().unwrap(), 1);
 
-    let saved = store.load(server_url, "usr_alice").unwrap().unwrap();
+    let saved = load_collection_credentials(&store, server_url, "usr_alice", &device_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(saved.bearer_token(), "jwt-refreshed-1");
     assert_eq!(saved.refresh_token(), Some("rt-1-rot-1"));
 
@@ -342,7 +348,9 @@ fn token_refresh_on_expiry_and_on_401_persists_rotated_credentials() {
     .unwrap();
     assert_eq!(report2.pushed_ops, 0);
     assert_eq!(*auth.refresh_count.lock().unwrap(), 2);
-    let saved2 = store.load(server_url, "usr_alice").unwrap().unwrap();
+    let saved2 = load_collection_credentials(&store, server_url, "usr_alice", &device_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(saved2.bearer_token(), "jwt-refreshed-2");
     assert_eq!(saved2.refresh_token(), Some("rt-1-rot-1-rot-2"));
 }
@@ -361,14 +369,20 @@ fn sign_out_preserves_local_cards_and_enforces_account_switch_guard() {
         access_token: "jwt-a".into(),
         access_expires_at: 999_999,
         refresh_token: "rt-alice".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &alice_creds, 1_100, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     // Sign out revokes refresh token, deletes Keychain entry, pauses sync, keeps deck & binding.
     let auth = MockAuthClient::new("usr_alice", "jwt-a");
     sign_out_with_client(&collection, &store, &auth).unwrap();
     assert_eq!(*auth.logout_tokens.lock().unwrap(), vec!["rt-alice"]);
-    assert!(store.load(server_url, "usr_alice").unwrap().is_none());
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_alice", &device_id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(collection.list_decks().unwrap().len(), 1);
     assert_eq!(collection.list_decks().unwrap()[0].id, deck.id);
     let state = collection.sync_state().unwrap();
@@ -383,6 +397,7 @@ fn sign_out_preserves_local_cards_and_enforces_account_switch_guard() {
         access_token: "jwt-b".into(),
         access_expires_at: 999_999,
         refresh_token: "rt-bob".into(),
+        device_id: None,
     };
     let conflict = connect_collection(&collection, &store, server_url, &bob_creds, 1_200, false);
     assert!(matches!(
@@ -403,8 +418,16 @@ fn sign_out_preserves_local_cards_and_enforces_account_switch_guard() {
         connect_collection(&collection, &store, server_url, &bob_creds, 1_400, true).unwrap();
     assert_eq!(switched.account_id, "usr_bob");
     assert_eq!(collection.list_decks().unwrap().len(), 1);
-    assert!(store.load(server_url, "usr_alice").unwrap().is_none());
-    assert!(store.load(server_url, "usr_bob").unwrap().is_some());
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_alice", &device_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_bob", &device_id)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -421,8 +444,10 @@ fn delete_cloud_account_refreshes_if_needed_and_resets_local_binding() {
         access_token: "jwt-expired".into(),
         access_expires_at: 500, // expired
         refresh_token: "rt-del".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 1_000, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     let auth = MockAuthClient::new("usr_del", "jwt-old");
     delete_cloud_account_with_client(&collection, &store, &auth, 2_000).unwrap();
@@ -431,7 +456,11 @@ fn delete_cloud_account_refreshes_if_needed_and_resets_local_binding() {
         *auth.deleted_tokens.lock().unwrap(),
         vec!["jwt-refreshed-1"]
     );
-    assert!(store.load(server_url, "usr_del").unwrap().is_none());
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_del", &device_id)
+            .unwrap()
+            .is_none()
+    );
     let state = collection.sync_state().unwrap();
     assert_eq!(state.mode, SyncMode::Local);
     assert!(state.account_id.is_none());
@@ -510,6 +539,7 @@ fn entitlement_calls_refresh_jwt_on_401_for_account_trial_and_billing() {
         access_token: "jwt-stale".into(),
         access_expires_at: 500_000, // not expired locally, but server rejects with 401
         refresh_token: "rt-ent".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 1_000, false).unwrap();
 
@@ -739,6 +769,7 @@ fn concurrent_calls_serialize_refresh_without_triggering_token_reuse() {
         access_token: "jwt-old".into(),
         access_expires_at: 1_000,
         refresh_token: "rt-initial".into(),
+        device_id: None,
     };
     connect_collection(&collection, store.as_ref(), server_url, &creds, 500, false).unwrap();
 
@@ -884,8 +915,10 @@ fn refresh_retries_transient_credential_store_save_failure() {
         access_token: "jwt-old".into(),
         access_expires_at: 1_000,
         refresh_token: "rt-initial".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     // Inject one transient save failure during token rotation -> retry should persist rotated tokens.
     *store.remaining_save_failures.lock().unwrap() = 1;
@@ -893,7 +926,9 @@ fn refresh_retries_transient_credential_store_save_failure() {
     let profile = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap();
     assert_eq!(profile.id, "usr_flaky");
     assert_eq!(auth.refresh_count(), 1);
-    let saved = store.load(server_url, "usr_flaky").unwrap().unwrap();
+    let saved = load_collection_credentials(&store, server_url, "usr_flaky", &device_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(saved.refresh_token(), Some("rt-strict-1"));
 }
 
@@ -903,6 +938,7 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
         store: &'a MemoryCredentialStore,
         server_url: &'a str,
         account_id: &'a str,
+        device_id: &'a str,
     }
 
     impl AuthClient for SignOutDuringRefreshAuth<'_> {
@@ -934,7 +970,13 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
             _device_id: &str,
         ) -> Result<AuthTokenResponse, SyncError> {
             // Simulate user signing out while /v1/auth/refresh HTTP call was in flight.
-            self.store.delete(self.server_url, self.account_id).unwrap();
+            delete_collection_credentials(
+                self.store,
+                self.server_url,
+                self.account_id,
+                self.device_id,
+            )
+            .unwrap();
             Ok(AuthTokenResponse {
                 access_token: "jwt-stale-after-signout".into(),
                 expires_in: 900,
@@ -981,19 +1023,21 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
         access_token: "jwt-old".into(),
         access_expires_at: 1_000,
         refresh_token: "rt-initial".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     let auth = SignOutDuringRefreshAuth {
         store: &store,
         server_url,
         account_id: "usr_signout_race",
+        device_id: &device_id,
     };
     let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
     assert!(matches!(err, SyncError::NotAuthenticated(_)));
     assert!(
-        store
-            .load(server_url, "usr_signout_race")
+        load_collection_credentials(&store, server_url, "usr_signout_race", &device_id)
             .unwrap()
             .is_none(),
         "in-flight refresh must not resurrect deleted credentials after sign-out"
@@ -1012,15 +1056,19 @@ fn refresh_rejects_mismatched_account_id_without_overwriting_credentials() {
         access_token: "jwt-initial".into(),
         access_expires_at: 1_000,
         refresh_token: "rt-1".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     let wrong_acct_auth = MockAuthClient::new("usr_different", "jwt-initial");
     let err = fetch_account_with_client(&collection, &store, &wrong_acct_auth, 2_000).unwrap_err();
     assert!(matches!(err, SyncError::InvalidResponse(_)));
     assert_eq!(
-        store.load(server_url, "usr_expected").unwrap().as_ref(),
-        Some(&creds)
+        load_collection_credentials(&store, server_url, "usr_expected", &device_id)
+            .unwrap()
+            .as_ref(),
+        Some(&creds.with_device_id(&device_id))
     );
 }
 
@@ -1036,8 +1084,10 @@ fn delete_cloud_account_retries_once_on_401_with_refreshed_token() {
         access_token: "jwt-stale".into(),
         access_expires_at: 9_999_999,
         refresh_token: "rt-1".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 1_000, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     let auth = MockAuthClient::new("usr_del", "jwt-server-rotated");
     delete_cloud_account_with_client(&collection, &store, &auth, 1_600).unwrap();
@@ -1047,7 +1097,11 @@ fn delete_cloud_account_retries_once_on_401_with_refreshed_token() {
         *auth.deleted_tokens.lock().unwrap(),
         vec!["jwt-refreshed-1"]
     );
-    assert!(store.load(server_url, "usr_del").unwrap().is_none());
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_del", &device_id)
+            .unwrap()
+            .is_none()
+    );
     assert!(collection.sync_state().unwrap().account_id.is_none());
 }
 
@@ -1100,16 +1154,594 @@ fn refresh_propagates_permanent_credential_store_save_failure() {
         access_token: "jwt-old".into(),
         access_expires_at: 1_000,
         refresh_token: "rt-1".into(),
+        device_id: None,
     };
     connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
 
     *store.fail_saves.lock().unwrap() = true;
     let auth = MockAuthClient::new("usr_perm", "jwt-old");
     let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
     assert!(matches!(err, SyncError::CredentialStore(msg) if msg == "keychain read-only"));
-    assert_eq!(*store.save_attempts.lock().unwrap(), 3);
+    assert_eq!(*store.save_attempts.lock().unwrap(), 5);
     assert_eq!(
-        store.load(server_url, "usr_perm").unwrap().as_ref(),
-        Some(&creds)
+        load_collection_credentials(&store, server_url, "usr_perm", &device_id)
+            .unwrap()
+            .as_ref(),
+        Some(&creds.with_device_id(&device_id))
     );
+}
+
+#[test]
+fn scoped_keychain_migration_writes_scoped_before_deleting_legacy_and_rejects_device_mismatch() {
+    struct ToggleSaveFailStore {
+        inner: MemoryCredentialStore,
+        fail_saves: Mutex<bool>,
+    }
+
+    impl CredentialStore for ToggleSaveFailStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            if *self.fail_saves.lock().unwrap() {
+                return Err(SyncError::CredentialStore("keychain locked".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let server_url = "https://sync-migration.example.com";
+    let account_id = "usr_mig";
+    let dev_a = "dev_aaaa";
+    let dev_b = "dev_bbbb";
+
+    let store = ToggleSaveFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_saves: Mutex::new(false),
+    };
+
+    // 1. Legacy unstamped entry: if scoped save fails, legacy MUST NOT be deleted.
+    let legacy = StoredCredentials::OAuth {
+        account_id: account_id.into(),
+        email: Some("mig@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-legacy".into(),
+        access_expires_at: 900_000,
+        refresh_token: "rt-legacy".into(),
+        device_id: None,
+    };
+    store.inner.save(server_url, account_id, &legacy).unwrap();
+
+    *store.fail_saves.lock().unwrap() = true;
+    let loaded_during_lock = load_collection_credentials(&store, server_url, account_id, dev_a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_during_lock.device_id(), Some(dev_a));
+    // Legacy must still exist because scoped save failed.
+    assert!(store.inner.load(server_url, account_id).unwrap().is_some());
+    assert!(store
+        .inner
+        .load(server_url, &scoped_credential_account(account_id, dev_a))
+        .unwrap()
+        .is_none());
+
+    // 2. Once save succeeds, scoped key is written AND legacy key is deleted.
+    *store.fail_saves.lock().unwrap() = false;
+    let migrated = load_collection_credentials(&store, server_url, account_id, dev_a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(migrated.device_id(), Some(dev_a));
+    assert_eq!(migrated.refresh_token(), Some("rt-legacy"));
+    assert!(
+        store.inner.load(server_url, account_id).unwrap().is_none(),
+        "legacy entry must be deleted only after scoped save succeeds"
+    );
+    let scoped = store
+        .inner
+        .load(server_url, &scoped_credential_account(account_id, dev_a))
+        .unwrap()
+        .unwrap();
+    assert_eq!(scoped.device_id(), Some(dev_a));
+
+    // 3. Legacy entry stamped for ANOTHER device must be ignored (returns Ok(None)) and NOT deleted.
+    let other_device_legacy = StoredCredentials::OAuth {
+        account_id: account_id.into(),
+        email: Some("mig@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-other".into(),
+        access_expires_at: 900_000,
+        refresh_token: "rt-other".into(),
+        device_id: Some("dev_other".into()),
+    };
+    store
+        .inner
+        .save(server_url, account_id, &other_device_legacy)
+        .unwrap();
+    assert!(
+        load_collection_credentials(&store, server_url, account_id, dev_b)
+            .unwrap()
+            .is_none(),
+        "device_b must ignore legacy credential stamped for another device"
+    );
+    assert!(
+        store.inner.load(server_url, account_id).unwrap().is_some(),
+        "device_b must not delete legacy credential belonging to another device"
+    );
+
+    // 4. Deleting device_b's credentials must NOT delete other_device's legacy entry,
+    //    whereas deleting dev_other's credentials cleans up both scoped and legacy.
+    let dev_b_creds = StoredCredentials::OAuth {
+        account_id: account_id.into(),
+        email: Some("mig@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-b".into(),
+        access_expires_at: 900_000,
+        refresh_token: "rt-b".into(),
+        device_id: None,
+    };
+    save_collection_credentials(&store, server_url, account_id, dev_b, &dev_b_creds).unwrap();
+    delete_collection_credentials(&store, server_url, account_id, dev_b).unwrap();
+    assert!(store
+        .inner
+        .load(server_url, &scoped_credential_account(account_id, dev_b))
+        .unwrap()
+        .is_none());
+    assert!(
+        store.inner.load(server_url, account_id).unwrap().is_some(),
+        "legacy entry belonging to dev_other must survive dev_b sign-out"
+    );
+    // dev_a's scoped entry is completely isolated from dev_b's deletion.
+    assert!(
+        load_collection_credentials(&store, server_url, account_id, dev_a)
+            .unwrap()
+            .is_some()
+    );
+
+    // Cleaning up dev_other removes the legacy entry stamped for dev_other.
+    delete_collection_credentials(&store, server_url, account_id, "dev_other").unwrap();
+    assert!(store.inner.load(server_url, account_id).unwrap().is_none());
+
+    // 5. sign_out, delete_cloud_account, and connect_collection(reset=true) also remove unstamped legacy entries.
+    let (_dir, collection) = open_temp_collection();
+    let shared_store = MemoryCredentialStore::default();
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_cleanup".into(),
+        email: Some("c@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-c".into(),
+        access_expires_at: 999_999,
+        refresh_token: "rt-c".into(),
+        device_id: None,
+    };
+    connect_collection(&collection, &shared_store, server_url, &creds, 1_000, false).unwrap();
+    // Simulate a leftover unstamped legacy entry alongside the scoped key.
+    shared_store
+        .save(server_url, "usr_cleanup", &creds)
+        .unwrap();
+    let auth = MockAuthClient::new("usr_cleanup", "jwt-c");
+    sign_out_with_client(&collection, &shared_store, &auth).unwrap();
+    assert!(shared_store
+        .load(server_url, "usr_cleanup")
+        .unwrap()
+        .is_none());
+
+    // Account switch with reset_existing_binding=true cleans up previous account's scoped + legacy.
+    connect_collection(&collection, &shared_store, server_url, &creds, 1_100, false).unwrap();
+    shared_store
+        .save(server_url, "usr_cleanup", &creds)
+        .unwrap();
+    let creds2 = StoredCredentials::OAuth {
+        account_id: "usr_cleanup_2".into(),
+        email: Some("c2@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-c2".into(),
+        access_expires_at: 999_999,
+        refresh_token: "rt-c2".into(),
+        device_id: None,
+    };
+    connect_collection(&collection, &shared_store, server_url, &creds2, 1_200, true).unwrap();
+    let dev_id = collection.sync_state().unwrap().device_id;
+    assert!(shared_store
+        .load(server_url, "usr_cleanup")
+        .unwrap()
+        .is_none());
+    assert!(shared_store
+        .load(
+            server_url,
+            &scoped_credential_account("usr_cleanup", &dev_id)
+        )
+        .unwrap()
+        .is_none());
+
+    // delete_cloud_account cleans up scoped + legacy.
+    shared_store
+        .save(server_url, "usr_cleanup_2", &creds2)
+        .unwrap();
+    let auth2 = MockAuthClient::new("usr_cleanup_2", "jwt-c2");
+    delete_cloud_account_with_client(&collection, &shared_store, &auth2, 1_300).unwrap();
+    assert!(shared_store
+        .load(server_url, "usr_cleanup_2")
+        .unwrap()
+        .is_none());
+    assert!(shared_store
+        .load(
+            server_url,
+            &scoped_credential_account("usr_cleanup_2", &dev_id)
+        )
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn dirty_writeback_slot_flushes_rotated_token_on_next_call_instead_of_resending_stale_rt() {
+    struct ControllableFailStore {
+        inner: MemoryCredentialStore,
+        fail_saves: Mutex<bool>,
+    }
+
+    impl CredentialStore for ControllableFailStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            if *self.fail_saves.lock().unwrap() {
+                return Err(SyncError::CredentialStore("keychain locked".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let (_dir, collection) = open_temp_collection();
+    let store = ControllableFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_saves: Mutex::new(false),
+    };
+    let server_url = "https://sync-writeback.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_wb".into(),
+        email: Some("wb@example.com".into()),
+        provider: "apple".into(),
+        access_token: "jwt-initial".into(),
+        access_expires_at: 1_000, // expired at now=2_000
+        refresh_token: "rt-1".into(),
+        device_id: None,
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
+
+    // Strict single-use server: presenting `rt-1` a second time would revoke the entire family!
+    let auth = StrictRotatingAuthClient::new("usr_wb", "jwt-server-newer", "rt-1");
+
+    // 1. Keychain fails permanently during save after server rotates rt-1 -> rt-strict-1.
+    *store.fail_saves.lock().unwrap() = true;
+    let err = fetch_account_with_client(&collection, &store, &auth, 2_000).unwrap_err();
+    assert!(matches!(err, SyncError::CredentialStore(_)));
+    assert_eq!(auth.refresh_count(), 1);
+    // Keychain still holds rt-1.
+    assert_eq!(
+        load_collection_credentials(&store, server_url, "usr_wb", &device_id)
+            .unwrap()
+            .unwrap()
+            .refresh_token(),
+        Some("rt-1")
+    );
+
+    // 2. Keychain unlocks: next call MUST flush rt-strict-1 to Keychain and use jwt-strict-1
+    //    WITHOUT resending rt-1 to /v1/auth/refresh!
+    *store.fail_saves.lock().unwrap() = false;
+    let profile = fetch_account_with_client(&collection, &store, &auth, 2_500).unwrap();
+    assert_eq!(profile.id, "usr_wb");
+    assert_eq!(
+        auth.refresh_count(),
+        1,
+        "must reuse flushed rotated token instead of resending stale rt-1"
+    );
+    let persisted = load_collection_credentials(&store, server_url, "usr_wb", &device_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.refresh_token(), Some("rt-strict-1"));
+    assert_eq!(persisted.bearer_token(), "jwt-strict-1");
+
+    // 3. Even if the rotated access token later expires while in the dirty write-back slot,
+    //    the next call flushes rt-strict-2 and rotates from rt-strict-2 (not rt-strict-1).
+    *store.fail_saves.lock().unwrap() = true;
+    let err2 = fetch_account_with_client(&collection, &store, &auth, 2_000_000).unwrap_err();
+    assert!(matches!(err2, SyncError::CredentialStore(_)));
+    assert_eq!(auth.refresh_count(), 2);
+
+    *store.fail_saves.lock().unwrap() = false;
+    // Advance past jwt-strict-2's expiry (2_000_000 + 900_000) -> flushes rt-strict-2, then rotates to rt-strict-3.
+    let profile2 = fetch_account_with_client(&collection, &store, &auth, 4_000_000).unwrap();
+    assert_eq!(profile2.id, "usr_wb");
+    assert_eq!(auth.refresh_count(), 3);
+    let persisted2 = load_collection_credentials(&store, server_url, "usr_wb", &device_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted2.refresh_token(), Some("rt-strict-3"));
+}
+
+#[test]
+fn dirty_writeback_slot_discards_on_external_keychain_update_and_clears_on_sign_out() {
+    struct ControllableFailStore {
+        inner: MemoryCredentialStore,
+        fail_saves: Mutex<bool>,
+    }
+
+    impl CredentialStore for ControllableFailStore {
+        fn load(
+            &self,
+            server_url: &str,
+            account_id: &str,
+        ) -> Result<Option<StoredCredentials>, SyncError> {
+            self.inner.load(server_url, account_id)
+        }
+
+        fn save(
+            &self,
+            server_url: &str,
+            account_id: &str,
+            credentials: &StoredCredentials,
+        ) -> Result<(), SyncError> {
+            if *self.fail_saves.lock().unwrap() {
+                return Err(SyncError::CredentialStore("keychain locked".into()));
+            }
+            self.inner.save(server_url, account_id, credentials)
+        }
+
+        fn delete(&self, server_url: &str, account_id: &str) -> Result<(), SyncError> {
+            self.inner.delete(server_url, account_id)
+        }
+    }
+
+    let (_dir, collection) = open_temp_collection();
+    let store = ControllableFailStore {
+        inner: MemoryCredentialStore::default(),
+        fail_saves: Mutex::new(false),
+    };
+    let server_url = "https://sync-wb-external.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_wb_ext".into(),
+        email: Some("ext@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-old".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-1".into(),
+        device_id: None,
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
+
+    // Trigger save failure -> populates pending write-back slot { prev: rt-1, updated: rt-1-rot-1 }.
+    *store.fail_saves.lock().unwrap() = true;
+    let auth = MockAuthClient::new("usr_wb_ext", "jwt-cli-fresh");
+    assert!(matches!(
+        fetch_account_with_client(&collection, &store, &auth, 2_000),
+        Err(SyncError::CredentialStore(_))
+    ));
+
+    // Simulate external process (e.g. `rem sync login` in CLI) writing a brand-new token into Keychain.
+    *store.fail_saves.lock().unwrap() = false;
+    let cli_creds = StoredCredentials::OAuth {
+        account_id: "usr_wb_ext".into(),
+        email: Some("ext@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-cli-fresh".into(),
+        access_expires_at: 999_999,
+        refresh_token: "rt-cli-fresh".into(),
+        device_id: Some(device_id.clone()),
+    };
+    save_collection_credentials(&store, server_url, "usr_wb_ext", &device_id, &cli_creds).unwrap();
+    *auth.valid_token.lock().unwrap() = "jwt-cli-fresh".into();
+
+    // Next call must discard the stale pending slot and trust Keychain's `rt-cli-fresh`.
+    let profile = fetch_account_with_client(&collection, &store, &auth, 2_500).unwrap();
+    assert_eq!(profile.id, "usr_wb_ext");
+    assert_eq!(
+        load_collection_credentials(&store, server_url, "usr_wb_ext", &device_id)
+            .unwrap()
+            .unwrap()
+            .refresh_token(),
+        Some("rt-cli-fresh")
+    );
+
+    // Also verify sign_out clears a pending write-back slot and revokes the pending rotated token.
+    let expired_creds = StoredCredentials::OAuth {
+        account_id: "usr_wb_ext".into(),
+        email: Some("ext@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-exp".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-before-signout".into(),
+        device_id: Some(device_id.clone()),
+    };
+    connect_collection(
+        &collection,
+        &store,
+        server_url,
+        &expired_creds,
+        1_500,
+        false,
+    )
+    .unwrap();
+    *store.fail_saves.lock().unwrap() = true;
+    assert!(matches!(
+        fetch_account_with_client(&collection, &store, &auth, 2_000),
+        Err(SyncError::CredentialStore(_))
+    ));
+    *store.fail_saves.lock().unwrap() = false;
+    sign_out_with_client(&collection, &store, &auth).unwrap();
+    assert!(
+        auth.logout_tokens
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|tok| tok.starts_with("rt-before-signout-rot-")),
+        "sign_out should revoke the rotated pending refresh token"
+    );
+    assert!(
+        load_collection_credentials(&store, server_url, "usr_wb_ext", &device_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn refresh_retries_once_on_transport_error_and_bounds_retries() {
+    struct FlakyTransportAuthClient {
+        remaining_transport_failures: Mutex<usize>,
+        refresh_attempts: Mutex<usize>,
+        account_id: String,
+    }
+
+    impl AuthClient for FlakyTransportAuthClient {
+        fn fetch_providers(&self) -> Result<AuthProviders, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_code(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn exchange_apple_native(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            unimplemented!()
+        }
+        fn refresh_token(
+            &self,
+            refresh_token: &str,
+            _device_id: &str,
+        ) -> Result<AuthTokenResponse, SyncError> {
+            *self.refresh_attempts.lock().unwrap() += 1;
+            let mut rem = self.remaining_transport_failures.lock().unwrap();
+            if *rem > 0 {
+                *rem -= 1;
+                return Err(SyncError::Transport("connection reset by peer".into()));
+            }
+            Ok(AuthTokenResponse {
+                access_token: "jwt-after-transport-retry".into(),
+                expires_in: 900,
+                refresh_token: format!("{refresh_token}-recovered"),
+                account: AuthAccount {
+                    id: self.account_id.clone(),
+                    email: Some("retry@example.com".into()),
+                    provider: "google".into(),
+                },
+            })
+        }
+        fn logout(&self, _: &str) -> Result<(), SyncError> {
+            Ok(())
+        }
+        fn get_account(&self, bearer_token: &str) -> Result<AccountProfile, SyncError> {
+            if bearer_token != "jwt-after-transport-retry" {
+                return Err(SyncError::Unauthorized);
+            }
+            Ok(AccountProfile {
+                id: self.account_id.clone(),
+                email: Some("retry@example.com".into()),
+                providers: vec!["google".into()],
+                auth_method: "jwt".into(),
+                sync_enabled: true,
+                subscription_required: false,
+                subscription_status: None,
+                upgrade_url: None,
+                entitlement: None,
+            })
+        }
+        fn start_trial(&self, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_checkout(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn create_polar_portal(&self, _: &str) -> Result<String, SyncError> {
+            unimplemented!()
+        }
+        fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn delete_account(&self, _: &str) -> Result<(), SyncError> {
+            unimplemented!()
+        }
+    }
+
+    let (_dir, collection) = open_temp_collection();
+    let store = MemoryCredentialStore::default();
+    let server_url = "https://sync-transport-retry.example.com";
+    let creds = StoredCredentials::OAuth {
+        account_id: "usr_tr".into(),
+        email: Some("retry@example.com".into()),
+        provider: "google".into(),
+        access_token: "jwt-expired".into(),
+        access_expires_at: 1_000,
+        refresh_token: "rt-tr-1".into(),
+        device_id: None,
+    };
+    connect_collection(&collection, &store, server_url, &creds, 500, false).unwrap();
+    let device_id = collection.sync_state().unwrap().device_id;
+
+    // 1 transient transport failure -> retries once and succeeds.
+    let auth_recover = FlakyTransportAuthClient {
+        remaining_transport_failures: Mutex::new(1),
+        refresh_attempts: Mutex::new(0),
+        account_id: "usr_tr".into(),
+    };
+    let profile = fetch_account_with_client(&collection, &store, &auth_recover, 2_000).unwrap();
+    assert_eq!(profile.id, "usr_tr");
+    assert_eq!(*auth_recover.refresh_attempts.lock().unwrap(), 2);
+    assert_eq!(
+        load_collection_credentials(&store, server_url, "usr_tr", &device_id)
+            .unwrap()
+            .unwrap()
+            .refresh_token(),
+        Some("rt-tr-1-recovered")
+    );
+
+    // 2 consecutive transport failures -> stops after 1 retry (2 total attempts) with Transport error.
+    let auth_offline = FlakyTransportAuthClient {
+        remaining_transport_failures: Mutex::new(5),
+        refresh_attempts: Mutex::new(0),
+        account_id: "usr_tr".into(),
+    };
+    let err = fetch_account_with_client(&collection, &store, &auth_offline, 2_000_000).unwrap_err();
+    assert!(matches!(err, SyncError::Transport(_)));
+    assert_eq!(*auth_offline.refresh_attempts.lock().unwrap(), 2);
 }

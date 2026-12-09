@@ -1073,6 +1073,95 @@ test('shows one-click Reconnect with Apple banner instead of green trial copy wh
 
   const reconnectBtn = page.getByRole('button', { name: 'Reconnect with Apple' })
   await expect.element(reconnectBtn).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Retry' })).toBeVisible()
   await reconnectBtn.click()
   expect(syncClient.signInOAuth).toHaveBeenCalledWith('https://rem-sync.shettyh.fyi', 'apple')
+})
+
+test('recovers an expired session via Retry without OAuth and surfaces errors on failure', async () => {
+  const storage = freshStorage()
+  const recoverableClient = makeMockSyncClient(
+    {
+      mode: 'cloud',
+      signedIn: true,
+      activity: 'error',
+      needsReauth: true,
+      serverUrl: 'https://rem-sync.shettyh.fyi',
+      accountId: 'usr_google_1',
+      email: 'alice@example.com',
+      provider: 'google',
+      lastError: 'Your cloud session expired. Sign in again to reconnect.',
+      entitlement: makeEntitlement({
+        state: 'active',
+        syncEnabled: true,
+        provider: 'polar',
+        canStartTrial: false,
+        canManageBilling: true,
+      }),
+    },
+    {
+      refreshAccount: vi.fn(async () => {
+        const next: SyncStatus = {
+          ...recoverableClient.current,
+          needsReauth: false,
+          activity: 'idle',
+          lastError: null,
+        }
+        recoverableClient.current = next
+        return next
+      }),
+    },
+  )
+
+  await renderSettings(storage, recoverableClient)
+
+  await expect.element(page.getByText('Session expired')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Reconnect with Google' })).toBeVisible()
+  const retryBtn = page.getByRole('button', { name: 'Retry' })
+  await expect.element(retryBtn).toBeVisible()
+
+  await retryBtn.click()
+  expect(recoverableClient.refreshAccount).toHaveBeenCalledTimes(1)
+  expect(recoverableClient.syncNow).toHaveBeenCalledTimes(1)
+  expect(recoverableClient.signInOAuth).not.toHaveBeenCalled()
+  await expect.element(page.getByText('Session restored. Collection is up to date.')).toBeVisible()
+  await expect.element(page.getByText('Session expired')).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Sync now' })).toBeVisible()
+
+  // When Retry fails, the error is shown cleanly without leaving the reauth banner.
+  const storage2 = freshStorage()
+  const failingClient = makeMockSyncClient(
+    {
+      mode: 'cloud',
+      signedIn: true,
+      activity: 'error',
+      needsReauth: true,
+      serverUrl: 'https://rem-sync.shettyh.fyi',
+      accountId: 'usr_apple_2',
+      email: 'user@privaterelay.appleid.com',
+      provider: 'apple',
+      lastError: 'Your cloud session expired. Sign in again to reconnect.',
+      entitlement: makeEntitlement({
+        state: 'active',
+        syncEnabled: true,
+        provider: 'apple',
+        canStartTrial: false,
+      }),
+    },
+    {
+      refreshAccount: vi.fn(async () => {
+        throw new Error('Could not reach sync server.')
+      }),
+    },
+  )
+
+  await renderSettings(storage2, failingClient)
+
+  await expect.element(page.getByText('Session expired')).toBeVisible()
+  await page.getByRole('button', { name: 'Retry' }).click()
+  expect(failingClient.refreshAccount).toHaveBeenCalledTimes(1)
+  expect(failingClient.syncNow).not.toHaveBeenCalled()
+  expect(failingClient.signInOAuth).not.toHaveBeenCalled()
+  await expect.element(page.getByText('Could not reach sync server.')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Reconnect with Apple' })).toBeVisible()
 })

@@ -20,8 +20,11 @@ use crate::protocol::{
     OAuthProvider, PolarCheckoutResponse, PolarPortalResponse, TokenExchangeRequest,
     TokenRefreshRequest, VerifyAppleTransactionRequest,
 };
+use crate::session::WallClockAnchor;
 
+const AUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const REFRESH_HTTP_TIMEOUT: Duration = Duration::from_secs(12);
 pub const DEFAULT_OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub trait AuthClient {
@@ -70,6 +73,7 @@ impl HttpAuthClient {
         let base_url = normalize_server_url(&server_url.into());
         validate_server_url(&base_url)?;
         let client = Client::builder()
+            .connect_timeout(AUTH_CONNECT_TIMEOUT)
             .timeout(AUTH_HTTP_TIMEOUT)
             .user_agent(concat!("rem-sync/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -108,7 +112,7 @@ impl AuthClient for HttpAuthClient {
             .get(self.endpoint("/v1/auth/providers"))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/auth/providers", response)?;
         response
             .json::<AuthProviders>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -132,7 +136,7 @@ impl AuthClient for HttpAuthClient {
             })
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/auth/exchange", response)?;
         response
             .json::<AuthTokenResponse>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -158,7 +162,7 @@ impl AuthClient for HttpAuthClient {
             })
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/auth/apple/native", response)?;
         response
             .json::<AuthTokenResponse>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -172,13 +176,14 @@ impl AuthClient for HttpAuthClient {
         let response = self
             .client
             .post(self.endpoint("/v1/auth/refresh"))
+            .timeout(REFRESH_HTTP_TIMEOUT)
             .json(&TokenRefreshRequest {
                 refresh_token: refresh_token.to_owned(),
                 device_id: device_id.to_owned(),
             })
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/auth/refresh", response)?;
         response
             .json::<AuthTokenResponse>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -193,7 +198,7 @@ impl AuthClient for HttpAuthClient {
             })
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        check_auth_status(response)?;
+        check_auth_status("/v1/auth/logout", response)?;
         Ok(())
     }
 
@@ -204,7 +209,7 @@ impl AuthClient for HttpAuthClient {
             .header(AUTHORIZATION, format!("Bearer {}", bearer_token.trim()))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/account", response)?;
         response
             .json::<AccountProfile>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -217,7 +222,7 @@ impl AuthClient for HttpAuthClient {
             .header(AUTHORIZATION, format!("Bearer {}", bearer_token.trim()))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/trial/start", response)?;
         response
             .json::<AccountProfile>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -230,7 +235,7 @@ impl AuthClient for HttpAuthClient {
             .header(AUTHORIZATION, format!("Bearer {}", bearer_token.trim()))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/billing/polar/checkout", response)?;
         let parsed = response
             .json::<PolarCheckoutResponse>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))?;
@@ -244,7 +249,7 @@ impl AuthClient for HttpAuthClient {
             .header(AUTHORIZATION, format!("Bearer {}", bearer_token.trim()))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/billing/polar/portal", response)?;
         let parsed = response
             .json::<PolarPortalResponse>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))?;
@@ -265,7 +270,7 @@ impl AuthClient for HttpAuthClient {
             })
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        let response = check_auth_status(response)?;
+        let response = check_auth_status("/v1/billing/apple/verify", response)?;
         response
             .json::<AccountProfile>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))
@@ -278,7 +283,7 @@ impl AuthClient for HttpAuthClient {
             .header(AUTHORIZATION, format!("Bearer {}", bearer_token.trim()))
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
-        check_auth_status(response)?;
+        check_auth_status("/v1/account", response)?;
         Ok(())
     }
 }
@@ -289,7 +294,7 @@ struct ApiErrorBody {
     message: Option<String>,
 }
 
-fn format_api_error_body(body: &str) -> String {
+pub(crate) fn format_api_error_body(body: &str) -> String {
     let parsed = serde_json::from_str::<ApiErrorBody>(body).ok();
     let code = parsed
         .as_ref()
@@ -310,6 +315,7 @@ fn format_api_error_body(body: &str) -> String {
 }
 
 fn check_auth_status(
+    endpoint: &str,
     response: reqwest::blocking::Response,
 ) -> Result<reqwest::blocking::Response, SyncError> {
     let status = response.status();
@@ -319,7 +325,10 @@ fn check_auth_status(
     let body = response.text().unwrap_or_default();
     let clean_message = format_api_error_body(&body);
     match status {
-        StatusCode::UNAUTHORIZED => Err(SyncError::Unauthorized),
+        StatusCode::UNAUTHORIZED => {
+            log::warn!("rem-sync auth 401 on {endpoint}: {clean_message}");
+            Err(SyncError::Unauthorized)
+        }
         _ => Err(SyncError::Http {
             status: status.as_u16(),
             message: clean_message,
@@ -576,6 +585,7 @@ pub fn run_loopback_oauth<F>(
 where
     F: FnOnce(&str) -> Result<(), SyncError>,
 {
+    let clock = WallClockAnchor::new(now_ms);
     let server = LoopbackOAuthServer::bind()?;
     let redirect_uri = server.redirect_uri().to_owned();
     let pkce = generate_pkce_pair();
@@ -587,7 +597,7 @@ where
     let code = server.wait_for_code(&state, timeout)?;
     let auth_client = HttpAuthClient::new(server_url)?;
     let tokens = auth_client.exchange_code(&code, &pkce.verifier, &redirect_uri, device_id)?;
-    Ok(StoredCredentials::from_oauth_response(tokens, now_ms))
+    Ok(StoredCredentials::from_oauth_response(tokens, clock.now_ms()).with_device_id(device_id))
 }
 
 #[cfg(test)]

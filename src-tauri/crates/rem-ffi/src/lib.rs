@@ -6,6 +6,7 @@ mod types;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use rem_core::{
     extract_asset_refs, optimize_fsrs_histories, Card, CardPatch, Collection, Deck, DeckPatch,
@@ -14,9 +15,10 @@ use rem_core::{
 };
 use rem_sync::{
     build_authorize_url, connect_collection, delete_cloud_account, fetch_account_authenticated,
-    generate_oauth_state, generate_pkce_pair, prepare_poke_auth, sign_out,
-    start_trial_authenticated, sync_authenticated, verify_apple_transaction_authenticated,
-    AuthClient, CredentialStore, HttpAuthClient, StoredCredentials, DEFAULT_CLOUD_SERVER_URL,
+    generate_oauth_state, generate_pkce_pair, load_collection_credentials, prepare_poke_auth,
+    sign_out, start_trial_authenticated, sync_authenticated,
+    verify_apple_transaction_authenticated, AuthClient, HttpAuthClient, StoredCredentials,
+    DEFAULT_CLOUD_SERVER_URL,
 };
 
 pub use credentials::FfiCredentialStore;
@@ -34,6 +36,14 @@ pub use types::{
 use credentials::CredentialStoreBridge;
 
 const IOS_OAUTH_REDIRECT_URI: &str = "rem://auth/callback";
+
+fn advance_wall_now_ms(base_now_ms: i64, start_wall: SystemTime) -> i64 {
+    let elapsed_ms = SystemTime::now()
+        .duration_since(start_wall)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    base_now_ms.saturating_add(elapsed_ms)
+}
 
 uniffi::setup_scaffolding!();
 
@@ -550,6 +560,7 @@ impl RemClient {
         reset_existing_binding: bool,
         now_ms: i64,
     ) -> Result<ConnectResultDto, RemFfiError> {
+        let start_wall = SystemTime::now();
         let state = self.collection.sync_state()?;
         let auth_client = HttpAuthClient::new(&server_url)?;
         let token_response = auth_client.exchange_code(
@@ -558,13 +569,15 @@ impl RemClient {
             IOS_OAUTH_REDIRECT_URI,
             &state.device_id,
         )?;
-        let credentials = StoredCredentials::from_oauth_response(token_response, now_ms);
+        let effective_now = advance_wall_now_ms(now_ms, start_wall);
+        let credentials = StoredCredentials::from_oauth_response(token_response, effective_now)
+            .with_device_id(&state.device_id);
         let result = connect_collection(
             &self.collection,
             self.credentials.as_ref(),
             &server_url,
             &credentials,
-            now_ms,
+            effective_now,
             reset_existing_binding,
         )?;
         Ok(ConnectResultDto {
@@ -587,6 +600,7 @@ impl RemClient {
         reset_existing_binding: bool,
         now_ms: i64,
     ) -> Result<ConnectResultDto, RemFfiError> {
+        let start_wall = SystemTime::now();
         let state = self.collection.sync_state()?;
         let auth_client = HttpAuthClient::new(&server_url)?;
         let token_response = auth_client.exchange_apple_native(
@@ -596,13 +610,15 @@ impl RemClient {
             email.as_deref(),
             &state.device_id,
         )?;
-        let credentials = StoredCredentials::from_oauth_response(token_response, now_ms);
+        let effective_now = advance_wall_now_ms(now_ms, start_wall);
+        let credentials = StoredCredentials::from_oauth_response(token_response, effective_now)
+            .with_device_id(&state.device_id);
         let result = connect_collection(
             &self.collection,
             self.credentials.as_ref(),
             &server_url,
             &credentials,
-            now_ms,
+            effective_now,
             reset_existing_binding,
         )?;
         Ok(ConnectResultDto {
@@ -618,7 +634,12 @@ impl RemClient {
         let state = self.collection.sync_state()?;
         let pending_outbox_count = self.collection.pending_outbox_count()?;
         let stored = match (&state.server_url, &state.account_id) {
-            (Some(url), Some(account_id)) => self.credentials.load(url, account_id)?,
+            (Some(url), Some(account_id)) => load_collection_credentials(
+                self.credentials.as_ref(),
+                url,
+                account_id,
+                &state.device_id,
+            )?,
             _ => None,
         };
         Ok(SyncStatusDto {
@@ -1937,6 +1958,7 @@ mod tests {
             access_token: "ios-jwt-123".into(),
             access_expires_at: now + 900_000,
             refresh_token: "ios-refresh-1".into(),
+            device_id: None,
         };
         connect_collection(
             &client.collection,

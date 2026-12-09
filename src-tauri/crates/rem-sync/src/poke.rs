@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -6,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tungstenite::client::IntoClientRequest;
+use tungstenite::error::UrlError;
+use tungstenite::handshake::client::{Request as WsRequest, Response as WsResponse};
 use tungstenite::http::header::{HeaderValue, AUTHORIZATION};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{connect, Error as WsError, Message};
+use tungstenite::{client_tls, Error as WsError, HandshakeError, Message, WebSocket};
 use url::Url;
 
 use crate::auth_client::validate_server_url;
@@ -21,6 +24,9 @@ pub const POKE_CLOSE_CONNECTION_LIMIT: u16 = 4000;
 pub const POKE_CLOSE_ACCOUNT_DELETED: u16 = 4001;
 const CONNECTION_LIMIT_MIN_COOLDOWN: Duration = Duration::from_secs(30);
 const SOCKET_POLL_TIMEOUT: Duration = Duration::from_millis(250);
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PokeEvent {
@@ -143,6 +149,25 @@ where
     AuthFn: Fn(bool) -> Result<PokeAuth, SyncError> + Send + 'static,
     EventFn: Fn(PokeEvent) + Send + 'static,
 {
+    spawn_poke_listener_with_retry(
+        move |force_refresh, _failed_token| auth_provider(force_refresh),
+        on_event,
+        config,
+    )
+}
+
+/// Like [`spawn_poke_listener`], but passes the rejected bearer token (`Option<&str>`) to
+/// `auth_provider` on a 401-triggered `force_refresh` so the provider can skip needless token
+/// rotation when Keychain already holds a newer, unexpired access token.
+pub fn spawn_poke_listener_with_retry<AuthFn, EventFn>(
+    auth_provider: AuthFn,
+    on_event: EventFn,
+    config: PokeListenerConfig,
+) -> PokeListenerHandle
+where
+    AuthFn: Fn(bool, Option<&str>) -> Result<PokeAuth, SyncError> + Send + 'static,
+    EventFn: Fn(PokeEvent) + Send + 'static,
+{
     let shutdown = Arc::new(AtomicBool::new(false));
     let connected = Arc::new(AtomicBool::new(false));
 
@@ -167,19 +192,26 @@ fn run_poke_loop<AuthFn, EventFn>(
     shutdown: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
 ) where
-    AuthFn: Fn(bool) -> Result<PokeAuth, SyncError>,
+    AuthFn: Fn(bool, Option<&str>) -> Result<PokeAuth, SyncError>,
     EventFn: Fn(PokeEvent),
 {
     let mut backoff = config.initial_backoff.max(Duration::from_millis(50));
     let max_backoff = config.max_backoff.max(backoff);
     let mut consecutive_limit_closes: u32 = 0;
     let mut force_refresh = false;
-    let mut refreshed_after_401 = false;
+    let mut failed_access_token: Option<String> = None;
 
     while !shutdown.load(Ordering::Acquire) {
-        let auth = match auth_provider(force_refresh) {
+        let used_force_refresh = force_refresh;
+        let failed_token = if force_refresh {
+            failed_access_token.as_deref()
+        } else {
+            None
+        };
+        let auth = match auth_provider(force_refresh, failed_token) {
             Ok(auth) => {
                 force_refresh = false;
+                failed_access_token = None;
                 auth
             }
             Err(SyncError::NotConfigured(_)) | Err(SyncError::NotAuthenticated(_)) => {
@@ -193,11 +225,16 @@ fn run_poke_loop<AuthFn, EventFn>(
                 break;
             }
             Err(SyncError::SubscriptionRequired { .. }) => {
+                force_refresh = false;
+                failed_access_token = None;
                 on_event(PokeEvent::SubscriptionRequired);
                 sleep_interruptible(max_backoff, &shutdown);
                 continue;
             }
-            Err(_) => {
+            Err(err) => {
+                log::warn!("poke auth provider transient error: {err}");
+                force_refresh = false;
+                failed_access_token = None;
                 sleep_interruptible(backoff, &shutdown);
                 backoff = (backoff * 2).min(max_backoff);
                 continue;
@@ -233,17 +270,20 @@ fn run_poke_loop<AuthFn, EventFn>(
         request.headers_mut().insert("X-Rem-Device-Id", device_val);
 
         ensure_rustls_crypto_provider();
-        let mut socket = match connect(request) {
+        let mut socket = match connect_ws_with_timeout(request, &shutdown) {
             Ok((socket, _response)) => socket,
             Err(WsError::Http(resp)) => {
                 match resp.status().as_u16() {
                     401 => {
-                        if refreshed_after_401 {
+                        if used_force_refresh {
+                            log::warn!(
+                                "poke WS upgrade returned 401 immediately after force_refresh; emitting SessionExpired"
+                            );
                             on_event(PokeEvent::SessionExpired);
                             break;
                         }
-                        refreshed_after_401 = true;
                         force_refresh = true;
+                        failed_access_token = Some(auth.access_token.clone());
                         on_event(PokeEvent::AuthFailed);
                         sleep_interruptible(backoff, &shutdown);
                         backoff = (backoff * 2).min(max_backoff);
@@ -252,24 +292,29 @@ fn run_poke_loop<AuthFn, EventFn>(
                         on_event(PokeEvent::SubscriptionRequired);
                         sleep_interruptible(max_backoff, &shutdown);
                     }
-                    _ => {
+                    status => {
+                        log::warn!("poke WS upgrade failed with HTTP {status}");
                         sleep_interruptible(backoff, &shutdown);
                         backoff = (backoff * 2).min(max_backoff);
                     }
                 }
                 continue;
             }
-            Err(_) => {
+            Err(err) => {
+                log::warn!("poke WS connect error: {err}");
                 sleep_interruptible(backoff, &shutdown);
                 backoff = (backoff * 2).min(max_backoff);
                 continue;
             }
         };
 
-        set_socket_read_timeout(socket.get_ref(), Some(SOCKET_POLL_TIMEOUT));
+        set_socket_timeouts(
+            socket.get_ref(),
+            Some(SOCKET_POLL_TIMEOUT),
+            Some(SOCKET_WRITE_TIMEOUT),
+        );
         connected.store(true, Ordering::Release);
         backoff = config.initial_backoff.max(Duration::from_millis(50));
-        refreshed_after_401 = false;
         on_event(PokeEvent::Connected);
 
         let connected_at = Instant::now();
@@ -363,16 +408,82 @@ fn connection_limit_backoff(max_backoff: Duration, consecutive_limit_closes: u32
     base.saturating_mul(factor).min(max_backoff)
 }
 
-fn set_socket_read_timeout(
-    stream: &MaybeTlsStream<std::net::TcpStream>,
-    timeout: Option<Duration>,
+fn connect_ws_with_timeout(
+    request: WsRequest,
+    shutdown: &AtomicBool,
+) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, WsResponse), WsError> {
+    let uri = request.uri();
+    let host = uri.host().ok_or(WsError::Url(UrlError::NoHostName))?;
+    let port = uri.port_u16().unwrap_or_else(|| match uri.scheme_str() {
+        Some("wss") => 443,
+        _ => 80,
+    });
+    let host_for_dns = host.trim_start_matches('[').trim_end_matches(']');
+    let addrs: Vec<SocketAddr> = (host_for_dns, port).to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(WsError::Url(UrlError::UnableToConnect(uri.to_string())));
+    }
+
+    let per_addr_timeout = WS_CONNECT_TIMEOUT
+        .checked_div(addrs.len().min(3) as u32)
+        .unwrap_or(WS_CONNECT_TIMEOUT)
+        .max(Duration::from_secs(2));
+    let mut last_err = None;
+    let mut connected_stream = None;
+    for addr in addrs {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(WsError::Io(std::io::Error::new(
+                ErrorKind::Interrupted,
+                "poke listener shutting down",
+            )));
+        }
+        match TcpStream::connect_timeout(&addr, per_addr_timeout) {
+            Ok(stream) => {
+                connected_stream = Some(stream);
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+
+    let stream = match connected_stream {
+        Some(stream) => stream,
+        None => {
+            return Err(match last_err {
+                Some(err) => WsError::Io(err),
+                None => WsError::Url(UrlError::UnableToConnect(uri.to_string())),
+            });
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(WS_HANDSHAKE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WS_HANDSHAKE_TIMEOUT));
+
+    match client_tls(request, stream) {
+        Ok(pair) => Ok(pair),
+        Err(HandshakeError::Failure(err)) => Err(err),
+        Err(HandshakeError::Interrupted(_)) => Err(WsError::Io(std::io::Error::new(
+            ErrorKind::TimedOut,
+            "WebSocket handshake interrupted",
+        ))),
+    }
+}
+
+fn set_socket_timeouts(
+    stream: &MaybeTlsStream<TcpStream>,
+    read_timeout: Option<Duration>,
+    write_timeout: Option<Duration>,
 ) {
     match stream {
         MaybeTlsStream::Plain(tcp) => {
-            let _ = tcp.set_read_timeout(timeout);
+            let _ = tcp.set_read_timeout(read_timeout);
+            let _ = tcp.set_write_timeout(write_timeout);
         }
         MaybeTlsStream::Rustls(tls) => {
-            let _ = tls.get_ref().set_read_timeout(timeout);
+            let _ = tls.get_ref().set_read_timeout(read_timeout);
+            let _ = tls.get_ref().set_write_timeout(write_timeout);
         }
         _ => {}
     }

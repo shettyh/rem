@@ -686,6 +686,7 @@ fn step4_get_asset_401_triggers_refresh_and_completes_pending_downloads() {
         access_token: "jwt-expiring-mid-sync".into(),
         access_expires_at: 999_999,
         refresh_token: "rt-1".into(),
+        device_id: None,
     };
     connect_collection(&dev_b, &store, SERVER_URL, &creds, 2_000, false).unwrap();
 

@@ -2730,6 +2730,429 @@ final class RemAppTests: XCTestCase {
         XCTAssertFalse(client.isRunning)
     }
 
+    @MainActor
+    func testSyncPokeClientResetsPost401FlagAfterNetworkDisconnect() async {
+        var forceRefreshFlags: [Bool] = []
+        var seenAuthHeaders: [String] = []
+        var connectAttempt = 0
+        var authExpiredCount = 0
+        let connectedExp = expectation(description: "reconnected after post-network-error 401 refresh")
+        var holdOpenContinuation: CheckedContinuation<SyncPokeClient.DisconnectOutcome, Never>?
+
+        let client = SyncPokeClient(
+            connectionHandler: { request, onOpen, _ in
+                connectAttempt += 1
+                seenAuthHeaders.append(request.value(forHTTPHeaderField: "Authorization") ?? "")
+                switch connectAttempt {
+                case 1:
+                    // First connect gets 401 -> should trigger forced refresh.
+                    return .unauthorized
+                case 2:
+                    // Forced refresh succeeded, but WS connect fails due to transient network error.
+                    return .disconnected
+                case 3:
+                    // Subsequent connect gets 401 -> must retry refresh instead of firing onAuthExpired.
+                    return .unauthorized
+                default:
+                    onOpen()
+                    connectedExp.fulfill()
+                    return await withCheckedContinuation { continuation in
+                        holdOpenContinuation = continuation
+                    }
+                }
+            },
+            sleepHandler: { _ in }
+        )
+
+        let tokens = ["token-1", "token-2", "token-2", "token-3"]
+        client.start(
+            authProvider: { forceRefresh in
+                let idx = await MainActor.run { () -> Int in
+                    forceRefreshFlags.append(forceRefresh)
+                    return min(forceRefreshFlags.count - 1, tokens.count - 1)
+                }
+                return SyncPokeAuth(
+                    serverURL: "https://rem-sync.shettyh.fyi",
+                    deviceId: "dev-ios-1",
+                    accessToken: tokens[idx]
+                )
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                authExpiredCount += 1
+            }
+        )
+
+        await fulfillment(of: [connectedExp], timeout: 2.0)
+        XCTAssertEqual(forceRefreshFlags, [false, true, false, true])
+        XCTAssertEqual(
+            seenAuthHeaders,
+            ["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]
+        )
+        XCTAssertEqual(authExpiredCount, 0)
+        XCTAssertTrue(client.isConnected)
+        XCTAssertTrue(client.isRunning)
+
+        client.stop()
+        holdOpenContinuation?.resume(returning: .disconnected)
+    }
+
+    @MainActor
+    func testSyncPokeClientFiresAuthExpiredOnImmediate401AfterForcedRefresh() async {
+        var forceRefreshFlags: [Bool] = []
+        var seenAuthHeaders: [String] = []
+        let authExpiredExp = expectation(description: "onAuthExpired fired on back-to-back 401")
+
+        let client = SyncPokeClient(
+            connectionHandler: { request, _, _ in
+                seenAuthHeaders.append(request.value(forHTTPHeaderField: "Authorization") ?? "")
+                return .unauthorized
+            },
+            sleepHandler: { _ in }
+        )
+
+        let tokens = ["stale-token", "fresh-rejected-token"]
+        client.start(
+            authProvider: { forceRefresh in
+                let idx = await MainActor.run { () -> Int in
+                    forceRefreshFlags.append(forceRefresh)
+                    return min(forceRefreshFlags.count - 1, tokens.count - 1)
+                }
+                return SyncPokeAuth(
+                    serverURL: "https://rem-sync.shettyh.fyi",
+                    deviceId: "dev-ios-1",
+                    accessToken: tokens[idx]
+                )
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                authExpiredExp.fulfill()
+            }
+        )
+
+        await fulfillment(of: [authExpiredExp], timeout: 2.0)
+        XCTAssertEqual(forceRefreshFlags, [false, true])
+        XCTAssertEqual(seenAuthHeaders, ["Bearer stale-token", "Bearer fresh-rejected-token"])
+        XCTAssertFalse(client.isRunning)
+        XCTAssertFalse(client.isConnected)
+    }
+
+    @MainActor
+    func testSyncPokeClientFiresAuthExpiredWhenForcedRefreshThrowsNotAuthenticated() async {
+        var forceRefreshFlags: [Bool] = []
+        let authExpiredExp = expectation(description: "onAuthExpired fired when forced refresh fails")
+
+        let client = SyncPokeClient(
+            connectionHandler: { _, _, _ in
+                .unauthorized
+            },
+            sleepHandler: { _ in }
+        )
+
+        client.start(
+            authProvider: { forceRefresh in
+                await MainActor.run { forceRefreshFlags.append(forceRefresh) }
+                if forceRefresh {
+                    throw RemFfiError.NotAuthenticated(message: "Session expired. Please sign in again.")
+                }
+                return SyncPokeAuth(
+                    serverURL: "https://rem-sync.shettyh.fyi",
+                    deviceId: "dev-ios-1",
+                    accessToken: "stale-token"
+                )
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                authExpiredExp.fulfill()
+            }
+        )
+
+        await fulfillment(of: [authExpiredExp], timeout: 2.0)
+        XCTAssertEqual(forceRefreshFlags, [false, true])
+        XCTAssertFalse(client.isRunning)
+        XCTAssertFalse(client.isConnected)
+    }
+
+    @MainActor
+    func testSyncPokeClientResetsForceRefreshAfterTransientAuthProviderError() async {
+        var forceRefreshFlags: [Bool] = []
+        var authExpiredCount = 0
+        var connectAttempt = 0
+        let connectedExp = expectation(description: "connected after transient authProvider failure")
+        var holdOpenContinuation: CheckedContinuation<SyncPokeClient.DisconnectOutcome, Never>?
+
+        let client = SyncPokeClient(
+            connectionHandler: { _, onOpen, _ in
+                connectAttempt += 1
+                if connectAttempt == 1 {
+                    return .unauthorized
+                }
+                onOpen()
+                connectedExp.fulfill()
+                return await withCheckedContinuation { continuation in
+                    holdOpenContinuation = continuation
+                }
+            },
+            sleepHandler: { _ in }
+        )
+
+        client.start(
+            authProvider: { forceRefresh in
+                let callIndex = await MainActor.run { () -> Int in
+                    forceRefreshFlags.append(forceRefresh)
+                    return forceRefreshFlags.count
+                }
+                if callIndex == 2 {
+                    throw RemFfiError.Network(message: "Offline")
+                }
+                return SyncPokeAuth(
+                    serverURL: "https://rem-sync.shettyh.fyi",
+                    deviceId: "dev-ios-1",
+                    accessToken: callIndex == 1 ? "stale-token" : "recovered-token"
+                )
+            },
+            onPoke: { _ in },
+            onAuthExpired: {
+                authExpiredCount += 1
+            }
+        )
+
+        await fulfillment(of: [connectedExp], timeout: 2.0)
+        XCTAssertEqual(forceRefreshFlags, [false, true, false])
+        XCTAssertEqual(authExpiredCount, 0)
+        XCTAssertTrue(client.isConnected)
+
+        client.stop()
+        holdOpenContinuation?.resume(returning: .disconnected)
+    }
+
+    @MainActor
+    func testAppStateCheckAccessAndRetrySyncRecoversFromNeedsReauth() async throws {
+        let (_, store) = try makeTempStore()
+        defer { AppState.clearCachedEntitlement() }
+
+        let accountId = "usr_retry_recovery"
+        let activeProfile = AccountProfileDto(
+            id: accountId,
+            email: "alice@example.com",
+            providers: ["apple"],
+            authMethod: "jwt",
+            syncEnabled: true,
+            entitlement: EntitlementInfoDto(
+                state: .active,
+                syncEnabled: true,
+                provider: "apple",
+                plan: "premium_yearly",
+                expiresAt: 1_900_000_000_000,
+                cancelAtPeriodEnd: false,
+                canStartTrial: false,
+                trialDays: 30,
+                priceDisplay: "$5/year",
+                canSubscribePolar: false,
+                canManageBilling: true
+            )
+        )
+        let pausedProfile = AccountProfileDto(
+            id: accountId,
+            email: "alice@example.com",
+            providers: ["apple"],
+            authMethod: "jwt",
+            syncEnabled: false,
+            entitlement: EntitlementInfoDto(
+                state: .expired,
+                syncEnabled: false,
+                provider: "trial",
+                plan: nil,
+                expiresAt: nil,
+                cancelAtPeriodEnd: false,
+                canStartTrial: false,
+                trialDays: 30,
+                priceDisplay: "$5/year",
+                canSubscribePolar: false,
+                canManageBilling: false
+            )
+        )
+
+        var nextFetchResult: Result<AccountProfileDto, Error> = .success(activeProfile)
+        var fetchCalls = 0
+        var syncCalls = 0
+
+        let appState = AppState(
+            store: store,
+            fetchAccountOverride: {
+                fetchCalls += 1
+                return try nextFetchResult.get()
+            },
+            syncNowOverride: {
+                syncCalls += 1
+                return SyncReportDto(
+                    uploadedAssets: 0,
+                    pushedOps: 0,
+                    pulledOps: 0,
+                    appliedOps: 0,
+                    downloadedAssets: 0,
+                    latestSeq: 5
+                )
+            }
+        )
+
+        let signedInStatus = SyncStatusDto(
+            mode: .cloud,
+            signedIn: true,
+            serverUrl: "https://rem-sync.shettyh.fyi",
+            defaultServerUrl: "https://rem-sync.shettyh.fyi",
+            accountId: accountId,
+            email: "alice@example.com",
+            provider: "apple",
+            pendingOutboxCount: 1,
+            lastSeq: 4
+        )
+
+        // 1. Active session recovers cleanly from needsReauth and triggers sync.
+        appState.syncStatus = signedInStatus
+        appState.needsReauth = true
+        appState.lastSyncError = "Session expired. Please sign in again."
+        await appState.checkAccessAndRetrySync()
+        XCTAssertEqual(fetchCalls, 1)
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertFalse(appState.needsReauth)
+        XCTAssertNil(appState.lastSyncError)
+        XCTAssertNotNil(appState.lastSyncedAt)
+        XCTAssertEqual(appState.toastMessage, "Synced with rem Cloud")
+
+        // 2. Paused subscription clears needsReauth and stale session-expired error without syncing.
+        appState.syncStatus = signedInStatus
+        appState.needsReauth = true
+        appState.lastSyncError = "Session expired. Please sign in again."
+        nextFetchResult = .success(pausedProfile)
+        await appState.checkAccessAndRetrySync()
+        XCTAssertEqual(fetchCalls, 2)
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertFalse(appState.needsReauth)
+        XCTAssertNil(appState.lastSyncError)
+        XCTAssertTrue(appState.isSyncPaused)
+        XCTAssertEqual(appState.toastMessage, "Cloud sync is still paused for this account")
+
+        // 3. Genuine NotAuthenticated keeps needsReauth set and surfaces re-auth toast.
+        appState.syncStatus = signedInStatus
+        appState.needsReauth = true
+        nextFetchResult = .failure(RemFfiError.NotAuthenticated(message: "Session expired."))
+        await appState.checkAccessAndRetrySync()
+        XCTAssertEqual(fetchCalls, 3)
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertTrue(appState.needsReauth)
+        XCTAssertEqual(appState.lastSyncError, "Session expired.")
+        XCTAssertEqual(appState.toastMessage, "Session expired · sign in again to sync")
+
+        // 4. Transient network error keeps needsReauth set without clearing state.
+        appState.syncStatus = signedInStatus
+        appState.needsReauth = true
+        nextFetchResult = .failure(RemFfiError.Network(message: "No internet connection"))
+        await appState.checkAccessAndRetrySync()
+        XCTAssertEqual(fetchCalls, 4)
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertTrue(appState.needsReauth)
+        XCTAssertEqual(appState.toastMessage, "No internet connection")
+    }
+
+    @MainActor
+    func testSettingsViewSessionExpiredCardRendersReconnectAndRetryButtons() async throws {
+        let (dir, store) = try makeTempStore()
+        defer {
+            AppState.clearCachedEntitlement()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let appState = AppState(store: store)
+        await appState.refreshAll()
+        appState.syncStatus = SyncStatusDto(
+            mode: .cloud,
+            signedIn: true,
+            serverUrl: "https://rem-sync.shettyh.fyi",
+            defaultServerUrl: "https://rem-sync.shettyh.fyi",
+            accountId: "usr_reauth_layout",
+            email: "alice@example.com",
+            provider: "apple",
+            pendingOutboxCount: 2,
+            lastSeq: 12
+        )
+        appState.needsReauth = true
+        appState.lastSyncError = "Session expired. Please sign in again."
+
+        for viewport in [RenderViewport.iphone, RenderViewport.ipadLandscape] {
+            let lightImg = try await renderAndInspectWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .light,
+                settleMs: 260
+            ) { context, image in
+                let inspector = context.inspector
+                let textBoxes = inspector.recognizedTextBoxes(in: image)
+
+                XCTAssertNotNil(
+                    inspector.firstTextBox(in: textBoxes, containing: "Session expired"),
+                    "SettingsView.needsReauth(\(viewport.name)): expected 'Session expired' title"
+                )
+                let appleButton = try XCTUnwrap(
+                    inspector.views(ofType: ASAuthorizationAppleIDButton.self).first,
+                    "SettingsView.needsReauth(\(viewport.name)): expected Apple reconnect button"
+                )
+                let appleFrame = inspector.frameInRoot(of: appleButton)
+
+                let retryText = try XCTUnwrap(
+                    inspector.firstTextBox(in: textBoxes) { text in
+                        text.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Retry") == .orderedSame
+                    } ?? inspector.firstTextBox(
+                        in: inspector.recognizedTextBoxes(in: image, recognitionLevel: .accurate)
+                    ) { text in
+                        text.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Retry") == .orderedSame
+                    },
+                    "SettingsView.needsReauth(\(viewport.name)): expected Retry button text"
+                )
+                let retryFrame = try XCTUnwrap(
+                    inspector.enclosingStyledLayerFrame(
+                        containing: retryText.frame,
+                        minHeight: 36,
+                        maxHeight: 68
+                    ),
+                    "SettingsView.needsReauth(\(viewport.name)): expected enclosing button frame for Retry"
+                )
+
+                XCTAssertGreaterThanOrEqual(appleFrame.minX, 0)
+                XCTAssertLessThanOrEqual(appleFrame.maxX, viewport.size.width)
+                XCTAssertGreaterThanOrEqual(retryFrame.minX, 0)
+                XCTAssertLessThanOrEqual(retryFrame.maxX, viewport.size.width)
+                XCTAssertEqual(appleFrame.height, retryFrame.height, accuracy: 4.0)
+
+                if viewport.horizontalSizeClass == .regular {
+                    XCTAssertLessThanOrEqual(appleFrame.width, 365)
+                    XCTAssertLessThanOrEqual(retryFrame.width, 365)
+                    XCTAssertLessThanOrEqual(appleFrame.maxX, retryFrame.minX + 1.0)
+                    XCTAssertEqual(appleFrame.midY, retryFrame.midY, accuracy: 4.0)
+                } else {
+                    XCTAssertLessThanOrEqual(appleFrame.maxY, retryFrame.minY + 1.0)
+                }
+            }
+            let darkImg = await renderWithHostingController(
+                SettingsView(appState: appState),
+                viewport: viewport,
+                interfaceStyle: .dark,
+                settleMs: 240
+            )
+            let lightLum = try inspectRenderedImage(
+                lightImg,
+                expectedSize: viewport.size,
+                label: "SettingsView.needsReauth(\(viewport.name),light)"
+            )
+            let darkLum = try inspectRenderedImage(
+                darkImg,
+                expectedSize: viewport.size,
+                label: "SettingsView.needsReauth(\(viewport.name),dark)"
+            )
+            XCTAssertGreaterThan(lightLum, darkLum + 35)
+        }
+    }
+
     func testCardSearchResultMetaAndInDeckRationaleFilter() async throws {
         let (_, store) = try makeTempStore()
 

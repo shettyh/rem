@@ -17,10 +17,12 @@ import {
   REVOKED_REFRESH_TOKEN_RETENTION_MS,
 } from '../src/maintenance'
 import {
+  ACCESS_TOKEN_TTL_SEC,
+  CONCURRENT_RACE_WINDOW_MS,
   deleteAccountData,
   isAllowedClientRedirectUri,
+  MAX_SUPERSEDED_RETRIES,
   processPendingAccountDeletions,
-  REFRESH_ROTATION_GRACE_MS,
   resetJwksCache,
   verifyJwtAccountExists,
   verifyOidcIdToken,
@@ -274,7 +276,8 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(session.account.id).toMatch(/^usr_/)
     expect(session.account.email).toBe('alice@example.com')
     expect(session.account.provider).toBe('google')
-    expect(session.expiresIn).toBe(900)
+    expect(ACCESS_TOKEN_TTL_SEC).toBe(3600)
+    expect(session.expiresIn).toBe(ACCESS_TOKEN_TTL_SEC)
 
     const accountResp = await callWorker('https://sync.example.com/v1/account', {
       headers: { Authorization: `Bearer ${session.accessToken}` },
@@ -1096,233 +1099,539 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(remainingTokens).toEqual(['rt_active', 'rt_revoked_recent'])
   })
 
-  it('allows same-device grace-window retry after rotation while revoking on cross-device, expired-grace, or post-logout replay', async () => {
-    // 1. Same-device retry within grace window succeeds and keeps the sibling token valid.
-    const session = await completeGoogleLogin({
-      sub: 'google-sub-grace',
-      email: 'grace@example.com',
-    })
-    const initialRt = session.refreshToken
+  it('supports commit-on-next-use recovery across dropped responses, overnight sleep (>1h), concurrent races within 60s, and unique JWT jti', async () => {
+    expect(CONCURRENT_RACE_WINDOW_MS).toBe(60_000)
+    expect(MAX_SUPERSEDED_RETRIES).toBe(5)
 
-    const firstRefresh = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // 1. Dropped response / overnight sleep (>15s, >1h) recovery on the same device:
+    //    retrying superseded T0 succeeds even hours later AND revokes the older unconfirmed T1a
+    //    so T1a becomes a reuse tripwire.
+    const sessionSleep = await completeGoogleLogin({
+      sub: 'google-sub-sleep-recovery',
+      email: 'sleep@example.com',
+      deviceId: 'dev-mac-1',
+    })
+    const t0Sleep = sessionSleep.refreshToken
+
+    const rotSleep = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: initialRt, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: t0Sleep, deviceId: 'dev-mac-1' }),
     })
-    expect(firstRefresh.status).toBe(200)
-    const firstRotated = (await firstRefresh.json()) as typeof session
-    expect(firstRotated.refreshToken).not.toBe(initialRt)
+    expect(rotSleep.status).toBe(200)
+    const t1aSleep = (await rotSleep.json()) as typeof sessionSleep
+    expect(t1aSleep.expiresIn).toBe(ACCESS_TOKEN_TTL_SEC)
+    expect(t1aSleep.refreshToken).not.toBe(t0Sleep)
+    // Unique jti ensures access tokens minted within the same second differ.
+    expect(t1aSleep.accessToken).not.toBe(sessionSleep.accessToken)
+    const jwtPayload0 = await verifyHs256Jwt(sessionSleep.accessToken, TEST_ENV.JWT_SECRET!)
+    const jwtPayload1 = await verifyHs256Jwt(t1aSleep.accessToken, TEST_ENV.JWT_SECRET!)
+    expect(typeof jwtPayload0?.jti).toBe('string')
+    expect(typeof jwtPayload1?.jti).toBe('string')
+    expect(jwtPayload0?.jti).not.toBe(jwtPayload1?.jti)
+    expect(Number(jwtPayload1?.exp) - Number(jwtPayload1?.iat)).toBe(ACCESS_TOKEN_TTL_SEC)
 
-    // Simulated dropped response / concurrent same-device retry with the just-rotated token.
-    const graceRetry = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // Simulate overnight sleep (8 hours elapsed after dropped response): backdate superseded_at and created_at.
+    const eightHoursAgo = Date.now() - 8 * 60 * 60 * 1000
+    const t0SleepHash = await sha256Hex(new TextEncoder().encode(t0Sleep))
+    const t1aSleepHash = await sha256Hex(new TextEncoder().encode(t1aSleep.refreshToken))
+    await TEST_ENV.DB!.batch([
+      TEST_ENV.DB!.prepare('UPDATE refresh_tokens SET superseded_at = ?1 WHERE token_hash = ?2').bind(
+        eightHoursAgo,
+        t0SleepHash,
+      ),
+      TEST_ENV.DB!.prepare('UPDATE refresh_tokens SET created_at = ?1 WHERE token_hash = ?2').bind(
+        eightHoursAgo,
+        t1aSleepHash,
+      ),
+    ])
+
+    const overnightRetry = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: initialRt, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: t0Sleep, deviceId: 'dev-mac-1' }),
     })
-    expect(graceRetry.status).toBe(200)
-    const graceRotated = (await graceRetry.json()) as typeof session
-    expect(graceRotated.refreshToken).not.toBe(initialRt)
-    expect(graceRotated.refreshToken).not.toBe(firstRotated.refreshToken)
+    expect(overnightRetry.status).toBe(200)
+    const t1bSleep = (await overnightRetry.json()) as typeof sessionSleep
+    expect(t1bSleep.refreshToken).not.toBe(t0Sleep)
+    expect(t1bSleep.refreshToken).not.toBe(t1aSleep.refreshToken)
 
-    // Both the first rotated token AND the grace sibling remain usable so whichever won the write works.
-    const followUp = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // Prior unconfirmed active token T1a (>60s old) was immediately revoked as a reuse tripwire.
+    const t1aRow = await TEST_ENV.DB!.prepare(
+      'SELECT revoked_at, superseded_at FROM refresh_tokens WHERE token_hash = ?1',
+    )
+      .bind(t1aSleepHash)
+      .first<{ revoked_at: number | null; superseded_at: number | null }>()
+    expect(t1aRow?.revoked_at).not.toBeNull()
+
+    // Presenting the revoked unconfirmed T1a trips full family revocation, killing T1b too.
+    const staleT1aReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: firstRotated.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: t1aSleep.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(followUp.status).toBe(200)
-    const afterFollowUp = (await followUp.json()) as typeof session
+    expect(staleT1aReplay.status).toBe(401)
+    expect(await staleT1aReplay.json()).toEqual({ error: 'refresh_token_reused' })
 
-    // 2. Different deviceId replaying a rotated token within grace still revokes the entire family.
-    const crossDeviceReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const t1bAfterTripwire = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: firstRotated.refreshToken, deviceId: 'dev-attacker-99' }),
+      body: JSON.stringify({ refreshToken: t1bSleep.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(crossDeviceReplay.status).toBe(401)
-    expect(await crossDeviceReplay.json()).toEqual({ error: 'refresh_token_reused' })
+    expect(t1bAfterTripwire.status).toBe(401)
+    expect(await t1bAfterTripwire.json()).toEqual({ error: 'refresh_token_reused' })
 
-    const revokedAfterCrossDevice = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // 2. Concurrent same-device race within CONCURRENT_RACE_WINDOW_MS (60s) keeps both siblings
+    //    valid until one rotates forward, which permanently revokes T0 and the unused sibling.
+    const sessionRace = await completeGoogleLogin({
+      sub: 'google-sub-race-window',
+      email: 'race@example.com',
+      deviceId: 'dev-mac-1',
+    })
+    const t0Race = sessionRace.refreshToken
+
+    const [raceRespA, raceRespB] = await Promise.all([
+      callWorker('https://sync.example.com/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t0Race, deviceId: 'dev-mac-1' }),
+      }),
+      callWorker('https://sync.example.com/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t0Race, deviceId: 'dev-mac-1' }),
+      }),
+    ])
+    expect(raceRespA.status).toBe(200)
+    expect(raceRespB.status).toBe(200)
+    const siblingA = (await raceRespA.json()) as typeof sessionRace
+    const siblingB = (await raceRespB.json()) as typeof sessionRace
+    expect(siblingA.refreshToken).not.toBe(siblingB.refreshToken)
+    expect(siblingA.accessToken).not.toBe(siblingB.accessToken)
+
+    // Both siblings are currently active in D1 because they were issued within 60s.
+    const sibAHash = await sha256Hex(new TextEncoder().encode(siblingA.refreshToken))
+    const sibBHash = await sha256Hex(new TextEncoder().encode(siblingB.refreshToken))
+    const sibRows = await TEST_ENV.DB!.prepare(
+      'SELECT token_hash, revoked_at, superseded_at FROM refresh_tokens WHERE token_hash IN (?1, ?2)',
+    )
+      .bind(sibAHash, sibBHash)
+      .all<{ token_hash: string; revoked_at: number | null; superseded_at: number | null }>()
+    expect(sibRows.results).toHaveLength(2)
+    for (const r of sibRows.results) {
+      expect(r.revoked_at).toBeNull()
+      expect(r.superseded_at).toBeNull()
+    }
+
+    // Client commits siblingA by rotating it forward -> T2a; T0 and unused siblingB are revoked.
+    const commitResp = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: afterFollowUp.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: siblingA.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(revokedAfterCrossDevice.status).toBe(401)
+    expect(commitResp.status).toBe(200)
+    const committed = (await commitResp.json()) as typeof sessionRace
 
-    // 3. Same-device replay AFTER grace window expires still revokes the entire family.
-    const session2 = await completeGoogleLogin({
-      sub: 'google-sub-grace-expired',
-      email: 'grace2@example.com',
-    })
-    const refresh2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const t0RaceHash = await sha256Hex(new TextEncoder().encode(t0Race))
+    const revokedCheck = await TEST_ENV.DB!.prepare(
+      'SELECT token_hash, revoked_at FROM refresh_tokens WHERE token_hash IN (?1, ?2)',
+    )
+      .bind(t0RaceHash, sibBHash)
+      .all<{ token_hash: string; revoked_at: number | null }>()
+    expect(revokedCheck.results).toHaveLength(2)
+    for (const r of revokedCheck.results) {
+      expect(r.revoked_at).not.toBeNull()
+    }
+
+    // Replaying now-revoked T0 even on the same device immediately revokes the family (including T2a).
+    const replayCommittedPredecessor = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: t0Race, deviceId: 'dev-mac-1' }),
     })
-    expect(refresh2.status).toBe(200)
-    const rotated2 = (await refresh2.json()) as typeof session
+    expect(replayCommittedPredecessor.status).toBe(401)
+    expect(await replayCommittedPredecessor.json()).toEqual({ error: 'refresh_token_reused' })
 
-    const oldHash = await sha256Hex(new TextEncoder().encode(session2.refreshToken))
-    await TEST_ENV.DB!.prepare('UPDATE refresh_tokens SET revoked_at = ?1 WHERE token_hash = ?2')
-      .bind(Date.now() - REFRESH_ROTATION_GRACE_MS - 5_000, oldHash)
-      .run()
-
-    const lateReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const deadAfterPredecessorReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: committed.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(lateReplay.status).toBe(401)
-    expect(await lateReplay.json()).toEqual({ error: 'refresh_token_reused' })
+    expect(deadAfterPredecessorReplay.status).toBe(401)
 
-    const familyDead = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // 3. Different deviceId replaying a superseded token immediately revokes the entire family.
+    const sessionCross = await completeGoogleLogin({
+      sub: 'google-sub-cross-superseded',
+      email: 'cross-sup@example.com',
+      deviceId: 'dev-mac-1',
+    })
+    const firstCross = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: rotated2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionCross.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(familyDead.status).toBe(401)
+    expect(firstCross.status).toBe(200)
+    const crossT1 = (await firstCross.json()) as typeof sessionCross
 
-    // 4. Same-device replay immediately after explicit logout is rejected (no active successor).
-    const session3 = await completeGoogleLogin({
-      sub: 'google-sub-grace-logout',
-      email: 'grace3@example.com',
+    const crossReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionCross.refreshToken, deviceId: 'dev-attacker-99' }),
     })
+    expect(crossReplay.status).toBe(401)
+    expect(await crossReplay.json()).toEqual({ error: 'refresh_token_reused' })
+
+    const victimAfterCross = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: crossT1.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(victimAfterCross.status).toBe(401)
+  })
+
+  it('blocks lockstep coexistence attacks and enforces offline-victim superseded retry cap', async () => {
+    // 1. Lockstep coexistence attack blocked:
+    //    Victim rotates T0 -> T1a. Attacker (with stolen T0 + spoofed deviceId) retries T0 -> T1b,
+    //    then rotates T1b -> T2b. Forward rotation MUST immediately revoke victim's T1a so when
+    //    victim next presents T1a, the entire family (including attacker's T2b) is revoked.
+    const closeCalls: Array<{ reason?: string; familyId?: string }> = []
+    const envWithWsSpy: Env = {
+      ...TEST_ENV,
+      USER_SYNC: {
+        idFromName: TEST_ENV.USER_SYNC.idFromName.bind(TEST_ENV.USER_SYNC),
+        get: (id: DurableObjectId) => {
+          const stub = TEST_ENV.USER_SYNC.get(id)
+          return new Proxy(stub, {
+            get(target, prop, receiver) {
+              if (prop === 'closeWebSockets') {
+                return async (reason?: string, familyId?: string) => {
+                  closeCalls.push({ reason, familyId })
+                  return 1
+                }
+              }
+              const val = Reflect.get(target, prop, receiver)
+              return typeof val === 'function' ? val.bind(target) : val
+            },
+          })
+        },
+      } as unknown as Env['USER_SYNC'],
+    }
+
+    const sessionLockstep = await completeGoogleLogin({
+      sub: 'google-sub-lockstep',
+      email: 'lockstep@example.com',
+      deviceId: 'dev-mac-1',
+      env: envWithWsSpy,
+    })
+    const t0 = sessionLockstep.refreshToken
+
+    const victimRot1 = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t0, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(victimRot1.status).toBe(200)
+    const t1a = (await victimRot1.json()) as typeof sessionLockstep
+
+    // Attacker replays superseded T0 with spoofed deviceId -> gets T1b.
+    const attackerRetry = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t0, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(attackerRetry.status).toBe(200)
+    const t1b = (await attackerRetry.json()) as typeof sessionLockstep
+
+    // Attacker rotates T1b -> T2b.
+    const attackerRot2 = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t1b.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(attackerRot2.status).toBe(200)
+    const t2b = (await attackerRot2.json()) as typeof sessionLockstep
+
+    // Victim's T1a MUST already be revoked in D1.
+    const t1aHash = await sha256Hex(new TextEncoder().encode(t1a.refreshToken))
+    const t1aState = await TEST_ENV.DB!.prepare(
+      'SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?1',
+    )
+      .bind(t1aHash)
+      .first<{ revoked_at: number | null }>()
+    expect(t1aState?.revoked_at).not.toBeNull()
+
+    // Victim presents T1a -> 401 refresh_token_reused, revokes attacker's T2b, closes WS for family.
+    const victimPresentsT1a = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t1a.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(victimPresentsT1a.status).toBe(401)
+    expect(await victimPresentsT1a.json()).toEqual({ error: 'refresh_token_reused' })
+    expect(closeCalls).toHaveLength(1)
+    expect(closeCalls[0].reason).toBe('session_revoked')
+    expect(closeCalls[0].familyId).toMatch(/^fam_/)
+
+    // Attacker's T2b and access JWT are both dead.
+    const attackerT2bDead = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: t2b.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(attackerT2bDead.status).toBe(401)
+    const t2bAuthCtx = await authenticateRequest(
+      new Request('https://sync.example.com/v1/account', {
+        headers: { Authorization: `Bearer ${t2b.accessToken}` },
+      }),
+      envWithWsSpy,
+    )
+    expect(
+      await verifyJwtAccountExists(envWithWsSpy, t2bAuthCtx!.userId, t2bAuthCtx!.familyId),
+    ).toBe(false)
+
+    // 2. Offline-victim retry cap: MAX_SUPERSEDED_RETRIES (5) retries succeed, 6th revokes family.
+    closeCalls.length = 0
+    const sessionCap = await completeGoogleLogin({
+      sub: 'google-sub-retry-cap',
+      email: 'cap@example.com',
+      deviceId: 'dev-mac-1',
+      env: envWithWsSpy,
+    })
+    const capFirst = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: sessionCap.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(capFirst.status).toBe(200)
+    const mintedTokens: string[] = [((await capFirst.json()) as typeof sessionCap).refreshToken]
+
+    for (let i = 1; i <= MAX_SUPERSEDED_RETRIES; i++) {
+      const retryResp = await callWorker(
+        'https://sync.example.com/v1/auth/refresh',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: sessionCap.refreshToken, deviceId: 'dev-mac-1' }),
+        },
+        envWithWsSpy,
+      )
+      expect(retryResp.status).toBe(200)
+      mintedTokens.push(((await retryResp.json()) as typeof sessionCap).refreshToken)
+    }
+
+    // 6th superseded retry exceeds MAX_SUPERSEDED_RETRIES -> revokes entire family + closes WS.
+    const sixthRetry = await callWorker(
+      'https://sync.example.com/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: sessionCap.refreshToken, deviceId: 'dev-mac-1' }),
+      },
+      envWithWsSpy,
+    )
+    expect(sixthRetry.status).toBe(401)
+    expect(await sixthRetry.json()).toEqual({ error: 'refresh_token_reused' })
+    expect(closeCalls).toHaveLength(1)
+
+    for (const deadToken of mintedTokens) {
+      const deadResp = await callWorker(
+        'https://sync.example.com/v1/auth/refresh',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: deadToken, deviceId: 'dev-mac-1' }),
+        },
+        envWithWsSpy,
+      )
+      expect(deadResp.status).toBe(401)
+    }
+  })
+
+  it('revokes both active and superseded tokens on logout and account deletion', async () => {
+    // 1. Logout using active T1 revokes both T0 (superseded) and T1 (active).
+    const sessionLogout = await completeGoogleLogin({
+      sub: 'google-sub-logout-superseded',
+      email: 'logout-sup@example.com',
+      deviceId: 'dev-mac-1',
+    })
+    const logoutRot = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionLogout.refreshToken, deviceId: 'dev-mac-1' }),
+    })
+    expect(logoutRot.status).toBe(200)
+    const logoutT1 = (await logoutRot.json()) as typeof sessionLogout
+
     const logoutResp = await callWorker('https://sync.example.com/v1/auth/logout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session3.refreshToken }),
+      body: JSON.stringify({ refreshToken: logoutT1.refreshToken }),
     })
     expect(logoutResp.status).toBe(200)
 
-    const replayAfterLogout = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const retrySupersededAfterLogout = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session3.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionLogout.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(replayAfterLogout.status).toBe(401)
-    expect(await replayAfterLogout.json()).toEqual({ error: 'refresh_token_reused' })
-  })
+    expect(retrySupersededAfterLogout.status).toBe(401)
+    expect(await retrySupersededAfterLogout.json()).toEqual({ error: 'refresh_token_reused' })
 
-  it('prunes stale orphaned grace siblings, revokes family when grace burst limit is exceeded, and catches cross-device active takeover', async () => {
-    // 1. Same-device grace burst exceeding MAX_ACTIVE_FAMILY_TOKENS revokes the entire family.
-    const session = await completeGoogleLogin({
-      sub: 'google-sub-grace-burst',
-      email: 'burst@example.com',
+    // 2. Logout using superseded T0 also revokes active T1.
+    const sessionLogoutOld = await completeGoogleLogin({
+      sub: 'google-sub-logout-via-superseded',
+      email: 'logout-via-sup@example.com',
+      deviceId: 'dev-mac-1',
     })
-    const first = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const logoutOldRot = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionLogoutOld.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(first.status).toBe(200)
-    const rotated1 = (await first.json()) as typeof session
+    expect(logoutOldRot.status).toBe(200)
+    const logoutOldT1 = (await logoutOldRot.json()) as typeof sessionLogoutOld
 
-    const grace1 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const logoutViaT0 = await callWorker('https://sync.example.com/v1/auth/logout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionLogoutOld.refreshToken }),
     })
-    expect(grace1.status).toBe(200)
-    const sibling1 = (await grace1.json()) as typeof session
+    expect(logoutViaT0.status).toBe(200)
 
-    const grace2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const activeAfterLogoutViaT0 = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: logoutOldT1.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(grace2.status).toBe(200)
-    const sibling2 = (await grace2.json()) as typeof session
+    expect(activeAfterLogoutViaT0.status).toBe(401)
+    expect(await activeAfterLogoutViaT0.json()).toEqual({ error: 'refresh_token_reused' })
 
-    // 4th same-device request within grace exceeds cap -> revokes entire family (401 refresh_token_reused).
-    const grace3 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // 3. Account deletion removes both active and superseded rows.
+    const sessionDel = await completeGoogleLogin({
+      sub: 'google-sub-delete-superseded',
+      email: 'delete-sup@example.com',
+      deviceId: 'dev-mac-1',
+    })
+    const delRot = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionDel.refreshToken, deviceId: 'dev-mac-1' }),
     })
-    expect(grace3.status).toBe(401)
-    expect(await grace3.json()).toEqual({ error: 'refresh_token_reused' })
+    expect(delRot.status).toBe(200)
+    const delT1 = (await delRot.json()) as typeof sessionDel
 
-    // All sibling tokens from that family are now revoked.
-    for (const deadToken of [rotated1.refreshToken, sibling1.refreshToken, sibling2.refreshToken]) {
-      const deadResp = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    const delResp = await callWorker('https://sync.example.com/v1/account', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${delT1.accessToken}` },
+    })
+    expect(delResp.status).toBe(200)
+
+    for (const token of [sessionDel.refreshToken, delT1.refreshToken]) {
+      const resp = await callWorker('https://sync.example.com/v1/auth/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: deadToken, deviceId: 'dev-mac-1' }),
+        body: JSON.stringify({ refreshToken: token, deviceId: 'dev-mac-1' }),
       })
-      expect(deadResp.status).toBe(401)
+      expect(resp.status).toBe(401)
+      expect(await resp.json()).toEqual({ error: 'invalid_refresh_token' })
+    }
+  })
+
+  it('upgrades legacy unknown device_id on first rotation, keeps bound device_id immutable, and rejects cross-device active takeover', async () => {
+    // 1. Legacy `device_id = 'unknown'` upgrades cleanly on first rotation so both T0 and T1 are
+    //    bound to the caller's device and subsequent same-device superseded retries succeed.
+    const sessionLegacy = await completeGoogleLogin({
+      sub: 'google-sub-legacy-unknown',
+      email: 'legacy@example.com',
+      deviceId: '',
+    })
+    const legacyT0Hash = await sha256Hex(new TextEncoder().encode(sessionLegacy.refreshToken))
+    const beforeUpgrade = await TEST_ENV.DB!.prepare(
+      'SELECT device_id FROM refresh_tokens WHERE token_hash = ?1',
+    )
+      .bind(legacyT0Hash)
+      .first<{ device_id: string }>()
+    expect(beforeUpgrade?.device_id).toBe('unknown')
+
+    const upgradedResp = await callWorker('https://sync.example.com/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sessionLegacy.refreshToken, deviceId: 'dev-upgraded-1' }),
+    })
+    expect(upgradedResp.status).toBe(200)
+    const upgradedT1 = (await upgradedResp.json()) as typeof sessionLegacy
+    const upgradedT1Hash = await sha256Hex(new TextEncoder().encode(upgradedT1.refreshToken))
+
+    const upgradedRows = await TEST_ENV.DB!.prepare(
+      'SELECT token_hash, device_id FROM refresh_tokens WHERE token_hash IN (?1, ?2)',
+    )
+      .bind(legacyT0Hash, upgradedT1Hash)
+      .all<{ token_hash: string; device_id: string }>()
+    expect(upgradedRows.results).toHaveLength(2)
+    for (const r of upgradedRows.results) {
+      expect(r.device_id).toBe('dev-upgraded-1')
     }
 
-    // 2. Age orphaned siblings (within burst cap) past REFRESH_ROTATION_GRACE_MS (15s), then rotate:
-    //    orphaned siblings must be pruned so active count returns to 1 and future grace works!
-    expect(REFRESH_ROTATION_GRACE_MS).toBe(15_000)
-    const sessionOrphan = await completeGoogleLogin({
-      sub: 'google-sub-grace-orphan',
-      email: 'orphan@example.com',
-    })
-    const oFirst = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // Same-device superseded retry on upgraded T0 succeeds!
+    const retryUpgradedT0 = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionLegacy.refreshToken, deviceId: 'dev-upgraded-1' }),
     })
-    expect(oFirst.status).toBe(200)
-    const oRotated1 = (await oFirst.json()) as typeof session
+    expect(retryUpgradedT0.status).toBe(200)
 
-    const oGrace1 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // Cross-device retry on upgraded T0 revokes family.
+    const crossUpgraded = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionLegacy.refreshToken, deviceId: 'dev-attacker' }),
     })
-    expect(oGrace1.status).toBe(200)
-    const oSibling1 = (await oGrace1.json()) as typeof session
+    expect(crossUpgraded.status).toBe(401)
+    expect(await crossUpgraded.json()).toEqual({ error: 'refresh_token_reused' })
 
-    const oGrace2 = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    // 2. Un-upgraded `device_id = 'unknown'` cannot retry superseded tokens.
+    const sessionStillUnknown = await completeGoogleLogin({
+      sub: 'google-sub-still-unknown',
+      email: 'still-unknown@example.com',
+      deviceId: '',
+    })
+    const rotUnknown = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: sessionOrphan.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionStillUnknown.refreshToken }),
     })
-    expect(oGrace2.status).toBe(200)
-    const oSibling2 = (await oGrace2.json()) as typeof session
-
-    const rotated1Hash = await sha256Hex(new TextEncoder().encode(oRotated1.refreshToken))
-    const sibling1Hash = await sha256Hex(new TextEncoder().encode(oSibling1.refreshToken))
-    const oldCreatedAt = Date.now() - REFRESH_ROTATION_GRACE_MS - 10_000
-    await TEST_ENV.DB!.prepare(
-      'UPDATE refresh_tokens SET created_at = ?1 WHERE token_hash IN (?2, ?3)',
-    )
-      .bind(oldCreatedAt, rotated1Hash, sibling1Hash)
-      .run()
-
-    const normalNext = await callWorker('https://sync.example.com/v1/auth/refresh', {
+    expect(rotUnknown.status).toBe(200)
+    const retryUnknownSuperseded = await callWorker('https://sync.example.com/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: oSibling2.refreshToken, deviceId: 'dev-mac-1' }),
+      body: JSON.stringify({ refreshToken: sessionStillUnknown.refreshToken, deviceId: 'unknown' }),
     })
-    expect(normalNext.status).toBe(200)
-    const afterPrune = (await normalNext.json()) as typeof session
-
-    // A new grace retry on oSibling2 succeeds (proving orphaned siblings didn't permanently exhaust cap).
-    const freshGrace = await callWorker('https://sync.example.com/v1/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: oSibling2.refreshToken, deviceId: 'dev-mac-1' }),
-    })
-    expect(freshGrace.status).toBe(200)
-
-    // Replaying a pruned orphan immediately revokes the family (cannot abuse grace on pruned orphans).
-    const orphanReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: oRotated1.refreshToken, deviceId: 'dev-mac-1' }),
-    })
-    expect(orphanReplay.status).toBe(401)
-    expect(await orphanReplay.json()).toEqual({ error: 'refresh_token_reused' })
-
-    const deadAfterOrphanReplay = await callWorker('https://sync.example.com/v1/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: afterPrune.refreshToken, deviceId: 'dev-mac-1' }),
-    })
-    expect(deadAfterOrphanReplay.status).toBe(401)
+    expect(retryUnknownSuperseded.status).toBe(401)
+    expect(await retryUnknownSuperseded.json()).toEqual({ error: 'refresh_token_reused' })
 
     // 3. Cross-device active rotation on a bound device_id is rejected immediately and revokes family.
     const session2 = await completeGoogleLogin({
@@ -1345,7 +1654,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
     expect(victimRetry.status).toBe(401)
     expect(await victimRetry.json()).toEqual({ error: 'refresh_token_reused' })
 
-    // Sending deviceId: 'unknown' or omitting it keeps bound device_id immutable ('dev-mac-1').
+    // 4. Sending deviceId: 'unknown' or omitting it keeps bound device_id immutable ('dev-mac-1').
     const sessionImmutable = await completeGoogleLogin({
       sub: 'google-sub-immutable-dev',
       email: 'immutable@example.com',
@@ -1357,7 +1666,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
       body: JSON.stringify({ refreshToken: sessionImmutable.refreshToken, deviceId: 'unknown' }),
     })
     expect(unknownDeviceRotate.status).toBe(200)
-    const immRotated = (await unknownDeviceRotate.json()) as typeof session
+    const immRotated = (await unknownDeviceRotate.json()) as typeof sessionImmutable
     const immHash = await sha256Hex(new TextEncoder().encode(immRotated.refreshToken))
     const immRow = await TEST_ENV.DB!.prepare(
       'SELECT device_id FROM refresh_tokens WHERE token_hash = ?1',
@@ -1366,7 +1675,7 @@ describe('OAuth, token refresh, isolation, and account deletion', () => {
       .first<{ device_id: string }>()
     expect(immRow?.device_id).toBe('dev-mac-1')
 
-    // 4. Non-string deviceId never triggers a 500 crash and preserves bound device_id.
+    // 5. Non-string deviceId never triggers a 500 crash and preserves bound device_id.
     const session3 = await completeGoogleLogin({
       sub: 'google-sub-nonstring-dev',
       email: 'nonstring@example.com',

@@ -96,14 +96,20 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
           return base64Url(buf)
         }
 
+        let memoizedDeviceId = null
+
         function getOrCreateDeviceId() {
           try {
             const existing = sessionStorage.getItem(DEVICE_ID_KEY)
             if (existing && /^web-[0-9a-f]{16,32}$/.test(existing)) {
+              memoizedDeviceId = existing
               return existing
             }
           } catch {
-            // Fall through to ephemeral device ID.
+            // Fall through to in-memory device ID.
+          }
+          if (memoizedDeviceId) {
+            return memoizedDeviceId
           }
           const buf = new Uint8Array(16)
           crypto.getRandomValues(buf)
@@ -112,6 +118,7 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
             hex += buf[i].toString(16).padStart(2, '0')
           }
           const id = 'web-' + hex
+          memoizedDeviceId = id
           try {
             sessionStorage.setItem(DEVICE_ID_KEY, id)
           } catch {
@@ -149,16 +156,57 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
         }
 
         function saveSession(session) {
-          if (!session) {
-            sessionStorage.removeItem(SESSION_KEY)
-          } else {
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+          try {
+            if (!session) {
+              sessionStorage.removeItem(SESSION_KEY)
+            } else {
+              sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+            }
+          } catch {
+            // Ignore storage write failure.
           }
         }
 
         function daysLeft(expiresAt) {
           if (!expiresAt) return null
           return Math.max(1, Math.ceil((expiresAt - Date.now()) / 86400000))
+        }
+
+        let inFlightRefresh = null
+
+        function refreshSession(failedAccessToken, fallbackRefreshToken) {
+          if (inFlightRefresh) {
+            return inFlightRefresh
+          }
+          const latest = loadSession()
+          if (latest && latest.accessToken && latest.accessToken !== failedAccessToken) {
+            return Promise.resolve(latest)
+          }
+          const refreshToken = (latest && latest.refreshToken) || fallbackRefreshToken
+          inFlightRefresh = (async () => {
+            const refreshResp = await fetch('/v1/auth/refresh', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                refreshToken,
+                deviceId: getOrCreateDeviceId(),
+              }),
+            })
+            if (refreshResp.ok) {
+              const nextSession = await refreshResp.json()
+              saveSession(nextSession)
+              return nextSession
+            }
+            if (refreshResp.status === 401) {
+              saveSession(null)
+              renderSignedOut()
+              throw new Error('Your session expired. Please sign in again.')
+            }
+            throw new Error('Could not refresh your session right now. Please try again.')
+          })().finally(() => {
+            inFlightRefresh = null
+          })
+          return inFlightRefresh
         }
 
         async function authedFetch(path, init = {}) {
@@ -174,25 +222,11 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
               },
             })
 
-          let resp = await doFetch(session.accessToken)
+          const initialAccessToken = session.accessToken
+          let resp = await doFetch(initialAccessToken)
           if (resp.status === 401 && session.refreshToken) {
-            const refreshResp = await fetch('/v1/auth/refresh', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                refreshToken: session.refreshToken,
-                deviceId: getOrCreateDeviceId(),
-              }),
-            })
-            if (refreshResp.ok) {
-              session = await refreshResp.json()
-              saveSession(session)
-              resp = await doFetch(session.accessToken)
-            } else {
-              saveSession(null)
-              renderSignedOut()
-              throw new Error('Your session expired. Please sign in again.')
-            }
+            session = await refreshSession(initialAccessToken, session.refreshToken)
+            resp = await doFetch(session.accessToken)
           }
           return resp
         }
