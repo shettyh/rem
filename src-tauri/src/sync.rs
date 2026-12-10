@@ -91,10 +91,20 @@ struct SyncRuntimeState {
 
 impl SyncRuntimeState {
     fn is_sync_paused(&self) -> bool {
-        self.entitlement
-            .as_ref()
-            .map(|e| !e.sync_enabled)
-            .unwrap_or(self.subscription_required)
+        self.subscription_required || self.entitlement.as_ref().is_some_and(|e| !e.sync_enabled)
+    }
+
+    fn clear_signed_out_metadata(&mut self) {
+        self.activity = Some(SyncActivity::Idle);
+        self.last_error = None;
+        self.needs_reauth = false;
+        self.expired_refresh_token_hash = None;
+        self.last_known_signed_in = false;
+        self.subscription_required = false;
+        self.upgrade_url = None;
+        self.entitlement = None;
+        self.cached_email = None;
+        self.cached_provider = None;
     }
 
     fn maybe_auto_clear_reauth(&mut self, creds: &StoredCredentials) -> bool {
@@ -190,14 +200,8 @@ impl SyncManager {
                 rt.maybe_auto_clear_reauth(&creds);
                 (Some(creds), true)
             }
-            StoredCredsLookup::Loaded(None) => {
-                rt.last_known_signed_in = false;
-                (None, false)
-            }
-            StoredCredsLookup::Unbound => {
-                rt.last_known_signed_in = false;
-                rt.cached_email = None;
-                rt.cached_provider = None;
+            StoredCredsLookup::Loaded(None) | StoredCredsLookup::Unbound => {
+                rt.clear_signed_out_metadata();
                 (None, false)
             }
             StoredCredsLookup::StoreError => {
@@ -369,7 +373,7 @@ impl SyncManager {
                 PokeReconcileAction::Noop
             }
             PokeCredLookup::SignedOut => {
-                rt.last_known_signed_in = false;
+                rt.clear_signed_out_metadata();
                 rt.poke_generation = rt.poke_generation.wrapping_add(1);
                 let old_handle = rt.poke_listener.take();
                 let was_connected = rt.poke_connected;
@@ -559,6 +563,7 @@ impl SyncManager {
                 .as_ref()
                 .map(|e| e.sync_enabled)
                 .unwrap_or(profile.sync_enabled);
+            let was_needs_reauth = rt.needs_reauth;
             rt.entitlement = profile.entitlement.clone();
             rt.subscription_required = !sync_enabled;
             rt.upgrade_url = profile.upgrade_url.clone();
@@ -566,6 +571,7 @@ impl SyncManager {
             rt.expired_refresh_token_hash = None;
             rt.last_known_signed_in = true;
             if sync_enabled
+                || was_needs_reauth
                 || matches!(
                     profile.entitlement.as_ref().map(|e| e.state),
                     Some(EntitlementState::None)
@@ -634,6 +640,9 @@ impl SyncManager {
             rt.expired_refresh_token_hash = None;
             rt.subscription_required = true;
             rt.upgrade_url = upgrade_url;
+            if rt.entitlement.as_ref().is_some_and(|e| e.sync_enabled) {
+                rt.entitlement = None;
+            }
         }
     }
 
@@ -647,21 +656,15 @@ impl SyncManager {
             rt.last_known_signed_in = true;
             rt.subscription_required = false;
             rt.upgrade_url = None;
+            if rt.entitlement.as_ref().is_some_and(|e| !e.sync_enabled) {
+                rt.entitlement = None;
+            }
         }
     }
 
     fn clear_session_metadata(&self) {
         if let Ok(mut rt) = self.runtime.lock() {
-            rt.activity = Some(SyncActivity::Idle);
-            rt.last_error = None;
-            rt.needs_reauth = false;
-            rt.expired_refresh_token_hash = None;
-            rt.last_known_signed_in = false;
-            rt.subscription_required = false;
-            rt.upgrade_url = None;
-            rt.entitlement = None;
-            rt.cached_email = None;
-            rt.cached_provider = None;
+            rt.clear_signed_out_metadata();
             rt.pending_switch = None;
         }
     }
@@ -1364,6 +1367,241 @@ mod tests {
                 PokeReconcileAction::Noop
             ),
             "transient Keychain lock error must not stop running poke listener"
+        );
+    }
+
+    #[test]
+    fn entitlement_and_subscription_required_stay_consistent_across_success_and_402() {
+        use rem_sync::{EntitlementInfo, EntitlementState, MemoryCredentialStore};
+
+        let temp = TempTestCollection::open("entitlement-sub-sync");
+        let store = MemoryCredentialStore::default();
+        let creds = StoredCredentials::OAuth {
+            account_id: "usr_sub".into(),
+            email: Some("sub@example.com".into()),
+            provider: "google".into(),
+            access_token: "jwt-1".into(),
+            access_expires_at: 999_999,
+            refresh_token: "rt-1".into(),
+            device_id: None,
+        };
+        connect_collection(
+            &temp.collection,
+            &store,
+            "https://sync.example.com",
+            &creds,
+            1_000,
+            false,
+        )
+        .unwrap();
+
+        let make_profile = |state: EntitlementState, sync_enabled: bool| AccountProfile {
+            id: "usr_sub".into(),
+            email: Some("sub@example.com".into()),
+            providers: vec!["google".into()],
+            auth_method: "oauth".into(),
+            sync_enabled,
+            subscription_required: !sync_enabled,
+            subscription_status: None,
+            upgrade_url: None,
+            entitlement: Some(EntitlementInfo {
+                state,
+                sync_enabled,
+                provider: Some("polar".into()),
+                plan: Some("annual".into()),
+                expires_at: None,
+                cancel_at_period_end: false,
+                can_start_trial: false,
+                trial_days: 14,
+                price_display: "$5/year".into(),
+                can_subscribe_polar: !sync_enabled,
+                can_manage_billing: sync_enabled,
+            }),
+        };
+
+        // Expired entitlement -> user subscribes -> sync_now succeeds -> poke listener resumes.
+        let manager = SyncManager::default();
+        manager.record_account_profile(&make_profile(EntitlementState::Expired, false));
+        manager.record_success(2_000);
+        let snap_ok = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        assert!(!snap_ok.subscription_required);
+        assert!(snap_ok.entitlement.is_none());
+        assert!(matches!(
+            manager.prepare_poke_reconcile(&temp.collection, &store, false),
+            PokeReconcileAction::Spawn { .. }
+        ));
+
+        // Active entitlement -> subscription expires -> 402 pauses poke listener even if profile refresh fails.
+        manager.record_account_profile(&make_profile(EntitlementState::Active, true));
+        manager.record_subscription_required("Active subscription required".into(), None);
+        let snap_sub = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        assert!(snap_sub.subscription_required);
+        assert!(snap_sub.entitlement.is_none());
+        assert!(matches!(
+            manager.prepare_poke_reconcile(&temp.collection, &store, false),
+            PokeReconcileAction::Stop { .. }
+        ));
+    }
+
+    #[test]
+    fn external_sign_out_clears_stale_metadata_while_preserving_pending_switch() {
+        use rem_sync::{EntitlementInfo, EntitlementState, MemoryCredentialStore};
+
+        let temp = TempTestCollection::open("external-signout");
+        let store = MemoryCredentialStore::default();
+        let server_url = "https://sync.example.com";
+        let creds = StoredCredentials::OAuth {
+            account_id: "usr_cli".into(),
+            email: Some("alice@example.com".into()),
+            provider: "apple".into(),
+            access_token: "jwt-1".into(),
+            access_expires_at: 999_999,
+            refresh_token: "rt-1".into(),
+            device_id: None,
+        };
+        connect_collection(&temp.collection, &store, server_url, &creds, 1_000, false).unwrap();
+
+        let manager = SyncManager::default();
+        let _ = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        manager.record_account_profile(&AccountProfile {
+            id: "usr_cli".into(),
+            email: Some("alice@example.com".into()),
+            providers: vec!["apple".into()],
+            auth_method: "oauth".into(),
+            sync_enabled: false,
+            subscription_required: true,
+            subscription_status: None,
+            upgrade_url: Some("https://sync.example.com/upgrade".into()),
+            entitlement: Some(EntitlementInfo {
+                state: EntitlementState::Expired,
+                sync_enabled: false,
+                provider: Some("polar".into()),
+                plan: None,
+                expires_at: None,
+                cancel_at_period_end: false,
+                can_start_trial: false,
+                trial_days: 14,
+                price_display: "$5/year".into(),
+                can_subscribe_polar: true,
+                can_manage_billing: false,
+            }),
+        });
+        manager.stash_pending_switch(server_url.into(), creds.clone());
+
+        // Simulate `rem sync logout` in CLI.
+        sign_out(&temp.collection, &store).unwrap();
+        let snap = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        assert!(!snap.signed_in);
+        assert_eq!(snap.email, None);
+        assert_eq!(snap.provider, None);
+        assert_eq!(snap.entitlement, None);
+        assert!(!snap.subscription_required);
+        assert_eq!(snap.upgrade_url, None);
+        assert_eq!(snap.last_error, None);
+        assert_eq!(snap.activity, SyncActivity::Idle);
+
+        // Stashed account switch is preserved across passive snapshots.
+        assert!(manager.take_pending_switch().is_some());
+
+        // Re-signing in via CLI afterwards is not wedged by prior Expired entitlement.
+        let fresh = StoredCredentials::OAuth {
+            account_id: "usr_cli".into(),
+            email: Some("alice@example.com".into()),
+            provider: "apple".into(),
+            access_token: "jwt-2".into(),
+            access_expires_at: 9_999_999,
+            refresh_token: "rt-2".into(),
+            device_id: None,
+        };
+        connect_collection(&temp.collection, &store, server_url, &fresh, 2_000, false).unwrap();
+        assert!(matches!(
+            manager.prepare_poke_reconcile(&temp.collection, &store, false),
+            PokeReconcileAction::Spawn { .. }
+        ));
+    }
+
+    #[test]
+    fn record_account_profile_clears_session_expired_error_even_for_expired_entitlement() {
+        use rem_sync::{EntitlementInfo, EntitlementState, MemoryCredentialStore};
+
+        let temp = TempTestCollection::open("profile-clears-reauth-error");
+        let store = MemoryCredentialStore::default();
+        let creds = StoredCredentials::OAuth {
+            account_id: "usr_exp".into(),
+            email: Some("exp@example.com".into()),
+            provider: "google".into(),
+            access_token: "jwt-1".into(),
+            access_expires_at: 999_999,
+            refresh_token: "rt-1".into(),
+            device_id: None,
+        };
+        connect_collection(
+            &temp.collection,
+            &store,
+            "https://sync.example.com",
+            &creds,
+            1_000,
+            false,
+        )
+        .unwrap();
+
+        let expired_profile = AccountProfile {
+            id: "usr_exp".into(),
+            email: Some("exp@example.com".into()),
+            providers: vec!["google".into()],
+            auth_method: "oauth".into(),
+            sync_enabled: false,
+            subscription_required: true,
+            subscription_status: None,
+            upgrade_url: None,
+            entitlement: Some(EntitlementInfo {
+                state: EntitlementState::Expired,
+                sync_enabled: false,
+                provider: Some("polar".into()),
+                plan: None,
+                expires_at: None,
+                cancel_at_period_end: false,
+                can_start_trial: false,
+                trial_days: 14,
+                price_display: "$5/year".into(),
+                can_subscribe_polar: true,
+                can_manage_billing: false,
+            }),
+        };
+
+        let manager = SyncManager::default();
+        manager.record_session_expired_with_store(
+            &temp.collection,
+            &store,
+            SESSION_EXPIRED_MESSAGE.to_owned(),
+        );
+        manager.record_account_profile(&expired_profile);
+        let snap = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        assert!(!snap.needs_reauth);
+        assert!(snap.subscription_required);
+        assert_eq!(snap.activity, SyncActivity::Idle);
+        assert_eq!(snap.last_error, None);
+
+        // When coming from a 402 subscription error (not needs_reauth), preserve the 402 message.
+        manager.record_subscription_required("Active subscription required.".into(), None);
+        manager.record_account_profile(&expired_profile);
+        let snap_402 = manager
+            .snapshot_with_store(&temp.collection, &store)
+            .unwrap();
+        assert_eq!(snap_402.activity, SyncActivity::Idle);
+        assert_eq!(
+            snap_402.last_error.as_deref(),
+            Some("Active subscription required.")
         );
     }
 }

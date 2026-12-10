@@ -98,23 +98,29 @@ fn inspect_cli_status(
 
     let mut installed_path: Option<PathBuf> = None;
     for candidate in candidate_install_paths(home, path_env) {
-        if candidate.exists() {
+        if candidate.is_file() {
             installed_path = Some(candidate);
             break;
         }
     }
 
-    let linked_to_bundled = match (&installed_path, &canonical_bundled) {
-        (Some(installed), Some(bundled)) => std::fs::canonicalize(installed)
-            .map(|resolved| &resolved == bundled)
-            .unwrap_or(false),
+    let canonical_installed = installed_path
+        .as_deref()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+
+    let linked_to_bundled = match (&canonical_installed, &canonical_bundled) {
+        (Some(resolved), Some(bundled)) => resolved == bundled,
         _ => false,
     };
 
     let managed_by_homebrew = installed_path
         .as_deref()
         .map(is_homebrew_path)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || canonical_installed
+            .as_deref()
+            .map(is_homebrew_path)
+            .unwrap_or(false);
 
     let on_path = installed_path
         .as_deref()
@@ -135,12 +141,16 @@ fn inspect_cli_status(
 #[cfg(unix)]
 fn install_symlink(bundled_path: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     std::fs::create_dir_all(dest_dir)
         .map_err(|err| format!("Could not create {}: {err}", dest_dir.display()))?;
 
     let target = dest_dir.join(cli_binary_name());
-    let tmp_link = dest_dir.join(format!(".rem-cli-link-{}.tmp", std::process::id()));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_link = dest_dir.join(format!(".rem-cli-link-{}-{seq}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp_link);
 
     symlink(bundled_path, &tmp_link)
@@ -245,6 +255,99 @@ mod tests {
 
         // Re-installing over an existing symlink succeeds cleanly.
         install_symlink(&bundled, &dest_dir).unwrap();
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_directory_named_rem_on_path_when_inspecting_cli_status() {
+        let root = std::env::temp_dir().join(format!("rem-cli-dir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir_on_path = root.join("projects");
+        let fake_rem_dir = dir_on_path.join(cli_binary_name());
+        let home_dir = root.join("home");
+        std::fs::create_dir_all(&fake_rem_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+
+        let bundled = root.join("bundled_rem");
+        std::fs::write(&bundled, b"cli").unwrap();
+
+        let path_env = OsString::from(&dir_on_path);
+        let status = inspect_cli_status(
+            Some(bundled),
+            Some(home_dir.as_path()),
+            Some(path_env.as_os_str()),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_ne!(
+            status.installed_path.as_deref(),
+            Some(fake_rem_dir.to_string_lossy().as_ref())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detects_homebrew_install_through_symlink_canonical_target() {
+        use std::os::unix::fs::symlink;
+
+        let brew_target = Path::new("/opt/homebrew/bin/brew");
+        if !brew_target.is_file() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rem-cli-brew-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin_dir = root.join("usr_local_bin");
+        let home_dir = root.join("home");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+
+        let link = bin_dir.join("rem");
+        symlink(brew_target, &link).unwrap();
+
+        let bundled = root.join("bundled_rem");
+        std::fs::write(&bundled, b"cli").unwrap();
+
+        let path_env = OsString::from(&bin_dir);
+        let status = inspect_cli_status(
+            Some(bundled),
+            Some(home_dir.as_path()),
+            Some(path_env.as_os_str()),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(status.managed_by_homebrew);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_install_symlink_calls_do_not_collide_on_temp_path() {
+        use std::sync::{Arc, Barrier};
+
+        let root = std::env::temp_dir().join(format!("rem-cli-race-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest_dir = root.join("bin");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let bundled = root.join("rem");
+        std::fs::write(&bundled, b"#!/bin/sh\n").unwrap();
+
+        for _ in 0..25 {
+            let barrier = Arc::new(Barrier::new(4));
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let b = Arc::clone(&barrier);
+                    let src = bundled.clone();
+                    let dst = dest_dir.clone();
+                    std::thread::spawn(move || {
+                        b.wait();
+                        install_symlink(&src, &dst)
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap().unwrap();
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

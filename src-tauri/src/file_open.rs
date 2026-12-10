@@ -64,8 +64,8 @@ impl OpenFileState {
     {
         let mut accepted = Vec::new();
         for arg in args {
-            if let Some(path) = parse_cli_arg_path_with_base(arg.as_ref(), base_dir) {
-                if let Some(item) = self.enqueue_path(path) {
+            if let Some(raw_path) = parse_cli_arg_raw(arg.as_ref()) {
+                if let Some(item) = self.enqueue_path_with_base(raw_path, base_dir) {
                     accepted.push(item);
                 }
             }
@@ -78,6 +78,14 @@ impl OpenFileState {
     /// Returns `Some((entry, should_emit))` where `should_emit` is `true` only once the
     /// frontend has signaled readiness (warm start) and `false` during cold start.
     pub fn enqueue_path(&self, path: PathBuf) -> Option<(OpenedApkgFile, bool)> {
+        self.enqueue_path_with_base(path, None)
+    }
+
+    fn enqueue_path_with_base(
+        &self,
+        path: PathBuf,
+        base_dir: Option<&Path>,
+    ) -> Option<(OpenedApkgFile, bool)> {
         if !is_supported_anki_package_path(&path) {
             return None;
         }
@@ -86,7 +94,7 @@ impl OpenFileState {
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
-        let path = absolutize_path(path, None);
+        let path = absolutize_path(path, base_dir);
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -170,6 +178,13 @@ impl OpenFileState {
             .get(id)
             .cloned()
             .ok_or_else(|| "Opened Anki package handle is no longer valid.".to_owned())?;
+        if guard
+            .in_flight
+            .iter()
+            .any(|active_id| guard.approved.get(active_id) == Some(&path))
+        {
+            return Err("Anki package import is already in progress.".to_owned());
+        }
         guard.in_flight.insert(id.to_owned());
         Ok(path)
     }
@@ -190,8 +205,14 @@ impl OpenFileState {
     }
 
     /// Removes a handled or cancelled file-open entry from pending and approved state.
+    ///
+    /// Ignores handles currently in flight so an active import cannot lose its lock or
+    /// allow a concurrent duplicate import of the same file.
     pub fn dismiss(&self, id: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.in_flight.contains(id) {
+            return;
+        }
         guard.pending.retain(|entry| entry.id != id);
         guard.approved.remove(id);
     }
@@ -246,12 +267,17 @@ fn absolutize_path(path: PathBuf, base_dir: Option<&Path>) -> PathBuf {
     std::fs::canonicalize(&resolved).unwrap_or(resolved)
 }
 
-pub fn parse_opened_url(url: &tauri::Url) -> Option<PathBuf> {
+fn parse_opened_url_raw(url: &tauri::Url) -> Option<PathBuf> {
     if url.scheme() != "file" {
         return None;
     }
     let path = url.to_file_path().ok()?;
-    is_supported_anki_package_path(&path).then(|| absolutize_path(path, None))
+    is_supported_anki_package_path(&path).then_some(path)
+}
+
+#[cfg(test)]
+pub fn parse_opened_url(url: &tauri::Url) -> Option<PathBuf> {
+    parse_opened_url_raw(url).map(|path| absolutize_path(path, None))
 }
 
 #[cfg(test)]
@@ -259,7 +285,12 @@ pub fn parse_cli_arg_path(arg: &OsStr) -> Option<PathBuf> {
     parse_cli_arg_path_with_base(arg, None)
 }
 
-pub fn parse_cli_arg_path_with_base(arg: &OsStr, base_dir: Option<&Path>) -> Option<PathBuf> {
+fn has_file_url_scheme(text: &str) -> bool {
+    text.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+}
+
+fn parse_cli_arg_raw(arg: &OsStr) -> Option<PathBuf> {
     if arg.is_empty() {
         return None;
     }
@@ -268,16 +299,21 @@ pub fn parse_cli_arg_path_with_base(arg: &OsStr, base_dir: Option<&Path>) -> Opt
         if trimmed.is_empty() {
             return None;
         }
-        if trimmed.starts_with("file://") {
+        if has_file_url_scheme(trimmed) {
             let url = tauri::Url::parse(trimmed).ok()?;
-            return parse_opened_url(&url);
+            return parse_opened_url_raw(&url);
         }
         if trimmed.starts_with('-') {
             return None;
         }
     }
     let path = PathBuf::from(arg);
-    is_supported_anki_package_path(&path).then(|| absolutize_path(path, base_dir))
+    is_supported_anki_package_path(&path).then_some(path)
+}
+
+#[cfg(test)]
+pub fn parse_cli_arg_path_with_base(arg: &OsStr, base_dir: Option<&Path>) -> Option<PathBuf> {
+    parse_cli_arg_raw(arg).map(|path| absolutize_path(path, base_dir))
 }
 
 fn read_apkg_file(path: &Path) -> Result<Vec<u8>, String> {
@@ -363,8 +399,8 @@ pub fn handle_opened_urls(app: &AppHandle, urls: Vec<tauri::Url>) {
     let state = app.state::<OpenFileState>();
     let mut emitted_any = false;
     for url in urls {
-        if let Some(path) = parse_opened_url(&url) {
-            if let Some((entry, should_emit)) = state.enqueue_path(path) {
+        if let Some(raw_path) = parse_opened_url_raw(&url) {
+            if let Some((entry, should_emit)) = state.enqueue_path(raw_path) {
                 if should_emit {
                     let _ = app.emit(OPEN_APKG_EVENT, &entry);
                     emitted_any = true;
@@ -681,6 +717,82 @@ mod tests {
                 "id": "open-apkg-1",
                 "fileName": "spanish.apkg",
             })
+        );
+    }
+
+    #[test]
+    fn dismiss_ignores_in_flight_handle_and_blocks_concurrent_double_import() {
+        let tmp = TempDir::new("dismiss-in-flight");
+        let path = tmp.path.join("japanese.apkg");
+        std::fs::write(&path, b"placeholder").unwrap();
+
+        let state = OpenFileState::default();
+        let (first, _) = state.enqueue_path(path.clone()).unwrap();
+        let _claimed = state.begin_import(&first.id).unwrap();
+
+        // Dismissing while import is in flight must not remove the handle or unlock concurrent imports.
+        state.dismiss(&first.id);
+        assert!(state.resolve_path(&first.id).is_ok());
+
+        let (reopened, _) = state.enqueue_path(path).unwrap();
+        assert_eq!(reopened.id, first.id);
+        assert!(state.begin_import(&reopened.id).is_err());
+
+        // Once aborted, dismiss works normally.
+        state.abort_import(&first.id);
+        state.dismiss(&first.id);
+        assert!(state.resolve_path(&first.id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_apkg_with_extensionless_target_is_accepted_and_preserves_symlink_name() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new("symlink-apkg");
+        let blob_target = tmp.path.join("a9f3e2_download_blob");
+        std::fs::write(&blob_target, b"placeholder").unwrap();
+        let canonical_target = std::fs::canonicalize(&blob_target).unwrap();
+
+        let link = tmp.path.join("Japanese Core.apkg");
+        symlink(&blob_target, &link).unwrap();
+
+        let state = OpenFileState::default();
+        let queued = state.ingest_cli_args([link.as_os_str()]);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].file_name, "Japanese Core.apkg");
+        assert_eq!(state.resolve_path(&queued[0].id).unwrap(), canonical_target);
+
+        // Symlinked file:// URL also preserves the symlink display name and deduplicates to the same handle.
+        let url = tauri::Url::from_file_path(&link).unwrap();
+        let raw_from_url = parse_opened_url_raw(&url).unwrap();
+        let (from_url, _) = state.enqueue_path(raw_from_url).unwrap();
+        assert_eq!(from_url.id, queued[0].id);
+        assert_eq!(from_url.file_name, "Japanese Core.apkg");
+    }
+
+    #[test]
+    fn cli_arg_parses_file_url_scheme_case_insensitively() {
+        assert_eq!(
+            parse_cli_arg_path_with_base(
+                OsStr::new("FILE:///tmp/My%20Deck.apkg"),
+                Some(Path::new("/work"))
+            ),
+            Some(PathBuf::from("/tmp/My Deck.apkg"))
+        );
+        assert_eq!(
+            parse_cli_arg_path_with_base(
+                OsStr::new("File:///tmp/backup.COLPKG"),
+                Some(Path::new("/work"))
+            ),
+            Some(PathBuf::from("/tmp/backup.COLPKG"))
+        );
+        assert_eq!(
+            parse_cli_arg_path_with_base(
+                OsStr::new("FILE:///tmp/notes.txt"),
+                Some(Path::new("/work"))
+            ),
+            None
         );
     }
 }
