@@ -108,10 +108,13 @@ impl StudyApp {
     ) -> Result<StudyControl, CollectionError> {
         match input {
             StudyInput::Quit => return Ok(StudyControl::Quit),
-            StudyInput::ScrollUp => self.scroll = self.scroll.saturating_sub(1),
+            StudyInput::ScrollUp => {
+                let limit = self.max_scroll.get();
+                self.scroll = self.scroll.min(limit).saturating_sub(1);
+            }
             StudyInput::ScrollDown => {
                 let limit = self.max_scroll.get();
-                self.scroll = self.scroll.saturating_add(1).min(limit);
+                self.scroll = self.scroll.min(limit).saturating_add(1).min(limit);
             }
             StudyInput::Reveal if self.view.current.is_some() && !self.view.revealed => {
                 self.view = self.session.reveal(now)?;
@@ -149,6 +152,9 @@ impl StudyApp {
                         self.view = view;
                         self.conflict_message = None;
                         self.status_message = Some("Last grade undone.".into());
+                        self.interval_base = None;
+                        self.scroll = 0;
+                        self.max_scroll.set(u16::MAX);
                     }
                     Err(CollectionError::Conflict { .. } | CollectionError::NotFound { .. }) => {
                         self.view = self.session.view();
@@ -159,9 +165,6 @@ impl StudyApp {
                     }
                     Err(other) => return Err(other),
                 }
-                self.interval_base = None;
-                self.scroll = 0;
-                self.max_scroll.set(u16::MAX);
             }
             StudyInput::Suspend if self.view.current.is_some() => {
                 match self.session.suspend_current(collection, now) {

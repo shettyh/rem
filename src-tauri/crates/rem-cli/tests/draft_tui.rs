@@ -266,3 +266,154 @@ fn draft_tui_handles_ambiguous_decks_preserves_edits_on_skip_and_keeps_draft_on_
         .unwrap()
         .contains("Target deck no longer exists"));
 }
+
+#[test]
+fn editor_roundtrip_preserves_back_markers_in_front_comma_tags_and_multiline_headers() {
+    // Front containing `--- BACK ---` bumps marker dashes instead of corrupting or cancelling.
+    let front_mid = "Question\n--- BACK ---\nPart 2";
+    let doc_mid = format_draft_for_editor("Rust", &[], front_mid, "Original answer");
+    assert!(doc_mid.contains("---- FRONT ----"), "{doc_mid}");
+    assert!(doc_mid.contains("---- BACK ----"), "{doc_mid}");
+    let parsed_mid = parse_draft_from_editor(&doc_mid).unwrap().unwrap();
+    assert_eq!(parsed_mid.front, front_mid);
+    assert_eq!(parsed_mid.back, "Original answer");
+
+    let front_leading = "--- BACK ---\n---- BACK ----\nStill front";
+    let doc_leading = format_draft_for_editor("Rust", &[], front_leading, "Back");
+    assert!(doc_leading.contains("----- FRONT -----"), "{doc_leading}");
+    let parsed_leading = parse_draft_from_editor(&doc_leading).unwrap().unwrap();
+    assert_eq!(parsed_leading.front, front_leading);
+    assert_eq!(parsed_leading.back, "Back");
+
+    // Tags with commas, backslashes, and newlines round-trip without splitting or header injection.
+    let tags = rem_core::normalize_user_tags([
+        "C, C++",
+        "path\\tag",
+        "line1\n--- FRONT ---\nline2",
+        "rust",
+    ]);
+    let deck = "Deck\nLine2";
+    let doc_special = format_draft_for_editor(deck, &tags, "Front", "Back");
+    let parsed_special = parse_draft_from_editor(&doc_special).unwrap().unwrap();
+    assert_eq!(parsed_special.deck.as_deref(), Some(deck));
+    assert_eq!(parsed_special.tags, tags);
+    assert_eq!(parsed_special.front, "Front");
+    assert_eq!(parsed_special.back, "Back");
+}
+
+#[test]
+fn editor_command_splitting_preserves_trailing_escaped_space_and_unicode_whitespace() {
+    use rem_cli::editor::split_editor_command;
+
+    assert_eq!(split_editor_command("vim\\ ").unwrap(), vec!["vim "]);
+    assert_eq!(
+        resolve_editor_command(Some("vim\\ "), None).unwrap(),
+        vec!["vim "]
+    );
+    assert_eq!(
+        split_editor_command("my\\ editor\\  --wait").unwrap(),
+        vec!["my editor ", "--wait"]
+    );
+    assert_eq!(
+        split_editor_command("/path/with\u{202F}space --wait").unwrap(),
+        vec!["/path/with\u{202F}space", "--wait"]
+    );
+    assert_eq!(
+        split_editor_command("/path/with\u{00A0}nbsp --wait").unwrap(),
+        vec!["/path/with\u{00A0}nbsp", "--wait"]
+    );
+    assert!(split_editor_command("vim\\").is_err());
+}
+
+#[test]
+fn draft_tui_scroll_up_after_resize_and_deck_name_colliding_with_another_deck_id() {
+    let temp = tempdir().unwrap();
+    let collection = Collection::open(temp.path().join("edge2.sqlite3")).unwrap();
+    let deck_a = collection.create_deck("Alpha", NOW - 100).unwrap();
+    // Deck B's name literally equals Deck A's ID.
+    let deck_b = collection.create_deck(&deck_a.id, NOW - 90).unwrap();
+
+    let long_front = (1..=30)
+        .map(|i| format!("Line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    collection
+        .propose_drafts(
+            &deck_b.id,
+            vec![NewDraftInput {
+                front: long_front,
+                back: "Answer\n\n".repeat(10),
+                tags: vec![],
+                rationale: None,
+                sources: vec![],
+            }],
+            ProposalMetadata::default(),
+            NOW - 50,
+            ProposalMode::Create,
+        )
+        .unwrap();
+
+    let mut app = DraftApp::start(&collection, None).unwrap();
+
+    // No-op editor round-trip must NOT move the draft from deck_b to deck_a.
+    let template = app.format_current_for_editor().unwrap();
+    assert!(
+        template.contains(&format!("deck: {}", deck_b.id)),
+        "{template}"
+    );
+    app.apply_editor_output(&template);
+    assert_eq!(app.current_edit().unwrap().deck_id, deck_b.id);
+
+    // ScrollUp after resizing taller must respond on the first keypress.
+    let _ = rendered(&app, 40, 8);
+    for _ in 0..100 {
+        app.handle(&collection, DraftInput::ScrollDown, NOW)
+            .unwrap();
+    }
+    let at_bottom_large = rendered(&app, 40, 13);
+    app.handle(&collection, DraftInput::ScrollUp, NOW + 1)
+        .unwrap();
+    let after_one_up = rendered(&app, 40, 13);
+    assert_ne!(
+        at_bottom_large, after_one_up,
+        "first ScrollUp after resizing taller must scroll immediately"
+    );
+
+    // Reveal resets max_scroll so programmatic ScrollDown before redraw is not dropped.
+    let short_front_collection = Collection::open(temp.path().join("reveal_scroll.sqlite3")).unwrap();
+    let d = short_front_collection.create_deck("D", NOW - 100).unwrap();
+    let tall_back = (1..=25)
+        .map(|i| format!("Ans {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    short_front_collection
+        .propose_drafts(
+            &d.id,
+            vec![NewDraftInput {
+                front: "Short Q".into(),
+                back: tall_back,
+                tags: vec![],
+                rationale: None,
+                sources: vec![],
+            }],
+            ProposalMetadata::default(),
+            NOW - 50,
+            ProposalMode::Create,
+        )
+        .unwrap();
+    let mut app2 = DraftApp::start(&short_front_collection, None).unwrap();
+    // Draw unrevealed short question -> sets max_scroll = 0.
+    let _ = rendered(&app2, 40, 14);
+    // Reveal then immediately ScrollDown before redrawing.
+    app2.handle(&short_front_collection, DraftInput::Reveal, NOW)
+        .unwrap();
+    app2.handle(&short_front_collection, DraftInput::ScrollDown, NOW + 1)
+        .unwrap();
+    app2.handle(&short_front_collection, DraftInput::ScrollDown, NOW + 2)
+        .unwrap();
+    let scrolled = rendered(&app2, 40, 14);
+    assert!(
+        !scrolled.contains("QUESTION (TRY BEFORE REVEAL)"),
+        "ScrollDown after Reveal should have scrolled past top:\n{scrolled}"
+    );
+}

@@ -363,3 +363,143 @@ fn image_occlusion_card_renders_graceful_fallback_without_raw_json() {
     assert!(after.contains("Pipeline stages reference"), "{after}");
     assert!(!after.contains("\"masks\""), "{after}");
 }
+
+#[test]
+fn failed_undo_while_revealed_preserves_interval_previews() {
+    let temp = tempdir().unwrap();
+    let collection = Collection::open(temp.path().join("undo_conflict.sqlite3")).unwrap();
+    let deck = collection.create_deck("Rust", NOW - 100).unwrap();
+    let mut settings = deck.settings.clone();
+    settings.learn_steps.clear();
+    collection
+        .update_deck(
+            &deck.id,
+            DeckPatch {
+                settings: Some(settings),
+                ..DeckPatch::default()
+            },
+            NOW - 90,
+        )
+        .unwrap();
+    let first = collection
+        .create_card(&deck.id, "Q1", "A1", vec![], NOW - 50)
+        .unwrap();
+    let _second = collection
+        .create_card(&deck.id, "Q2", "A2", vec![], NOW - 40)
+        .unwrap();
+
+    let mut app = StudyApp::start(
+        &collection,
+        StudyRequest::deck(deck.id),
+        StudyScope::Deck("Rust".into()),
+        NOW,
+    )
+    .unwrap();
+    app.handle(&collection, StudyInput::Reveal, NOW + 1)
+        .unwrap();
+    app.handle(&collection, StudyInput::Grade(Grade::Good), NOW + 2)
+        .unwrap();
+    // External edit makes undo of `first` fail with Conflict.
+    collection
+        .update_card(
+            &first.id,
+            CardPatch {
+                front: Some("Modified elsewhere".into()),
+                ..CardPatch::default()
+            },
+            NOW + 3,
+        )
+        .unwrap();
+    // Reveal `second`, then attempt Undo.
+    app.handle(&collection, StudyInput::Reveal, NOW + 4)
+        .unwrap();
+    let before = rendered(&app, 90, 14);
+    assert!(!before.contains("54y"), "{before}");
+
+    app.handle(&collection, StudyInput::Undo, NOW + 5).unwrap();
+    assert_eq!(
+        app.status_message(),
+        Some("Cannot undo: previous card was changed or deleted elsewhere.")
+    );
+    let after = rendered(&app, 90, 14);
+    assert!(after.contains("1 Again "), "{after}");
+    assert!(
+        !after.contains("54y") && !after.contains("53y") && !after.contains("55y"),
+        "failed undo must not reset interval_base to Unix epoch:\n{after}"
+    );
+}
+
+#[test]
+fn cjk_fullwidth_space_and_tab_scrolling_reaches_bottom_content() {
+    // Odd width + long CJK paragraph
+    let front_cjk = format!("{}\n\nEND_CJK", "日本語テストあいうえ".repeat(10));
+    let (_t1, col1, mut app1) = app_with_card(&front_cjk, "A");
+    let _ = rendered(&app1, 15, 12);
+    for _ in 0..200 {
+        app1.handle(&col1, StudyInput::ScrollDown, NOW).unwrap();
+    }
+    let bottom1 = rendered(&app1, 15, 12);
+    assert!(bottom1.contains("END_CJK"), "{bottom1}");
+
+    // Even width + full-width CJK space U+3000
+    let front_ws = format!("{}\n\nEND_U3000", "日\u{3000}".repeat(60));
+    let (_t2, col2, mut app2) = app_with_card(&front_ws, "A");
+    let _ = rendered(&app2, 20, 12);
+    for _ in 0..200 {
+        app2.handle(&col2, StudyInput::ScrollDown, NOW).unwrap();
+    }
+    let bottom2 = rendered(&app2, 20, 12);
+    assert!(bottom2.contains("END_U3000"), "{bottom2}");
+
+    // Tabs in code / text at width 6 ("a a\tbbbbbb" wraps to 3 rows, not 2)
+    let front_tab = format!("{}\n\nENDTAB", "a a\tbbbbbb\n\n".repeat(6));
+    let (_t3, col3, mut app3) = app_with_card(&front_tab, "A");
+    let _ = rendered(&app3, 6, 10);
+    for _ in 0..200 {
+        app3.handle(&col3, StudyInput::ScrollDown, NOW).unwrap();
+    }
+    let bottom3 = rendered(&app3, 6, 10);
+    assert!(bottom3.contains("ENDTAB"), "{bottom3}");
+}
+
+#[test]
+fn scroll_up_responds_immediately_after_resizing_taller() {
+    let front = (1..=30)
+        .map(|i| format!("Line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (_temp, collection, mut app) = app_with_card(&front, "Back");
+    let _ = rendered(&app, 40, 8);
+    for _ in 0..80 {
+        app.handle(&collection, StudyInput::ScrollDown, NOW)
+            .unwrap();
+    }
+    let at_bottom_large = rendered(&app, 40, 13);
+    app.handle(&collection, StudyInput::ScrollUp, NOW + 1)
+        .unwrap();
+    let after_one_up = rendered(&app, 40, 13);
+    assert_ne!(
+        at_bottom_large, after_one_up,
+        "first ScrollUp after resizing taller must scroll immediately"
+    );
+}
+
+#[test]
+fn markdown_preserves_angle_bracket_generics_and_suppresses_nested_image_alt_links() {
+    let (_t1, _c1, app1) = app_with_card("What is Pin<P> and Vec<String>?", "Prevents moving");
+    let frame1 = rendered(&app1, 80, 14);
+    assert!(
+        frame1.contains("What is Pin<P> and Vec<String>?"),
+        "{frame1}"
+    );
+
+    let (_t2, _c2, app2) = app_with_card(
+        "![see [ref](https://inner.example)](asset:1234) ![clip [x](asset:5678)](asset:9999)",
+        "Back",
+    );
+    let frame2 = rendered(&app2, 100, 14);
+    assert!(frame2.contains("[image/GIF: asset:1234]"), "{frame2}");
+    assert!(frame2.contains("[image/GIF: asset:9999]"), "{frame2}");
+    assert!(!frame2.contains("https://inner.example"), "{frame2}");
+    assert!(!frame2.contains("[]"), "{frame2}");
+}
