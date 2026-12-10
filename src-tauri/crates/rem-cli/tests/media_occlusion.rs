@@ -1504,13 +1504,7 @@ fn markdown_labels_strip_html_autolinks_and_backticks() {
     let img = write_fixture(&temp, "pic.png", PNG_A);
     let audio = write_fixture(&temp, "<user@evil.example>`clip.mp3", MP3_SAMPLE);
 
-    let med = run(rem(&db).args([
-        "media",
-        "add",
-        audio.to_str().unwrap(),
-        "--output",
-        "json",
-    ]));
+    let med = run(rem(&db).args(["media", "add", audio.to_str().unwrap(), "--output", "json"]));
     assert!(med.status.success());
     let audio_md = stdout_json(&med)["data"]["asset"]["markdown"]
         .as_str()
@@ -1564,9 +1558,11 @@ fn multi_block_occlusion_cards_and_audio_occlusion_validation_and_long_export_fo
     assert!(run(rem(&db).args(["media", "add", img.to_str().unwrap()]))
         .status
         .success());
-    assert!(run(rem(&db).args(["media", "add", audio.to_str().unwrap()]))
-        .status
-        .success());
+    assert!(
+        run(rem(&db).args(["media", "add", audio.to_str().unwrap()]))
+            .status
+            .success()
+    );
 
     // 1. Raw `rem-occlusion` referencing an audio asset is rejected by both `card add` and `draft add`
     let audio_occ = format!(

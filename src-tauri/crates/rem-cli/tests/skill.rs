@@ -317,12 +317,7 @@ fn skill_text_output_custom_paths_fallback_and_validation_errors() {
     let cwd = TempDir::new().unwrap();
     for bad_tilde in ["~alice", "~alice/skills"] {
         let tilde_err = run(rem_with_home(home.path()).current_dir(cwd.path()).args([
-            "skill",
-            "install",
-            "--target",
-            bad_tilde,
-            "--output",
-            "json",
+            "skill", "install", "--target", bad_tilde, "--output", "json",
         ]));
         assert_eq!(tilde_err.status.code(), Some(3), "target={bad_tilde}");
         let body = stdout_json(&tilde_err);

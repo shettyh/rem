@@ -328,7 +328,10 @@ fn sync_status_and_login_handle_env_token_consistently() {
         .env("REM_SYNC_TOKEN", "   ")
         .args(["sync", "login", "--output", "json"]));
     assert_eq!(blank_env_login.status.code(), Some(2));
-    assert_eq!(stdout_json(&blank_env_login)["error"]["code"], "usage_error");
+    assert_eq!(
+        stdout_json(&blank_env_login)["error"]["code"],
+        "usage_error"
+    );
 
     // Non-empty REM_SYNC_TOKEN is accepted by `sync login` without --token (reaches server verification).
     let server = LoopbackSyncServer::start(TEST_TOKEN);

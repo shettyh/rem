@@ -492,7 +492,8 @@ pub fn build_occlusion_from_json(
     };
     let validated = validate_occlusion_block(&block)?;
     let footer = input.footer.as_deref().unwrap_or("");
-    let (composed, canonical_block) = compose_single_occlusion_document(header, &validated, footer)?;
+    let (composed, canonical_block) =
+        compose_single_occlusion_document(header, &validated, footer)?;
     Ok((composed, canonical_block, asset))
 }
 
@@ -1020,7 +1021,8 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
         let header = args.header.unwrap_or(old_header);
         let footer = args.footer.unwrap_or(old_footer);
         let validated = validate_occlusion_block(&block)?;
-        let (composed, _canonical) = compose_single_occlusion_document(&header, &validated, &footer)?;
+        let (composed, _canonical) =
+            compose_single_occlusion_document(&header, &validated, &footer)?;
         composed
     } else if has_text_front_flags {
         if is_existing_occlusion_sibling

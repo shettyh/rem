@@ -46,8 +46,8 @@ pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
                 }
 
                 let word_found = non_whitespace_previous && is_whitespace;
-                let untrimmed_overflow = pending_line_empty
-                    && word_width + whitespace_width + symbol_width > max_width;
+                let untrimmed_overflow =
+                    pending_line_empty && word_width + whitespace_width + symbol_width > max_width;
 
                 if word_found || untrimmed_overflow {
                     if !pending_whitespace.is_empty() {
@@ -653,9 +653,15 @@ mod tests {
         assert_eq!(wrapped_line_count(&[Line::from("a        b")], 4), 3);
         // CJK at odd width cannot split 2-col glyphs across rows (6 chars at w=5 -> 3 rows, 10 chars -> 5 rows)
         assert_eq!(wrapped_line_count(&[Line::from("日本語テスト")], 5), 3);
-        assert_eq!(wrapped_line_count(&[Line::from("日本語テストあいうえ")], 5), 5);
+        assert_eq!(
+            wrapped_line_count(&[Line::from("日本語テストあいうえ")], 5),
+            5
+        );
         // Full-width CJK space U+3000 is 2 cols wide (not 1)
-        assert_eq!(wrapped_line_count(&[Line::from("日\u{3000}日\u{3000}")], 4), 2);
+        assert_eq!(
+            wrapped_line_count(&[Line::from("日\u{3000}日\u{3000}")], 4),
+            2
+        );
         // Tab is filtered by ratatui styled_graphemes so "a a\tbbbbbb" wraps like "a abbbbbb" (3 rows at w=6)
         assert_eq!(wrapped_line_count(&[Line::from("a a\tbbbbbb")], 6), 3);
         // Width 0 clamps to 1

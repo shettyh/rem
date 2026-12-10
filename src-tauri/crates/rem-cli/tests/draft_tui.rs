@@ -380,7 +380,8 @@ fn draft_tui_scroll_up_after_resize_and_deck_name_colliding_with_another_deck_id
     );
 
     // Reveal resets max_scroll so programmatic ScrollDown before redraw is not dropped.
-    let short_front_collection = Collection::open(temp.path().join("reveal_scroll.sqlite3")).unwrap();
+    let short_front_collection =
+        Collection::open(temp.path().join("reveal_scroll.sqlite3")).unwrap();
     let d = short_front_collection.create_deck("D", NOW - 100).unwrap();
     let tall_back = (1..=25)
         .map(|i| format!("Ans {i:02}"))
