@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3 (2026-12-10)
+
+## What's Changed
+* fix(rem-sync): resolve 15 verified auth, session, Keychain, OAuth, and poke bugs by @shettyh in https://github.com/shettyh/rem/pull/362
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.2...v1.5.3
+
 ## 1.5.2 (2026-12-09)
 
 ## What's Changed
