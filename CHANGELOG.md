@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.4 (2026-12-10)
+
+## What's Changed
+* fix(rem-core,rem-ffi): harden schema open TOCTOU, v7->v8 migration clamping, skills uninstall/dedup, and FFI study/stats by @shettyh in https://github.com/shettyh/rem/pull/364
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.3...v1.5.4
+
 ## 1.5.3 (2026-12-10)
 
 ## What's Changed
