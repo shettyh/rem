@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::scheduler::{build_fsrs_for_migration, migrate_card_scheduling_to_fsrs7};
 use crate::store::{bump_sync_revision, ensure_ancestor_decks_in_tx};
 use crate::sync_store::is_cloud_sync_enabled;
-use crate::{DeckSettings, FsrsState, Grade};
+use crate::{DeckSettings, FsrsState, Grade, MAX_VALID_TIMESTAMP_MS};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -116,14 +116,10 @@ impl Collection {
                     supported: CURRENT_SCHEMA_VERSION,
                 });
             }
-            if version == 0 {
-                initialize_schema(&mut connection)?;
-            } else if version < CURRENT_SCHEMA_VERSION {
-                migrate_schema(&mut connection)?;
-                ensure_fts_map_current(&mut connection)?;
-            } else {
-                ensure_fts_map_current(&mut connection)?;
+            if version < CURRENT_SCHEMA_VERSION {
+                ensure_schema_initialized_or_migrated(&mut connection)?;
             }
+            ensure_fts_map_current(&mut connection)?;
 
             connection.pragma_update(None, "foreign_keys", "ON")?;
             let journal_mode: String =
@@ -212,13 +208,30 @@ fn retry_on_busy<T>(
     }
 }
 
-fn initialize_schema(connection: &mut Connection) -> Result<(), rusqlite::Error> {
+fn ensure_schema_initialized_or_migrated(
+    connection: &mut Connection,
+) -> Result<(), CollectionError> {
     let transaction = write_transaction(connection)?;
     let version: u32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != 0 {
-        transaction.commit()?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(CollectionError::NewerSchema {
+            found: version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if version == 0 {
+        initialize_schema_in_tx(&transaction)?;
+    } else if version < CURRENT_SCHEMA_VERSION {
+        migrate_schema_in_tx(&transaction, version)?;
+        ensure_fts_map_in_tx(&transaction)?;
+    } else {
         return Ok(());
     }
+    transaction.commit()?;
+    Ok(())
+}
+
+fn initialize_schema_in_tx(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
     transaction.execute_batch(
         "
         CREATE TABLE metadata (
@@ -341,13 +354,14 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), rusqlite::Error>
         ",
     )?;
     transaction.execute_batch(CARDS_FTS_DDL)?;
-    seed_sync_meta(&transaction)?;
-    transaction.commit()
+    seed_sync_meta(transaction)?;
+    Ok(())
 }
 
-fn migrate_schema(connection: &mut Connection) -> Result<(), CollectionError> {
-    let transaction = write_transaction(connection)?;
-    let version: u32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+fn migrate_schema_in_tx(
+    transaction: &Transaction<'_>,
+    version: u32,
+) -> Result<(), CollectionError> {
     if version < 2 {
         transaction.execute_batch(
             "
@@ -402,18 +416,18 @@ fn migrate_schema(connection: &mut Connection) -> Result<(), CollectionError> {
             PRAGMA user_version = 3;
             ",
         )?;
-        seed_sync_meta(&transaction)?;
+        seed_sync_meta(transaction)?;
     }
     if version < 4 {
-        migrate_v3_to_v4_fsrs7(&transaction)?;
+        migrate_v3_to_v4_fsrs7(transaction)?;
         transaction.execute_batch("PRAGMA user_version = 4;")?;
     }
     if version < 5 {
-        migrate_v4_to_v5_provenance_and_fts(&transaction)?;
+        migrate_v4_to_v5_provenance_and_fts(transaction)?;
         transaction.execute_batch("PRAGMA user_version = 5;")?;
     }
     if version < 6 {
-        migrate_v5_to_v6_siblings_and_cloze(&transaction)?;
+        migrate_v5_to_v6_siblings_and_cloze(transaction)?;
         transaction.execute_batch("PRAGMA user_version = 6;")?;
     }
     if version < 7 {
@@ -427,20 +441,19 @@ fn migrate_schema(connection: &mut Connection) -> Result<(), CollectionError> {
         )?;
     }
     if version < 8 {
-        migrate_v7_to_v8_materialize_ancestor_decks(&transaction)?;
+        migrate_v7_to_v8_materialize_ancestor_decks(transaction)?;
         transaction.execute_batch("PRAGMA user_version = 8;")?;
     }
     if version < 9 {
         if version >= 5 {
-            rebuild_cards_fts(&transaction)?;
+            rebuild_cards_fts(transaction)?;
         }
         transaction.execute_batch("PRAGMA user_version = 9;")?;
     }
     if version < 10 {
-        migrate_v9_to_v10_deck_icon(&transaction)?;
+        migrate_v9_to_v10_deck_icon(transaction)?;
         transaction.execute_batch("PRAGMA user_version = 10;")?;
     }
-    transaction.commit()?;
     Ok(())
 }
 
@@ -485,7 +498,9 @@ fn migrate_v7_to_v8_materialize_ancestor_decks(
         return Ok(());
     }
     let cloud_enabled = is_cloud_sync_enabled(transaction)?;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = chrono::Utc::now()
+        .timestamp_millis()
+        .clamp(0, MAX_VALID_TIMESTAMP_MS);
     let mut created_any = false;
     for (name, created_at) in &existing {
         let inserted = ensure_ancestor_decks_in_tx(
@@ -497,7 +512,7 @@ fn migrate_v7_to_v8_materialize_ancestor_decks(
                     .copied()
                     .unwrap_or(*created_at)
                     .saturating_sub(1)
-                    .max(0)
+                    .clamp(0, MAX_VALID_TIMESTAMP_MS)
             },
             now,
             cloud_enabled,
@@ -625,18 +640,7 @@ fn rebuild_cards_fts(transaction: &Transaction<'_>) -> Result<(), rusqlite::Erro
     Ok(())
 }
 
-fn ensure_fts_map_current(connection: &mut Connection) -> Result<(), rusqlite::Error> {
-    let has_aux: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cards_fts_map')
-            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_log_tombstones')
-            AND EXISTS(SELECT 1 FROM pragma_table_info('cards') WHERE name = 'leech_hlc')",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_aux {
-        return Ok(());
-    }
-    let transaction = write_transaction(connection)?;
+fn ensure_fts_map_in_tx(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
     let has_leech_hlc: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cards') WHERE name = 'leech_hlc')",
         [],
@@ -652,7 +656,7 @@ fn ensure_fts_map_current(connection: &mut Connection) -> Result<(), rusqlite::E
         |row| row.get(0),
     )?;
     if !has_map {
-        rebuild_cards_fts(&transaction)?;
+        rebuild_cards_fts(transaction)?;
     } else {
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS review_log_tombstones (
@@ -661,7 +665,31 @@ fn ensure_fts_map_current(connection: &mut Connection) -> Result<(), rusqlite::E
             );",
         )?;
     }
-    transaction.commit()
+    Ok(())
+}
+
+fn ensure_fts_map_current(connection: &mut Connection) -> Result<(), CollectionError> {
+    let has_aux: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cards_fts_map')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_log_tombstones')
+            AND EXISTS(SELECT 1 FROM pragma_table_info('cards') WHERE name = 'leech_hlc')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_aux {
+        return Ok(());
+    }
+    let transaction = write_transaction(connection)?;
+    let version: u32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(CollectionError::NewerSchema {
+            found: version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    ensure_fts_map_in_tx(&transaction)?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn migrate_v4_to_v5_provenance_and_fts(
