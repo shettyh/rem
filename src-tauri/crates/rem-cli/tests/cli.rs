@@ -957,3 +957,17 @@ fn import_apkg_supports_dry_run_and_imports_cards_via_cli() {
     assert!(decks.iter().any(|d| d.name == "CS"));
     assert!(decks.iter().any(|d| d.name == "CS::Networking"));
 }
+
+#[test]
+fn blank_rem_database_path_env_is_rejected_instead_of_opening_ephemeral_db() {
+    for blank in ["", "   "] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rem"));
+        cmd.env("REM_DATABASE_PATH", blank)
+            .args(["deck", "create", "LostDeck", "--output", "json"]);
+        let out = run(&mut cmd);
+        assert_eq!(out.status.code(), Some(3), "blank={blank:?}");
+        let body = stdout_json(&out);
+        assert_eq!(body["command"], "deck.create");
+        assert_eq!(body["error"]["code"], "invalid_input");
+    }
+}

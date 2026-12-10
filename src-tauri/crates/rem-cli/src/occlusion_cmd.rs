@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use rem_core::{
     compose_occlusion_document, extract_asset_refs, has_image_occlusion, is_valid_asset_ref,
-    normalize_user_tags, parse_occlusion_blocks, strip_occlusion_markup, validate_occlusion_block,
-    Card, CardBatchOutcome, CardPatch, Collection, DraftProposalOutcome, DraftSource,
-    DuplicatePolicy, NewCardInput, NewDraftInput, OcclusionBlock, OcclusionMask, OcclusionMode,
-    OcclusionShapeType, ProposalMetadata, ProposalMode,
+    normalize_user_tags, parse_occlusion_blocks, sanitize_header_before_occlusion,
+    strip_occlusion_markup, validate_occlusion_block, Card, CardBatchOutcome, CardPatch,
+    Collection, DraftProposalOutcome, DraftSource, DuplicatePolicy, NewCardInput, NewDraftInput,
+    OcclusionBlock, OcclusionMask, OcclusionMode, OcclusionShapeType, ProposalMetadata,
+    ProposalMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -150,11 +151,70 @@ impl From<CliOcclusionMode> for OcclusionMode {
 }
 
 fn validate_no_nested_occlusion(markdown: &str, field: &str) -> Result<(), CliError> {
-    if has_image_occlusion(markdown) {
+    if has_image_occlusion(markdown)
+        || has_image_occlusion(&sanitize_header_before_occlusion(markdown.trim()))
+    {
         return Err(input_error(
             "invalid_input",
             format!("occlusion {field} must not contain a nested rem-occlusion block"),
         ));
+    }
+    Ok(())
+}
+
+fn compose_single_occlusion_document(
+    header: &str,
+    validated: &OcclusionBlock,
+    footer: &str,
+) -> Result<(String, OcclusionBlock), CliError> {
+    validate_no_nested_occlusion(header, "header")?;
+    validate_no_nested_occlusion(footer, "footer")?;
+    let composed = compose_occlusion_document(header, validated, footer).map_err(|error| {
+        input_error(
+            "invalid_input",
+            format!("failed to build occlusion block: {error}"),
+        )
+    })?;
+    let mut spans = parse_occlusion_blocks(&composed);
+    if spans.len() != 1 {
+        return Err(input_error(
+            "invalid_input",
+            "composed occlusion document must contain exactly one rem-occlusion block".into(),
+        ));
+    }
+    Ok((composed, spans.remove(0).block))
+}
+
+pub fn validate_occlusion_block_asset_mime(
+    collection: &Collection,
+    block: &OcclusionBlock,
+    pending_assets: &[PreparedMedia],
+) -> Result<(), CliError> {
+    let Some(hash) = block.image.trim().strip_prefix("asset:") else {
+        return Ok(());
+    };
+    if let Some(existing) = collection.get_asset_metadata(hash)? {
+        if !existing.mime.starts_with("image/") {
+            return Err(input_error(
+                "unsupported_media_type",
+                format!(
+                    "occlusion asset asset:{hash} has MIME '{}', expected image/*",
+                    existing.mime
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(pending) = pending_assets.iter().find(|asset| asset.hash == hash) {
+        if !pending.mime.starts_with("image/") {
+            return Err(input_error(
+                "unsupported_media_type",
+                format!(
+                    "occlusion asset asset:{hash} has MIME '{}', expected image/*",
+                    pending.mime
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -432,20 +492,8 @@ pub fn build_occlusion_from_json(
     };
     let validated = validate_occlusion_block(&block)?;
     let footer = input.footer.as_deref().unwrap_or("");
-    validate_no_nested_occlusion(header, "header")?;
-    validate_no_nested_occlusion(footer, "footer")?;
-    let composed = compose_occlusion_document(header, &validated, footer).map_err(|error| {
-        input_error(
-            "invalid_input",
-            format!("failed to build occlusion block: {error}"),
-        )
-    })?;
-    // Re-parse canonical block (so `alt` derived from header is reflected cleanly).
-    let canonical_block = parse_occlusion_blocks(&composed)
-        .into_iter()
-        .next()
-        .map(|span| span.block)
-        .unwrap_or(validated);
+    let (composed, canonical_block) =
+        compose_single_occlusion_document(header, &validated, footer)?;
     Ok((composed, canonical_block, asset))
 }
 
@@ -491,19 +539,7 @@ pub fn occlude_card(collection: &Collection, args: OccludeCardArgs) -> Result<()
     let validated = validate_occlusion_block(&raw_block)?;
     let header = args.header.as_deref().unwrap_or("");
     let footer = args.footer.as_deref().unwrap_or("");
-    validate_no_nested_occlusion(header, "header")?;
-    validate_no_nested_occlusion(footer, "footer")?;
-    let front = compose_occlusion_document(header, &validated, footer).map_err(|error| {
-        input_error(
-            "invalid_input",
-            format!("failed to build occlusion block: {error}"),
-        )
-    })?;
-    let canonical_block = parse_occlusion_blocks(&front)
-        .into_iter()
-        .next()
-        .map(|span| span.block)
-        .unwrap_or(validated);
+    let (front, canonical_block) = compose_single_occlusion_document(header, &validated, footer)?;
 
     validate_referenced_assets(collection, &front, &pending_hashes)?;
     validate_referenced_assets(collection, &back, &pending_hashes)?;
@@ -634,19 +670,7 @@ pub fn occlude_draft(collection: &Collection, args: OccludeDraftArgs) -> Result<
     let validated = validate_occlusion_block(&raw_block)?;
     let header = args.header.as_deref().unwrap_or("");
     let footer = args.footer.as_deref().unwrap_or("");
-    validate_no_nested_occlusion(header, "header")?;
-    validate_no_nested_occlusion(footer, "footer")?;
-    let front = compose_occlusion_document(header, &validated, footer).map_err(|error| {
-        input_error(
-            "invalid_input",
-            format!("failed to build occlusion block: {error}"),
-        )
-    })?;
-    let canonical_block = parse_occlusion_blocks(&front)
-        .into_iter()
-        .next()
-        .map(|span| span.block)
-        .unwrap_or(validated);
+    let (front, canonical_block) = compose_single_occlusion_document(header, &validated, footer)?;
 
     for locator in &args.sources {
         if locator.trim().is_empty() {
@@ -936,9 +960,11 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
         ));
     }
 
-    let is_existing_occlusion_sibling = has_image_occlusion(&existing.front)
+    let existing_occlusion_count = parse_occlusion_blocks(&existing.front).len();
+    let is_existing_occlusion_sibling = existing_occlusion_count > 0
         && existing.sibling_group_id.is_some()
         && existing.cloze_index.is_some();
+    let is_multi_block_occlusion = is_existing_occlusion_sibling && existing_occlusion_count > 1;
 
     let mut pending_assets = Vec::new();
     let mut pending_hashes = HashSet::new();
@@ -948,6 +974,12 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
             return Err(input_error(
                 "invalid_input",
                 "cannot apply occlusion update flags to a non-occlusion card; create an occlusion card with `rem card occlude`".into(),
+            ));
+        }
+        if is_multi_block_occlusion {
+            return Err(input_error(
+                "invalid_input",
+                "cannot apply structured occlusion flags to a card with multiple rem-occlusion blocks; update the full front with --front or --front-file instead".into(),
             ));
         }
         let (old_header, mut block, old_footer) = extract_occlusion_parts(&existing.front)
@@ -988,17 +1020,15 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
         }
         let header = args.header.unwrap_or(old_header);
         let footer = args.footer.unwrap_or(old_footer);
-        validate_no_nested_occlusion(&header, "header")?;
-        validate_no_nested_occlusion(&footer, "footer")?;
         let validated = validate_occlusion_block(&block)?;
-        compose_occlusion_document(&header, &validated, &footer).map_err(|error| {
-            input_error(
-                "invalid_input",
-                format!("failed to build occlusion block: {error}"),
-            )
-        })?
+        let (composed, _canonical) =
+            compose_single_occlusion_document(&header, &validated, &footer)?;
+        composed
     } else if has_text_front_flags {
-        if is_existing_occlusion_sibling && (args.front.is_some() || args.front_file.is_some()) {
+        if is_existing_occlusion_sibling
+            && !is_multi_block_occlusion
+            && (args.front.is_some() || args.front_file.is_some())
+        {
             return Err(input_error(
                 "invalid_input",
                 "cannot replace --front/--front-file directly on an Image Occlusion card; use --header, --footer, --image, --mode, --mask, --masks-json, or --alt instead".into(),
@@ -1016,11 +1046,24 @@ pub fn update_card(collection: &Collection, args: UpdateCardArgs) -> Result<(), 
             &mut pending_assets,
             &mut pending_hashes,
         )?;
-        if has_image_occlusion(&composed) && !is_existing_occlusion_sibling {
+        let composed_spans = parse_occlusion_blocks(&composed);
+        if !composed_spans.is_empty() && !is_existing_occlusion_sibling {
             return Err(input_error(
                 "invalid_input",
                 "cannot convert a non-occlusion card into an occlusion card via `rem card update`; create a new occlusion card with `rem card occlude`".into(),
             ));
+        }
+        if is_multi_block_occlusion {
+            if composed_spans.is_empty() {
+                return Err(input_error(
+                    "invalid_input",
+                    "updated front for a multi-block Image Occlusion card must contain at least one valid rem-occlusion block".into(),
+                ));
+            }
+            for span in &composed_spans {
+                validate_occlusion_block(&span.block)?;
+                validate_occlusion_block_asset_mime(collection, &span.block, &pending_assets)?;
+            }
         }
         composed
     } else {

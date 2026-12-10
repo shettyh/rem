@@ -1381,3 +1381,318 @@ fn adversarial_edge_cases_for_media_export_draft_atomicity_and_occlusion_updates
     assert_eq!(study_err.status.code(), Some(2));
     assert!(study_err.stdout.is_empty());
 }
+
+#[test]
+fn occlusion_header_unclosed_fence_injection_is_rejected_everywhere() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "FenceGuard", 1);
+    let img = write_fixture(&temp, "diag.png", PNG_A);
+    let hash = sha256_hex(PNG_A);
+
+    let unclosed_header = format!(
+        "```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash}\",\"mode\":\"hide-all\",\"masks\":[{{\"id\":9,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2,\"label\":\"INJECTED\"}}]}}"
+    );
+
+    // 1. `card occlude` rejects unclosed rem-occlusion fence in --header
+    let card_err = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "FenceGuard",
+        "--image",
+        img.to_str().unwrap(),
+        "--header",
+        &unclosed_header,
+        "--mask",
+        "1:rect:0.2,0.2,0.3,0.3:REAL",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(card_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&card_err)["error"]["code"], "invalid_input");
+    assert!(Collection::open(&db)
+        .unwrap()
+        .list_cards(&deck.id)
+        .unwrap()
+        .is_empty());
+
+    // 2. `draft occlude` rejects unclosed rem-occlusion fence in --header
+    let draft_err = run(rem(&db).args([
+        "draft",
+        "occlude",
+        "--deck",
+        "FenceGuard",
+        "--image",
+        img.to_str().unwrap(),
+        "--header",
+        &unclosed_header,
+        "--mask",
+        "1:rect:0.2,0.2,0.3,0.3:REAL",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(draft_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&draft_err)["error"]["code"], "invalid_input");
+    assert!(Collection::open(&db)
+        .unwrap()
+        .list_drafts()
+        .unwrap()
+        .is_empty());
+
+    // 3. `card add --input-json` occlusion item rejects unclosed rem-occlusion fence in front
+    let json_payload = json!({
+        "front": unclosed_header,
+        "occlusion": {
+            "image": img.to_str().unwrap(),
+            "masks": [{ "id": 1, "type": "rect", "x": 0.2, "y": 0.2, "w": 0.3, "h": 0.3 }]
+        }
+    })
+    .to_string();
+    let json_err = run_with_stdin(
+        rem(&db).args([
+            "card",
+            "add",
+            "--deck",
+            &deck.id,
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &json_payload,
+    );
+    assert_eq!(json_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&json_err)["error"]["code"], "invalid_input");
+
+    // 4. `card update --header` rejects unclosed rem-occlusion fence on an existing occlusion card
+    let created = run(rem(&db).args([
+        "card",
+        "occlude",
+        "--deck",
+        "FenceGuard",
+        "--image",
+        img.to_str().unwrap(),
+        "--mask",
+        "1:rect:0.2,0.2,0.3,0.3:REAL",
+        "--output",
+        "json",
+    ]));
+    assert!(created.status.success());
+    let cid = stdout_json(&created)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let upd_err = run(rem(&db).args([
+        "card",
+        "update",
+        &cid,
+        "--header",
+        &unclosed_header,
+        "--output",
+        "json",
+    ]));
+    assert_eq!(upd_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&upd_err)["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn markdown_labels_strip_html_autolinks_and_backticks() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "Labels", 1);
+    let img = write_fixture(&temp, "pic.png", PNG_A);
+    let audio = write_fixture(&temp, "<user@evil.example>`clip.mp3", MP3_SAMPLE);
+
+    let med = run(rem(&db).args(["media", "add", audio.to_str().unwrap(), "--output", "json"]));
+    assert!(med.status.success());
+    let audio_md = stdout_json(&med)["data"]["asset"]["markdown"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!audio_md.contains('<') && !audio_md.contains('>') && !audio_md.contains('`'));
+
+    let card_payload = json!({
+        "frontImages": [{
+            "path": img.to_str().unwrap(),
+            "alt": "<img src=x onerror=alert(1)> <https://evil.example> `code`"
+        }]
+    })
+    .to_string();
+    let added = run_with_stdin(
+        rem(&db).args([
+            "card",
+            "add",
+            "--deck",
+            &deck.id,
+            "--input-json",
+            "-",
+            "--output",
+            "json",
+        ]),
+        &card_payload,
+    );
+    assert!(added.status.success());
+    let cid = stdout_json(&added)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card = Collection::open(&db)
+        .unwrap()
+        .get_card(&cid)
+        .unwrap()
+        .unwrap();
+    assert!(!card.front.contains('<') && !card.front.contains('>') && !card.front.contains('`'));
+}
+
+#[test]
+fn multi_block_occlusion_cards_and_audio_occlusion_validation_and_long_export_force() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let deck = seed_deck(&db, "EdgeCases", 1);
+    let img = write_fixture(&temp, "a.png", PNG_A);
+    let audio = write_fixture(&temp, "clip.mp3", MP3_SAMPLE);
+    let hash_img = sha256_hex(PNG_A);
+    let hash_audio = sha256_hex(MP3_SAMPLE);
+
+    assert!(run(rem(&db).args(["media", "add", img.to_str().unwrap()]))
+        .status
+        .success());
+    assert!(
+        run(rem(&db).args(["media", "add", audio.to_str().unwrap()]))
+            .status
+            .success()
+    );
+
+    // 1. Raw `rem-occlusion` referencing an audio asset is rejected by both `card add` and `draft add`
+    let audio_occ = format!(
+        "```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash_audio}\",\"masks\":[{{\"id\":1,\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}}]}}\n```"
+    );
+    let card_audio_err = run(rem(&db).args([
+        "card", "add", "--deck", &deck.id, "--front", &audio_occ, "--output", "json",
+    ]));
+    assert_eq!(card_audio_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&card_audio_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    let draft_audio_err = run(rem(&db).args([
+        "draft", "add", "--deck", &deck.id, "--front", &audio_occ, "--output", "json",
+    ]));
+    assert_eq!(draft_audio_err.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&draft_audio_err)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    // 2. Multi-block occlusion card created by `card add` directs structured flags to `--front`
+    // and can be updated via `--front` (still validating blocks & image MIME).
+    let two_blocks = format!(
+        "```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash_img}\",\"masks\":[{{\"id\":1,\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}}]}}\n```\n\n```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash_img}\",\"masks\":[{{\"id\":2,\"x\":0.5,\"y\":0.5,\"w\":0.2,\"h\":0.2}}]}}\n```"
+    );
+    let added = run(rem(&db).args([
+        "card",
+        "add",
+        "--deck",
+        &deck.id,
+        "--front",
+        &two_blocks,
+        "--output",
+        "json",
+    ]));
+    assert!(added.status.success());
+    let cid = stdout_json(&added)["data"]["cards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let structured_err = run(rem(&db).args([
+        "card", "update", &cid, "--mode", "hide-one", "--output", "json",
+    ]));
+    assert_eq!(structured_err.status.code(), Some(3));
+    let structured_body = stdout_json(&structured_err);
+    assert_eq!(structured_body["error"]["code"], "invalid_input");
+    assert!(structured_body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--front"));
+
+    // Updating a multi-block occlusion card via `--front` with plain text (0 blocks) is rejected.
+    let wipe_err = run(rem(&db).args([
+        "card",
+        "update",
+        &cid,
+        "--front",
+        "Plain text only",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(wipe_err.status.code(), Some(3));
+    assert_eq!(stdout_json(&wipe_err)["error"]["code"], "invalid_input");
+
+    // Updating a multi-block occlusion card via `--front` with audio occlusion is rejected.
+    let bad_mime_upd = run(rem(&db).args([
+        "card", "update", &cid, "--front", &audio_occ, "--output", "json",
+    ]));
+    assert_eq!(bad_mime_upd.status.code(), Some(3));
+    assert_eq!(
+        stdout_json(&bad_mime_upd)["error"]["code"],
+        "unsupported_media_type"
+    );
+
+    // Updating a multi-block occlusion card via `--front` with valid blocks succeeds.
+    let updated_blocks = format!(
+        "```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash_img}\",\"mode\":\"hide-one\",\"masks\":[{{\"id\":1,\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}}]}}\n```\n\n```rem-occlusion\n{{\"v\":1,\"image\":\"asset:{hash_img}\",\"mode\":\"hide-one\",\"masks\":[{{\"id\":2,\"x\":0.5,\"y\":0.5,\"w\":0.2,\"h\":0.2}}]}}\n```"
+    );
+    let ok_upd = run(rem(&db).args([
+        "card",
+        "update",
+        &cid,
+        "--front",
+        &updated_blocks,
+        "--output",
+        "json",
+    ]));
+    assert!(
+        ok_upd.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_upd.stderr)
+    );
+    assert_eq!(
+        stdout_json(&ok_upd)["data"]["occlusionBlocks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 3. `media export --force` succeeds on valid filenames near NAME_MAX (245 bytes)
+    let long_dest = temp.path().join("a".repeat(245));
+    let first_exp = run(rem(&db).args([
+        "media",
+        "export",
+        &hash_img,
+        "--to",
+        long_dest.to_str().unwrap(),
+        "--output",
+        "json",
+    ]));
+    assert!(first_exp.status.success());
+    let force_exp = run(rem(&db).args([
+        "media",
+        "export",
+        &hash_img,
+        "--to",
+        long_dest.to_str().unwrap(),
+        "--force",
+        "--output",
+        "json",
+    ]));
+    assert!(
+        force_exp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&force_exp.stderr)
+    );
+    assert_eq!(fs::read(&long_dest).unwrap(), PNG_A);
+}

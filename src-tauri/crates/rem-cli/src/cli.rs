@@ -287,19 +287,10 @@ pub struct SyncLoginArgs {
     #[arg(long, default_value = DEFAULT_CLOUD_SERVER_URL)]
     pub server: String,
     /// OAuth provider to use in the browser.
-    #[arg(
-        long,
-        value_enum,
-        conflicts_with = "token",
-        required_unless_present = "token"
-    )]
+    #[arg(long, value_enum, conflicts_with = "token")]
     pub provider: Option<CliOAuthProvider>,
     /// Self-hosted / personal bearer token (or set REM_SYNC_TOKEN).
-    #[arg(
-        long,
-        conflicts_with = "provider",
-        required_unless_present = "provider"
-    )]
+    #[arg(long, conflicts_with = "provider")]
     pub token: Option<String>,
     /// Print the browser sign-in URL instead of automatically launching a browser.
     #[arg(long)]

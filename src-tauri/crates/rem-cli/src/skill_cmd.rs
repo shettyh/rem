@@ -53,14 +53,20 @@ fn looks_like_path(raw: &str) -> bool {
         || Path::new(raw).is_absolute()
 }
 
-fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
+fn expand_tilde(raw: &str, home: &Path) -> Result<PathBuf, CliError> {
     if raw == "~" {
-        return home.to_path_buf();
+        return Ok(home.to_path_buf());
     }
     if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        return home.join(rest);
+        return Ok(home.join(rest));
     }
-    PathBuf::from(raw)
+    if raw.starts_with('~') {
+        return Err(input_error(
+            "invalid_input",
+            format!("unsupported tilde target '{raw}'; only '~' and '~/...' are supported"),
+        ));
+    }
+    Ok(PathBuf::from(raw))
 }
 
 fn resolve_targets(
@@ -101,7 +107,7 @@ fn resolve_targets(
                     targets.push(target);
                 }
             } else if looks_like_path(trimmed) {
-                let path = expand_tilde(trimmed, &home);
+                let path = expand_tilde(trimmed, &home)?;
                 if !targets.iter().any(|t| t.skills_dir == path) {
                     targets.push(SkillInstallTarget {
                         id: "custom".into(),

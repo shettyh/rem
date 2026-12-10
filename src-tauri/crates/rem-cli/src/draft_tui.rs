@@ -168,7 +168,8 @@ impl DraftApp {
                     .values()
                     .filter(|candidate| candidate.as_str() == name.as_str())
                     .count()
-                    == 1 =>
+                    == 1
+                    && (!self.deck_names.contains_key(name.as_str()) || name == &edit.deck_id) =>
             {
                 name.as_str()
             }
@@ -211,6 +212,7 @@ impl DraftApp {
                 self.edit = Some(next_edit);
                 self.revealed = true;
                 self.scroll = 0;
+                self.max_scroll.set(u16::MAX);
                 self.status_message = Some("Draft updated in memory. Press a to accept.".into());
             }
             Ok(None) => {
@@ -248,15 +250,19 @@ impl DraftApp {
     ) -> Result<DraftControl, CollectionError> {
         match input {
             DraftInput::Quit => return Ok(DraftControl::Quit),
-            DraftInput::ScrollUp => self.scroll = self.scroll.saturating_sub(1),
+            DraftInput::ScrollUp => {
+                let limit = self.max_scroll.get();
+                self.scroll = self.scroll.min(limit).saturating_sub(1);
+            }
             DraftInput::ScrollDown => {
                 let limit = self.max_scroll.get();
-                self.scroll = self.scroll.saturating_add(1).min(limit);
+                self.scroll = self.scroll.min(limit).saturating_add(1).min(limit);
             }
             DraftInput::Reveal if self.current().is_some() && !self.revealed => {
                 self.revealed = true;
                 self.status_message = None;
                 self.scroll = 0;
+                self.max_scroll.set(u16::MAX);
             }
             DraftInput::Edit if self.current().is_some() => {
                 return Ok(DraftControl::EditInEditor);

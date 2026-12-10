@@ -7,6 +7,7 @@ use rem_sync::SyncError;
 use serde::Serialize;
 
 pub const OUTPUT_VERSION: u8 = 1;
+pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_INPUT: u8 = 3;
 pub const EXIT_DECK: u8 = 4;
 pub const EXIT_STORAGE: u8 = 5;
@@ -125,7 +126,14 @@ pub fn terminal_error(error: std::io::Error) -> CliError {
 
 pub fn database_path() -> Result<PathBuf, CollectionError> {
     match env::var_os("REM_DATABASE_PATH") {
-        Some(path) => Ok(PathBuf::from(path)),
+        Some(path) => {
+            if path.to_string_lossy().trim().is_empty() {
+                return Err(CollectionError::InvalidInput(
+                    "REM_DATABASE_PATH must not be blank".into(),
+                ));
+            }
+            Ok(PathBuf::from(path))
+        }
         None => default_database_path(),
     }
 }

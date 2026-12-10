@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -5,61 +7,102 @@ use ratatui::{
 };
 use rem_core::CardProvenance;
 
-/// Compute rendered line count matching ratatui's `Wrap { trim: false }` greedy word-wrapping
-/// (conservative upper bound so users can always scroll to the very bottom of long content).
+fn grapheme_cell_width(symbol: &str) -> usize {
+    if symbol.len() == 1 {
+        1
+    } else {
+        let base = Span::raw(symbol).width();
+        let sound_marks = symbol
+            .chars()
+            .filter(|c| matches!(*c, '\u{FF9E}' | '\u{FF9F}'))
+            .count();
+        base.saturating_add(sound_marks)
+    }
+}
+
+/// Compute rendered line count matching ratatui's `Wrap { trim: false }` (`WordWrapper`)
+/// using grapheme display widths so scrolling always reaches the very bottom of long content.
 pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
-    let w = width.max(1) as usize;
+    let max_width = width.max(1) as usize;
     lines
         .iter()
         .map(|line| {
-            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            if text.is_empty() {
-                return 1;
-            }
-            let mut rows = 1usize;
-            let mut col = 0usize;
-            let mut chars = text.chars().peekable();
-            while let Some(&ch) = chars.peek() {
-                if ch.is_whitespace() {
-                    let mut ws_width = 0usize;
-                    while let Some(&c) = chars.peek() {
-                        if !c.is_whitespace() {
-                            break;
-                        }
-                        chars.next();
-                        ws_width += 1;
+            let mut rows = 0usize;
+            let mut pending_line_empty = true;
+            let mut line_width = 0usize;
+            let mut word_width = 0usize;
+            let mut word_has_symbols = false;
+            let mut whitespace_width = 0usize;
+            let mut pending_whitespace: VecDeque<usize> = VecDeque::new();
+            let mut non_whitespace_previous = false;
+
+            for grapheme in line.styled_graphemes(Style::default()) {
+                let is_whitespace = grapheme.is_whitespace();
+                let symbol_width = grapheme_cell_width(grapheme.symbol);
+
+                // Match ratatui's WordWrapper: ignore symbols wider than the viewport width.
+                if symbol_width > max_width {
+                    continue;
+                }
+
+                let word_found = non_whitespace_previous && is_whitespace;
+                let untrimmed_overflow =
+                    pending_line_empty && word_width + whitespace_width + symbol_width > max_width;
+
+                if word_found || untrimmed_overflow {
+                    if !pending_whitespace.is_empty() {
+                        pending_line_empty = false;
+                        line_width += whitespace_width;
+                        pending_whitespace.clear();
+                        whitespace_width = 0;
                     }
-                    if col + ws_width <= w {
-                        col += ws_width;
-                    } else {
-                        let remaining = col + ws_width;
-                        rows += (remaining - 1) / w;
-                        col = ((remaining - 1) % w) + 1;
-                    }
-                } else {
-                    let mut word_width = 0usize;
-                    while let Some(&c) = chars.peek() {
-                        if c.is_whitespace() {
-                            break;
-                        }
-                        chars.next();
-                        // Treat wide/non-ASCII chars conservatively (up to 2 cols) so CJK/emoji
-                        // never undercount wrapped rows.
-                        word_width += if c.is_ascii() { 1 } else { 2 };
-                    }
-                    if col > 0 && col + word_width > w {
-                        rows += 1;
-                        col = 0;
-                    }
-                    if word_width <= w {
-                        col += word_width;
-                    } else {
-                        rows += (word_width - 1) / w;
-                        col = ((word_width - 1) % w) + 1;
+                    if word_has_symbols {
+                        pending_line_empty = false;
+                        line_width += word_width;
+                        word_has_symbols = false;
+                        word_width = 0;
                     }
                 }
+
+                let line_full = line_width >= max_width;
+                let pending_word_overflow =
+                    symbol_width > 0 && line_width + whitespace_width + word_width >= max_width;
+
+                if line_full || pending_word_overflow {
+                    let mut remaining_width = max_width.saturating_sub(line_width);
+                    rows += 1;
+                    pending_line_empty = true;
+                    line_width = 0;
+
+                    while let Some(&ws_w) = pending_whitespace.front() {
+                        if ws_w > remaining_width {
+                            break;
+                        }
+                        whitespace_width -= ws_w;
+                        remaining_width -= ws_w;
+                        pending_whitespace.pop_front();
+                    }
+
+                    if is_whitespace && pending_whitespace.is_empty() {
+                        continue;
+                    }
+                }
+
+                if is_whitespace {
+                    whitespace_width += symbol_width;
+                    pending_whitespace.push_back(symbol_width);
+                } else {
+                    word_width += symbol_width;
+                    word_has_symbols = true;
+                }
+
+                non_whitespace_previous = !is_whitespace;
             }
-            rows
+
+            if !pending_line_empty || !pending_whitespace.is_empty() || word_has_symbols {
+                rows += 1;
+            }
+            rows.max(1)
         })
         .sum()
 }
@@ -163,20 +206,38 @@ impl MarkdownRenderer {
                     self.text(&text);
                 }
             }
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Html(html) | Event::InlineHtml(html) => {
+                if self.image_depth == 0 {
+                    for (index, segment) in html.split('\n').enumerate() {
+                        if index > 0 {
+                            if self.in_table_cell {
+                                self.spans.push(Span::raw(" "));
+                            } else {
+                                self.finish_line();
+                            }
+                        }
+                        let segment = segment.strip_suffix('\r').unwrap_or(segment);
+                        if !segment.is_empty() {
+                            self.spans
+                                .push(Span::styled(segment.to_owned(), self.style));
+                        }
+                    }
+                }
+            }
             Event::Code(code) if self.image_depth == 0 => {
                 self.spans.push(Span::styled(
                     code.into_string(),
                     self.style.fg(Color::Yellow).add_modifier(Modifier::BOLD),
                 ));
             }
-            Event::SoftBreak | Event::HardBreak => {
+            Event::SoftBreak | Event::HardBreak if self.image_depth == 0 => {
                 if self.in_table_cell {
                     self.spans.push(Span::raw(" "));
                 } else {
                     self.finish_line();
                 }
             }
+            Event::SoftBreak | Event::HardBreak => {}
             Event::Rule => {
                 self.finish_line();
                 self.lines.push(Line::from(Span::styled(
@@ -206,7 +267,7 @@ impl MarkdownRenderer {
             Tag::Emphasis => self.push_style(self.style.add_modifier(Modifier::ITALIC)),
             Tag::Strong => self.push_style(self.style.add_modifier(Modifier::BOLD)),
             Tag::Strikethrough => self.push_style(self.style.add_modifier(Modifier::CROSSED_OUT)),
-            Tag::Link { dest_url, .. } => {
+            Tag::Link { dest_url, .. } if self.image_depth == 0 => {
                 let url = dest_url.into_string();
                 if url.starts_with("asset:") {
                     self.link = Some(url);
@@ -293,7 +354,7 @@ impl MarkdownRenderer {
                 }
             }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => self.pop_style(),
-            TagEnd::Link => {
+            TagEnd::Link if self.image_depth == 0 => {
                 if let Some(link) = self.link.take() {
                     if link.starts_with("asset:") {
                         self.spans.push(Span::styled("]", self.style));
@@ -583,11 +644,26 @@ mod tests {
         assert_eq!(wrapped_line_count(&[Line::from("hello world test")], 10), 2);
         // CJK chars counted conservatively at 2 cols each (6 chars = 12 cols > 10)
         assert_eq!(wrapped_line_count(&[Line::from("日本語テスト")], 10), 2);
-        // Whitespace wrapping with exact col carry-over:
-        // "a" (col 1) + 5 spaces -> row 2 col 2, then "b" fits on row 2
+        // Whitespace wrapping matching ratatui's WordWrapper { trim: false }:
+        // "a" (col 1) + 5 spaces -> row 1 "a" (drops 4th boundary space), row 2 " b"
         assert_eq!(wrapped_line_count(&[Line::from("a     b")], 4), 2);
-        // "a" (col 1) + 7 spaces -> row 2 col 4, then "b" carries over to row 3
-        assert_eq!(wrapped_line_count(&[Line::from("a       b")], 4), 3);
+        // "a" (col 1) + 7 spaces -> row 1 "a", row 2 "   b" (fits width 4)
+        assert_eq!(wrapped_line_count(&[Line::from("a       b")], 4), 2);
+        // "a" (col 1) + 8 spaces -> row 1 "a", row 2 "    ", row 3 "b"
+        assert_eq!(wrapped_line_count(&[Line::from("a        b")], 4), 3);
+        // CJK at odd width cannot split 2-col glyphs across rows (6 chars at w=5 -> 3 rows, 10 chars -> 5 rows)
+        assert_eq!(wrapped_line_count(&[Line::from("日本語テスト")], 5), 3);
+        assert_eq!(
+            wrapped_line_count(&[Line::from("日本語テストあいうえ")], 5),
+            5
+        );
+        // Full-width CJK space U+3000 is 2 cols wide (not 1)
+        assert_eq!(
+            wrapped_line_count(&[Line::from("日\u{3000}日\u{3000}")], 4),
+            2
+        );
+        // Tab is filtered by ratatui styled_graphemes so "a a\tbbbbbb" wraps like "a abbbbbb" (3 rows at w=6)
+        assert_eq!(wrapped_line_count(&[Line::from("a a\tbbbbbb")], 6), 3);
         // Width 0 clamps to 1
         assert_eq!(wrapped_line_count(&[Line::from("abc")], 0), 3);
         // Multi-span Line joins spans before measuring
@@ -636,6 +712,36 @@ mod tests {
                 "Source: docs/spec.md",
                 "Proposed by: claude",
             ]
+        );
+    }
+
+    #[test]
+    fn renders_inline_html_literally_and_suppresses_nested_links_and_breaks_in_images() {
+        assert_eq!(
+            lines_text(&markdown_lines("What is Pin<P> and Vec<String>?")),
+            vec!["What is Pin<P> and Vec<String>?"]
+        );
+        assert_eq!(
+            lines_text(&markdown_lines("<div>\nhello\n</div>\n")),
+            vec!["<div>", "hello", "</div>"]
+        );
+        assert_eq!(
+            lines_text(&markdown_lines(
+                "![see [ref](https://example.com)](asset:abc)"
+            )),
+            vec!["[image/GIF: asset:abc]"]
+        );
+        assert_eq!(
+            lines_text(&markdown_lines("![see [clip](asset:5678)](asset:1234)")),
+            vec!["[image/GIF: asset:1234]"]
+        );
+        assert_eq!(
+            lines_text(&markdown_lines("![line1\nline2](asset:abc) trailing")),
+            vec!["[image/GIF: asset:abc] trailing"]
+        );
+        assert_eq!(
+            lines_text(&markdown_lines("![alt <P>](asset:abc)")),
+            vec!["[image/GIF: asset:abc]"]
         );
     }
 }
