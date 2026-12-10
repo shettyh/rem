@@ -308,3 +308,42 @@ fn sync_status_and_run_work_in_text_and_json_modes() {
         ]
     );
 }
+
+#[test]
+fn sync_status_and_login_handle_env_token_consistently() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("rem.sqlite");
+
+    // Local-only unconfigured collection must NOT report signedIn=true just because REM_SYNC_TOKEN is set.
+    let local_status = run(rem_cmd(&db_path)
+        .env("REM_SYNC_TOKEN", TEST_TOKEN)
+        .args(["sync", "status", "--output", "json"]));
+    assert!(local_status.status.success());
+    let local_json = stdout_json(&local_status);
+    assert_eq!(local_json["data"]["mode"], "local");
+    assert_eq!(local_json["data"]["signedIn"], false);
+
+    // Blank REM_SYNC_TOKEN with neither --provider nor --token still fails with exit 2 (usage_error).
+    let blank_env_login = run(rem_cmd(&db_path)
+        .env("REM_SYNC_TOKEN", "   ")
+        .args(["sync", "login", "--output", "json"]));
+    assert_eq!(blank_env_login.status.code(), Some(2));
+    assert_eq!(stdout_json(&blank_env_login)["error"]["code"], "usage_error");
+
+    // Non-empty REM_SYNC_TOKEN is accepted by `sync login` without --token (reaches server verification).
+    let server = LoopbackSyncServer::start(TEST_TOKEN);
+    let env_login = run(rem_cmd(&db_path)
+        .env("REM_SYNC_TOKEN", "wrong-token")
+        .args([
+            "sync",
+            "login",
+            "--server",
+            &server.base_url,
+            "--output",
+            "json",
+        ]));
+    assert_eq!(env_login.status.code(), Some(6));
+    let env_err = stdout_json(&env_login);
+    assert_eq!(env_err["command"], "sync.login");
+    assert_eq!(env_err["error"]["code"], "sync_unauthorized");
+}

@@ -312,4 +312,21 @@ fn skill_text_output_custom_paths_fallback_and_validation_errors() {
         .as_str()
         .unwrap()
         .contains("target must not be empty"));
+
+    // Unsupported ~user tilde syntax is rejected instead of writing literal ./~user in CWD
+    let cwd = TempDir::new().unwrap();
+    for bad_tilde in ["~alice", "~alice/skills"] {
+        let tilde_err = run(rem_with_home(home.path()).current_dir(cwd.path()).args([
+            "skill",
+            "install",
+            "--target",
+            bad_tilde,
+            "--output",
+            "json",
+        ]));
+        assert_eq!(tilde_err.status.code(), Some(3), "target={bad_tilde}");
+        let body = stdout_json(&tilde_err);
+        assert_eq!(body["error"]["code"], "invalid_input");
+        assert!(!cwd.path().join("~alice").exists());
+    }
 }

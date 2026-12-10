@@ -545,3 +545,70 @@ fn deck_create_rejects_colon_boundary_nesting_and_reports_command_when_flags_pre
     assert_eq!(flag_first.status.code(), Some(2));
     assert_eq!(stdout_json(&flag_first)["command"], "deck.create");
 }
+
+#[test]
+fn deck_create_dry_run_matches_commit_under_legacy_unnormalized_parent() {
+    let temp = TempDir::new().unwrap();
+    let db = database(&temp);
+    let legacy = seed_deck(&db, "Placeholder", 1);
+
+    // 1. Legacy parent with empty '::' segments: both dry-run and commit reject with exit 3.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE decks SET name = ?1 WHERE id = ?2",
+            rusqlite::params!["A::::B", legacy.id],
+        )
+        .unwrap();
+    }
+    let dry_bad = run(rem(&db).args([
+        "deck",
+        "create",
+        "Child",
+        "--parent",
+        &legacy.id,
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    let real_bad = run(rem(&db).args([
+        "deck", "create", "Child", "--parent", &legacy.id, "--output", "json",
+    ]));
+    assert_eq!(dry_bad.status.code(), Some(3));
+    assert_eq!(real_bad.status.code(), Some(3));
+    assert_eq!(stdout_json(&dry_bad)["error"]["code"], "invalid_input");
+    assert_eq!(stdout_json(&real_bad)["error"]["code"], "invalid_input");
+
+    // 2. Legacy parent with surrounding whitespace: dry-run normalizes full_name and matches existing child.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE decks SET name = ?1 WHERE id = ?2",
+            rusqlite::params!["  Legacy  ", legacy.id],
+        )
+        .unwrap();
+    }
+    let existing_child = seed_deck(&db, "Legacy::Child", 2);
+    let dry_norm = run(rem(&db).args([
+        "deck",
+        "create",
+        "Child",
+        "--parent",
+        &legacy.id,
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    let real_norm = run(rem(&db).args([
+        "deck", "create", "Child", "--parent", &legacy.id, "--output", "json",
+    ]));
+    assert!(dry_norm.status.success());
+    assert!(real_norm.status.success());
+    let dry_json = stdout_json(&dry_norm);
+    let real_json = stdout_json(&real_norm);
+    assert_eq!(dry_json["data"]["status"], "existing");
+    assert_eq!(real_json["data"]["status"], "existing");
+    assert_eq!(dry_json["data"]["deck"]["id"], existing_child.id);
+    assert_eq!(dry_json["data"]["deck"]["name"], "Legacy::Child");
+    assert_eq!(real_json["data"]["deck"]["name"], "Legacy::Child");
+}

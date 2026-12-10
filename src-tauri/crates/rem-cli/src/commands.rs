@@ -18,7 +18,9 @@ use crate::media_cmd::{
     default_alt_from_path, image_markdown, read_and_prepare_media, to_new_asset_inputs,
     validate_referenced_assets, PreparedMedia,
 };
-use crate::occlusion_cmd::{build_occlusion_from_json, JsonOcclusionInput};
+use crate::occlusion_cmd::{
+    build_occlusion_from_json, validate_occlusion_block_asset_mime, JsonOcclusionInput,
+};
 use crate::output::{
     input_error, now_millis, resolve_deck, write_json, CliError, DeckSummary, Success, EXIT_INPUT,
     OUTPUT_VERSION,
@@ -206,6 +208,7 @@ pub fn add_card(collection: &Collection, args: AddCardArgs) -> Result<(), CliErr
         }
         for span in parse_occlusion_blocks(&input.front) {
             validate_occlusion_block(&span.block)?;
+            validate_occlusion_block_asset_mime(collection, &span.block, &pending_assets)?;
         }
         validate_referenced_assets(collection, &input.front, &pending_hashes)?;
         validate_referenced_assets(collection, &input.back, &pending_hashes)?;
@@ -361,6 +364,7 @@ pub fn add_draft(collection: &Collection, args: AddDraftArgs) -> Result<(), CliE
         }
         for span in parse_occlusion_blocks(&input.front) {
             validate_occlusion_block(&span.block)?;
+            validate_occlusion_block_asset_mime(collection, &span.block, &pending_assets)?;
         }
         for source in &input.sources {
             if source.locator.trim().is_empty() {

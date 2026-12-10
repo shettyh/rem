@@ -10,7 +10,7 @@ use rem_sync::{
 use serde::Serialize;
 
 use crate::cli::{OutputFormat, SyncLoginArgs};
-use crate::output::{input_error, now_millis, write_json, CliError, Success, OUTPUT_VERSION};
+use crate::output::{now_millis, write_json, CliError, Success, EXIT_USAGE, OUTPUT_VERSION};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,8 +73,8 @@ struct SyncLogoutData {
 
 fn format_entitlement_summary(ent: &EntitlementInfo, now_ms: i64) -> String {
     let days_left = ent.expires_at.map(|exp| {
-        let remaining_ms = (exp - now_ms).max(0);
-        ((remaining_ms + 86_400_000 - 1) / 86_400_000).max(1)
+        let remaining_ms = exp.saturating_sub(now_ms).max(0) as u64;
+        remaining_ms.div_ceil(86_400_000).max(1)
     });
     match ent.state {
         EntitlementState::SelfHosted => "Self-hosted".to_owned(),
@@ -95,8 +95,10 @@ pub fn show_sync_status(collection: &Collection, output: OutputFormat) -> Result
     let has_env_token = env::var("REM_SYNC_TOKEN")
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false);
+    let is_cloud_bound = state.mode == SyncMode::Cloud && state.server_url.is_some();
+    let use_env_token = has_env_token && is_cloud_bound;
     let store = KeyringCredentialStore;
-    let stored = if has_env_token {
+    let stored = if use_env_token {
         None
     } else {
         match (&state.server_url, &state.account_id) {
@@ -122,7 +124,7 @@ pub fn show_sync_status(collection: &Collection, output: OutputFormat) -> Result
         account_id: state.account_id,
         email: stored.as_ref().and_then(|c| c.email().map(str::to_owned)),
         provider: stored.as_ref().map(|c| c.provider().to_owned()),
-        signed_in: has_env_token || stored.is_some(),
+        signed_in: use_env_token || stored.is_some(),
         device_id: state.device_id,
         last_seq: state.last_seq,
         pending_outbox,
@@ -211,11 +213,24 @@ pub fn sync_login(collection: &Collection, args: SyncLoginArgs) -> Result<(), Cl
                 Ok(())
             },
         )?
+    } else if let Ok(env_token) = env::var("REM_SYNC_TOKEN") {
+        let trimmed = env_token.trim();
+        if trimmed.is_empty() {
+            return Err(CliError {
+                code: "usage_error",
+                message: "provide either --provider or --token (or set REM_SYNC_TOKEN)".into(),
+                candidates: vec![],
+                exit_code: EXIT_USAGE,
+            });
+        }
+        verify_dev_token(&args.server, trimmed)?
     } else {
-        return Err(input_error(
-            "invalid_input",
-            "provide either --provider or --token".into(),
-        ));
+        return Err(CliError {
+            code: "usage_error",
+            message: "provide either --provider or --token (or set REM_SYNC_TOKEN)".into(),
+            candidates: vec![],
+            exit_code: EXIT_USAGE,
+        });
     };
 
     let store = KeyringCredentialStore;
@@ -332,5 +347,33 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn format_entitlement_summary_handles_extreme_timestamps_without_overflow() {
+        let trial = |expires_at| EntitlementInfo {
+            state: EntitlementState::Trialing,
+            sync_enabled: true,
+            provider: None,
+            plan: None,
+            expires_at,
+            cancel_at_period_end: false,
+            can_start_trial: false,
+            trial_days: 30,
+            price_display: String::new(),
+            can_subscribe_polar: false,
+            can_manage_billing: false,
+        };
+        let max_summary = format_entitlement_summary(&trial(Some(i64::MAX)), 0);
+        assert_eq!(
+            max_summary,
+            format!("Trial ({}d left)", (i64::MAX as u64).div_ceil(86_400_000))
+        );
+        assert_eq!(
+            format_entitlement_summary(&trial(Some(i64::MIN)), 1_700_000_000_000),
+            "Trial (1d left)"
+        );
+        let span_summary = format_entitlement_summary(&trial(Some(i64::MAX)), i64::MIN);
+        assert!(span_summary.starts_with("Trial (") && !span_summary.contains("(1d left)"));
     }
 }

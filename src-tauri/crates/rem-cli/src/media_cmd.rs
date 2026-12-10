@@ -255,7 +255,7 @@ pub fn default_alt_from_path(path: &Path) -> String {
 pub fn sanitize_markdown_label(raw: &str) -> String {
     raw.chars()
         .map(|c| match c {
-            '[' | ']' | '(' | ')' | '\\' | '\r' | '\n' => ' ',
+            '[' | ']' | '(' | ')' | '\\' | '<' | '>' | '`' | '\r' | '\n' => ' ',
             other => other,
         })
         .collect::<String>()
@@ -443,10 +443,19 @@ static TEMP_EXPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_sibling_temp_path(dest: &Path) -> PathBuf {
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
-    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
     let pid = std::process::id();
     let seq = TEMP_EXPORT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.rem-tmp-{pid}-{seq}");
+    let suffix = format!(".rem-tmp-{pid}-{seq}");
+    let raw_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    // Bound temp filename length well below POSIX NAME_MAX (255 bytes) so --force overwrites
+    // succeed even when the destination filename is near 255 bytes.
+    let max_prefix = 200usize.saturating_sub(suffix.len());
+    let mut end = raw_name.len().min(max_prefix);
+    while end > 0 && !raw_name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = if end == 0 { "asset" } else { &raw_name[..end] };
+    let tmp_name = format!(".{prefix}{suffix}");
     match parent {
         Some(dir) => dir.join(tmp_name),
         None => PathBuf::from(tmp_name),

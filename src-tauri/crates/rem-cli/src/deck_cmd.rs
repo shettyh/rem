@@ -58,6 +58,7 @@ pub fn create_deck(collection: &Collection, args: CreateDeckArgs) -> Result<(), 
         }
         None => normalized_name,
     };
+    let full_name = normalize_deck_name(&full_name)?;
 
     if args.dry_run {
         let existing_decks = collection.list_decks()?;
