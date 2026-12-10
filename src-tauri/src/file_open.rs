@@ -77,6 +77,7 @@ impl OpenFileState {
     ///
     /// Returns `Some((entry, should_emit))` where `should_emit` is `true` only once the
     /// frontend has signaled readiness (warm start) and `false` during cold start.
+    #[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android"))]
     pub fn enqueue_path(&self, path: PathBuf) -> Option<(OpenedApkgFile, bool)> {
         self.enqueue_path_with_base(path, None)
     }
