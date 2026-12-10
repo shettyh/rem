@@ -725,25 +725,32 @@ impl RemClient {
 #[uniffi::export]
 impl RemStudySession {
     pub fn current_view(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        Ok(self.map_view(session.view(), now_ms))
+        let view = {
+            let session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.view()
+        };
+        Ok(self.map_view(view, now_ms))
     }
 
     pub fn reveal(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let view = session.reveal(now_ms)?;
+        let view = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.reveal(now_ms)?
+        };
         Ok(self.map_view(view, now_ms))
     }
 
     pub fn grade(&self, grade: GradeDto, now_ms: i64) -> Result<StudyGradeOutcomeDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let outcome = session.grade(&self.collection, grade.into(), now_ms)?;
+        let outcome = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.grade(&self.collection, grade.into(), now_ms)?
+        };
         match outcome {
             StudyGradeOutcome::Graded { view } => Ok(StudyGradeOutcomeDto {
                 conflict_card_id: None,
@@ -757,34 +764,42 @@ impl RemStudySession {
     }
 
     pub fn undo_last_grade(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let view = session.undo_last_grade(&self.collection, now_ms)?;
+        let view = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.undo_last_grade(&self.collection, now_ms)?
+        };
         Ok(self.map_view(view, now_ms))
     }
 
     pub fn suspend_current(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let view = session.suspend_current(&self.collection, now_ms)?;
+        let view = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.suspend_current(&self.collection, now_ms)?
+        };
         Ok(self.map_view(view, now_ms))
     }
 
     pub fn advance_preview(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let view = session.advance_preview(now_ms)?;
+        let view = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.advance_preview(now_ms)?
+        };
         Ok(self.map_view(view, now_ms))
     }
 
     pub fn reload_current(&self, now_ms: i64) -> Result<StudyViewDto, RemFfiError> {
-        let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
-            message: "study session lock poisoned".into(),
-        })?;
-        let view = session.reload_current(&self.collection, now_ms)?;
+        let view = {
+            let mut session = self.session.lock().map_err(|_| RemFfiError::Storage {
+                message: "study session lock poisoned".into(),
+            })?;
+            session.reload_current(&self.collection, now_ms)?
+        };
         Ok(self.map_view(view, now_ms))
     }
 }
@@ -794,7 +809,7 @@ impl RemStudySession {
         let deck_name = view
             .current
             .as_ref()
-            .and_then(|card| self.deck_names.get(&card.deck_id).cloned());
+            .and_then(|card| self.resolve_deck_name(&card.deck_id));
         let intervals = view
             .next_states
             .as_ref()
@@ -811,6 +826,15 @@ impl RemStudySession {
             show_timer: view.show_timer,
             leech_notice: view.notice.map(Into::into),
         }
+    }
+
+    fn resolve_deck_name(&self, deck_id: &str) -> Option<String> {
+        self.collection
+            .get_deck(deck_id)
+            .ok()
+            .flatten()
+            .map(|deck| deck.name)
+            .or_else(|| self.deck_names.get(deck_id).cloned())
     }
 }
 
@@ -894,7 +918,7 @@ fn has_delayed_review(histories: &[FsrsReviewHistory]) -> bool {
         history
             .reviews
             .windows(2)
-            .any(|pair| pair[1].reviewed_at - pair[0].reviewed_at >= MS_PER_DAY)
+            .any(|pair| pair[1].reviewed_at.saturating_sub(pair[0].reviewed_at) >= MS_PER_DAY)
     })
 }
 
@@ -2276,6 +2300,195 @@ mod tests {
         assert_eq!(
             client.get_deck(deck.id.clone()).unwrap().unwrap().icon,
             None
+        );
+    }
+
+    #[test]
+    fn ffi_format_intervals_extreme_now_ms_does_not_overflow_or_poison_mutex() {
+        let (_dir, client) = open_test_client();
+        let card_now = -1_000_000_000_000_i64;
+        let deck = client
+            .create_deck("Overflow".into(), None, None, card_now)
+            .unwrap();
+        client
+            .create_card(deck.id.clone(), "Q".into(), "A".into(), vec![], card_now)
+            .unwrap();
+
+        let session = client.start_study(Some(deck.id), card_now).unwrap();
+        session.reveal(card_now).unwrap();
+
+        // Subtracting i64::MAX from negative `due` must saturate rather than panic or wrap.
+        let view_max = session.current_view(i64::MAX).unwrap();
+        let intervals_max = view_max.intervals.expect("revealed card has intervals");
+        assert_eq!(intervals_max.again, "1s");
+        assert_eq!(intervals_max.hard, "1s");
+        assert_eq!(intervals_max.good, "1s");
+        assert_eq!(intervals_max.easy, "1s");
+
+        // Second reveal with extreme timestamps must also succeed without overflowing.
+        let reveal_max = session.reveal(i64::MAX).unwrap();
+        assert_eq!(reveal_max.intervals.unwrap().again, "1s");
+
+        let view_min = session.current_view(i64::MIN).unwrap();
+        assert!(view_min.intervals.unwrap().again.ends_with('y'));
+
+        // Follow-up normal call verifies the session mutex was never poisoned.
+        let normal = session.current_view(card_now).unwrap();
+        assert!(normal.revealed);
+        assert!(normal.intervals.is_some());
+    }
+
+    #[test]
+    fn ffi_fsrs_status_and_optimize_handle_wide_reviewed_at_deltas() {
+        let (_dir, client) = open_test_client();
+        let deck = client
+            .create_deck("WideReviews".into(), None, None, 1_000)
+            .unwrap();
+        let card = client
+            .create_card(deck.id.clone(), "Q".into(), "A".into(), vec![], 1_000)
+            .unwrap();
+
+        for reviewed_at in [
+            -5_000_000_000_000_000_000_i64,
+            5_000_000_000_000_000_000_i64,
+        ] {
+            client
+                .collection
+                .commit_review(rem_core::ReviewCommit {
+                    card_id: card.id.clone(),
+                    deck_id: deck.id.clone(),
+                    patch: CardPatch::default(),
+                    reviewed_at,
+                    fsrs_grade: Some(Grade::Good),
+                    daily: None,
+                })
+                .unwrap();
+        }
+
+        let status = client.get_deck_fsrs_status(deck.id.clone()).unwrap();
+        assert_eq!(status.review_count, 2);
+        assert!(status.can_optimize);
+
+        let optimized = client
+            .optimize_deck_fsrs(deck.id.clone(), 1_764_000_000_000)
+            .unwrap();
+        assert!(optimized.settings.has_personalized_weights);
+    }
+
+    #[test]
+    fn ffi_grade_intervals_use_canonical_unit_boundaries() {
+        let (_dir, client) = open_test_client();
+        let now = 1_764_000_000_000_i64;
+
+        let make_hard_label = |name: &str, learn_step: &str| -> String {
+            let deck = client.create_deck(name.into(), None, None, now).unwrap();
+            let patch = DeckSettingsPatchDto {
+                new_per_day: 20,
+                max_reviews: 200,
+                learn_steps: learn_step.into(),
+                insertion_order: InsertionOrderDto::Sequential,
+                relearn_steps: "10m".into(),
+                minimum_interval: 1,
+                leech_threshold: 8,
+                leech_action: LeechActionDto::Tag,
+                bury_related: false,
+                show_timer: false,
+                desired_retention: 0.9,
+                maximum_interval: 36_500,
+            };
+            client
+                .update_deck(deck.id.clone(), None, None, None, Some(patch), now + 1)
+                .unwrap();
+            client
+                .create_card(deck.id.clone(), "Q".into(), "A".into(), vec![], now + 2)
+                .unwrap();
+            let session = client.start_study(Some(deck.id), now + 3).unwrap();
+            let view = session.reveal(now + 4).unwrap();
+            view.intervals.unwrap().hard
+        };
+
+        // Single step 2380s -> Hard delay = 1.5 * 2380s = 3570s (59.5m) -> "1h", not "60m".
+        assert_eq!(make_hard_label("Step60m", "2380s"), "1h");
+        // Single step 56400s -> Hard delay = 1.5 * 56400s = 84600s (23.5h) -> "1d", not "24h".
+        assert_eq!(make_hard_label("Step24h", "56400s"), "1d");
+    }
+
+    #[test]
+    fn ffi_study_session_refreshes_deck_name_after_rename_and_falls_back_on_delete() {
+        let (_dir, client) = open_test_client();
+        let now = 1_764_000_000_000_i64;
+
+        let parent = client
+            .create_deck("Parent".into(), None, None, now)
+            .unwrap();
+        let child = client
+            .create_deck("Parent::Child".into(), None, None, now + 1)
+            .unwrap();
+        client
+            .create_card(child.id.clone(), "Q1".into(), "A1".into(), vec![], now + 2)
+            .unwrap();
+        client
+            .create_card(child.id.clone(), "Q2".into(), "A2".into(), vec![], now + 3)
+            .unwrap();
+
+        let session = client
+            .start_study(Some(child.id.clone()), now + 10)
+            .unwrap();
+        assert_eq!(
+            session.current_view(now + 10).unwrap().deck_name.as_deref(),
+            Some("Parent::Child")
+        );
+
+        // Direct rename is reflected immediately on current_view, reload_current, reveal, and grade.
+        client
+            .update_deck(
+                child.id.clone(),
+                Some("Parent::RenamedChild".into()),
+                None,
+                None,
+                None,
+                now + 20,
+            )
+            .unwrap();
+        assert_eq!(
+            session.current_view(now + 25).unwrap().deck_name.as_deref(),
+            Some("Parent::RenamedChild")
+        );
+        assert_eq!(
+            session
+                .reload_current(now + 30)
+                .unwrap()
+                .deck_name
+                .as_deref(),
+            Some("Parent::RenamedChild")
+        );
+
+        // Cascading ancestor rename is also reflected on reveal and subsequent cards after grade.
+        client
+            .update_deck(
+                parent.id,
+                Some("RenamedParent".into()),
+                None,
+                None,
+                None,
+                now + 35,
+            )
+            .unwrap();
+        assert_eq!(
+            session.reveal(now + 40).unwrap().deck_name.as_deref(),
+            Some("RenamedParent::RenamedChild")
+        );
+        let graded = session.grade(GradeDto::Easy, now + 45).unwrap();
+        assert_eq!(
+            graded.view.deck_name.as_deref(),
+            Some("RenamedParent::RenamedChild")
+        );
+
+        // If the deck is deleted externally while a card is still shown, gracefully fall back.
+        client.delete_deck(child.id, now + 50).unwrap();
+        assert_eq!(
+            session.current_view(now + 55).unwrap().deck_name.as_deref(),
+            Some("Parent::Child")
         );
     }
 }
