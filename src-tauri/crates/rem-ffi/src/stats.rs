@@ -90,10 +90,10 @@ pub(crate) fn compute_stats(
 
 pub(crate) fn format_intervals(next: &rem_core::StudyNextStates, now_ms: i64) -> GradeIntervalsDto {
     GradeIntervalsDto {
-        again: format_duration(next.again.due - now_ms),
-        hard: format_duration(next.hard.due - now_ms),
-        good: format_duration(next.good.due - now_ms),
-        easy: format_duration(next.easy.due - now_ms),
+        again: format_duration(next.again.due.saturating_sub(now_ms)),
+        hard: format_duration(next.hard.due.saturating_sub(now_ms)),
+        good: format_duration(next.good.due.saturating_sub(now_ms)),
+        easy: format_duration(next.easy.due.saturating_sub(now_ms)),
     }
 }
 
@@ -103,12 +103,12 @@ pub(crate) fn format_duration(delta_ms: i64) -> String {
         let secs = (clamped / 1_000).max(1);
         return format!("{secs}s");
     }
-    if clamped < MS_PER_HOUR {
-        let mins = (clamped as f64 / MS_PER_MINUTE as f64).round().max(1.0) as i64;
+    let mins = (clamped as f64 / MS_PER_MINUTE as f64).round().max(1.0) as i64;
+    if mins < 60 {
         return format!("{mins}m");
     }
-    if clamped < MS_PER_DAY {
-        let hours = (clamped as f64 / MS_PER_HOUR as f64).round().max(1.0) as i64;
+    let hours = (clamped as f64 / MS_PER_HOUR as f64).round().max(1.0) as i64;
+    if hours < 24 {
         return format!("{hours}h");
     }
     let days = (clamped as f64 / MS_PER_DAY as f64).round().max(1.0) as i64;
@@ -124,5 +124,80 @@ pub(crate) fn format_duration(delta_ms: i64) -> String {
         format!("{}y", years.round() as i64)
     } else {
         format!("{years:.1}y")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rem_core::{FsrsState, StudyNextStates};
+
+    use super::*;
+
+    #[test]
+    fn format_duration_respects_canonical_unit_boundaries() {
+        // Sub-minute values use integer second truncation, so 60s is never emitted.
+        assert_eq!(format_duration(i64::MIN), "1s");
+        assert_eq!(format_duration(-1_000), "1s");
+        assert_eq!(format_duration(0), "1s");
+        assert_eq!(format_duration(999), "1s");
+        assert_eq!(format_duration(1_000), "1s");
+        assert_eq!(format_duration(59_500), "59s");
+        assert_eq!(format_duration(59_999), "59s");
+        assert_eq!(format_duration(MS_PER_MINUTE), "1m");
+
+        // Minute -> hour boundary checked after rounding (59.5m..60m -> "1h", never "60m").
+        assert_eq!(format_duration(59 * MS_PER_MINUTE + 29_999), "59m");
+        assert_eq!(format_duration(59 * MS_PER_MINUTE + 30_000), "1h");
+        assert_eq!(format_duration(MS_PER_HOUR - 1), "1h");
+        assert_eq!(format_duration(MS_PER_HOUR), "1h");
+
+        // Hour -> day boundary checked after rounding (23.5h..24h -> "1d", never "24h").
+        assert_eq!(
+            format_duration(23 * MS_PER_HOUR + 29 * MS_PER_MINUTE + 59_999),
+            "23h"
+        );
+        assert_eq!(format_duration(23 * MS_PER_HOUR + 30 * MS_PER_MINUTE), "1d");
+        assert_eq!(format_duration(MS_PER_DAY - 1), "1d");
+        assert_eq!(format_duration(MS_PER_DAY), "1d");
+
+        // Day -> month -> year boundaries.
+        assert_eq!(format_duration(29 * MS_PER_DAY + MS_PER_DAY / 2 - 1), "29d");
+        assert_eq!(format_duration(29 * MS_PER_DAY + MS_PER_DAY / 2), "1mo");
+        assert_eq!(format_duration(344 * MS_PER_DAY), "11mo");
+        assert_eq!(format_duration(345 * MS_PER_DAY), "12mo");
+        assert_eq!(format_duration(364 * MS_PER_DAY), "12mo");
+        assert_eq!(format_duration(365 * MS_PER_DAY), "1y");
+
+        // Extreme positive delta does not panic or overflow.
+        let max_label = format_duration(i64::MAX);
+        assert!(
+            max_label.ends_with('y'),
+            "unexpected max label: {max_label}"
+        );
+    }
+
+    #[test]
+    fn format_intervals_saturates_extreme_timestamps() {
+        let mut negative_state = FsrsState::initial(0);
+        negative_state.due = -1_000_000_000_000;
+        let mut positive_state = FsrsState::initial(0);
+        positive_state.due = 1_000_000_000_000;
+
+        let next = StudyNextStates {
+            again: negative_state.clone(),
+            hard: negative_state,
+            good: positive_state.clone(),
+            easy: positive_state,
+        };
+
+        let at_max = format_intervals(&next, i64::MAX);
+        assert_eq!(at_max.again, "1s");
+        assert_eq!(at_max.hard, "1s");
+        assert_eq!(at_max.good, "1s");
+        assert_eq!(at_max.easy, "1s");
+
+        let at_min = format_intervals(&next, i64::MIN);
+        assert!(at_min.again.ends_with('y'));
+        assert!(at_min.easy.ends_with('y'));
     }
 }

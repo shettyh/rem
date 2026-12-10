@@ -18,7 +18,7 @@ use crate::tags::normalize_card_tags;
 use crate::{
     normalize_user_tags, Card, CardPatch, Collection, CollectionError, CreateCardsResult,
     CreateDeckResult, Deck, DeckPatch, DeckSettings, DuplicatePolicy, EnsureDeckOutcome, FsrsState,
-    NewAssetInput, NewCardInput, SchedulerKind, SyncOp, TombstoneKind,
+    NewAssetInput, NewCardInput, SchedulerKind, SyncOp, TombstoneKind, MAX_VALID_TIMESTAMP_MS,
 };
 
 const DECK_PALETTE: [&str; 5] = ["#7e6cff", "#e8638c", "#2fa86b", "#e8922e", "#3ba0e8"];
@@ -1745,7 +1745,7 @@ pub(crate) fn ensure_ancestor_decks_in_tx(
         } else {
             (Uuid::new_v4().to_string(), false)
         };
-        let ancestor_created_at = created_at_for(&ancestor_name).max(0);
+        let ancestor_created_at = created_at_for(&ancestor_name).clamp(0, MAX_VALID_TIMESTAMP_MS);
         let deck = Deck {
             id: id.clone(),
             name: ancestor_name,

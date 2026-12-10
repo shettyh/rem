@@ -1,9 +1,10 @@
 //! Bundled AI agent skills, local agent detection, and idempotent skill installation.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -122,12 +123,84 @@ pub fn resolve_known_agent(id: &str, home: &Path, env: &AgentEnv) -> Option<Reso
         .find(|target| target.id == normalized)
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+fn canonical_target_key(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    if let Ok(canonical) = fs::canonicalize(&abs) {
+        return canonical;
+    }
+
+    let mut current = abs.as_path();
+    let mut tail = Vec::new();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            tail.push(name.to_os_string());
+        } else if matches!(current.components().next_back(), Some(Component::ParentDir)) {
+            tail.push(OsStr::new("..").to_os_string());
+        }
+        if let Ok(canonical_parent) = fs::canonicalize(parent) {
+            let mut combined = canonical_parent;
+            for part in tail.into_iter().rev() {
+                combined.push(part);
+            }
+            return normalize_lexical(&combined);
+        }
+        current = parent;
+    }
+
+    normalize_lexical(&abs)
+}
+
+fn deduplicate_targets_by_skills_dir<T>(
+    targets: impl IntoIterator<Item = T>,
+    skills_dir_of: impl Fn(&T) -> &Path,
+) -> Vec<T> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for target in targets {
+        let key = canonical_target_key(skills_dir_of(&target));
+        if seen.insert(key) {
+            unique.push(target);
+        }
+    }
+    unique
+}
+
 /// Return only agents whose root configuration directory already exists on disk.
+/// Overlapping targets that resolve to the same `skills_dir` are deduplicated,
+/// keeping the first matching target in deterministic order.
 pub fn detect_installed_agents(home: &Path, env: &AgentEnv) -> Vec<ResolvedAgentTarget> {
-    all_agent_targets(home, env)
-        .into_iter()
-        .filter(|target| target.root_dir.is_dir())
-        .collect()
+    deduplicate_targets_by_skills_dir(
+        all_agent_targets(home, env)
+            .into_iter()
+            .filter(|target| target.root_dir.is_dir()),
+        |target| &target.skills_dir,
+    )
 }
 
 /// Canonical fallback skills directory (`~/.agents/skills`) for explicit CLI installs
@@ -436,9 +509,10 @@ pub fn install_skills_to_targets(
     dry_run: bool,
 ) -> Result<Vec<SkillWriteOutcome>, String> {
     let skills = select_skills(skill_names)?;
-    let mut outcomes = Vec::with_capacity(targets.len() * skills.len());
+    let unique_targets = deduplicate_targets_by_skills_dir(targets.iter(), |t| &t.skills_dir);
+    let mut outcomes = Vec::with_capacity(unique_targets.len() * skills.len());
 
-    for target in targets {
+    for target in unique_targets {
         for skill in &skills {
             let skill_dir = target.skills_dir.join(skill.name);
             let skill_file = skill_dir.join("SKILL.md");
@@ -484,9 +558,10 @@ pub fn uninstall_skills_from_targets(
     dry_run: bool,
 ) -> Result<Vec<SkillWriteOutcome>, String> {
     let skills = select_skills(skill_names)?;
-    let mut outcomes = Vec::with_capacity(targets.len() * skills.len());
+    let unique_targets = deduplicate_targets_by_skills_dir(targets.iter(), |t| &t.skills_dir);
+    let mut outcomes = Vec::with_capacity(unique_targets.len() * skills.len());
 
-    for target in targets {
+    for target in unique_targets {
         for skill in &skills {
             let skill_dir = target.skills_dir.join(skill.name);
             let skill_file = skill_dir.join("SKILL.md");
@@ -496,7 +571,10 @@ pub fn uninstall_skills_from_targets(
                 .as_ref()
                 .map(|m| m.file_type().is_symlink())
                 .unwrap_or(false);
-            let has_file = !is_symlink && skill_file.exists();
+            let has_file = !is_symlink
+                && fs::symlink_metadata(&skill_file)
+                    .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
+                    .unwrap_or(false);
 
             let status = if is_symlink || has_file {
                 if dry_run {
@@ -747,5 +825,146 @@ mod tests {
             .unwrap();
         assert!(fs::symlink_metadata(claude_skills.join("rem-card-capture")).is_err());
         assert!(canonical.join("SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_removes_dangling_skill_md_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join(".agents").join("skills");
+        let skill_dir = skills_dir.join("rem-card-capture");
+        fs::create_dir_all(&skill_dir).unwrap();
+        let skill_file = skill_dir.join("SKILL.md");
+        symlink(dir.path().join("nonexistent-target.md"), &skill_file).unwrap();
+
+        let targets = vec![SkillInstallTarget {
+            id: "agents".into(),
+            name: "Shared".into(),
+            skills_dir,
+        }];
+
+        let dry = uninstall_skills_from_targets(&targets, Some(&["rem-card-capture".into()]), true)
+            .unwrap();
+        assert_eq!(dry[0].status, SkillWriteAction::WouldRemove);
+        assert!(fs::symlink_metadata(&skill_file).is_ok());
+
+        let real =
+            uninstall_skills_from_targets(&targets, Some(&["rem-card-capture".into()]), false)
+                .unwrap();
+        assert_eq!(real[0].status, SkillWriteAction::Removed);
+        assert!(fs::symlink_metadata(&skill_file).is_err());
+        assert!(!skill_dir.exists());
+    }
+
+    #[test]
+    fn uninstall_handles_directory_at_skill_md_consistently() {
+        let dir = tempdir().unwrap();
+        let skills_dir = dir.path().join(".agents").join("skills");
+        let skill_file_as_dir = skills_dir.join("rem-card-capture").join("SKILL.md");
+        fs::create_dir_all(&skill_file_as_dir).unwrap();
+
+        let targets = vec![SkillInstallTarget {
+            id: "agents".into(),
+            name: "Shared".into(),
+            skills_dir,
+        }];
+
+        let dry = uninstall_skills_from_targets(&targets, Some(&["rem-card-capture".into()]), true)
+            .unwrap();
+        let real =
+            uninstall_skills_from_targets(&targets, Some(&["rem-card-capture".into()]), false)
+                .unwrap();
+
+        assert_eq!(dry[0].status, SkillWriteAction::NotInstalled);
+        assert_eq!(real[0].status, SkillWriteAction::NotInstalled);
+        assert!(skill_file_as_dir.is_dir());
+    }
+
+    #[test]
+    fn deduplicates_aliased_agent_env_targets_for_detection_install_and_uninstall() {
+        let dir = tempdir().unwrap();
+        let shared_root = dir.path().join(".agents");
+        fs::create_dir_all(&shared_root).unwrap();
+
+        let env = AgentEnv {
+            claude_config_dir: Some(shared_root.clone()),
+            codex_home: Some(shared_root.join(".")),
+        };
+        let detected = detect_installed_agents(dir.path(), &env);
+        assert_eq!(detected.len(), 1);
+        assert_eq!(detected[0].id, "agents");
+
+        // Direct duplicate targets (including lexical dot/parent variants) also deduplicate
+        // so dry_run and real run agree on both install and uninstall.
+        let duplicate_targets = vec![
+            SkillInstallTarget {
+                id: "agents".into(),
+                name: "Shared (~/.agents)".into(),
+                skills_dir: shared_root.join("skills"),
+            },
+            SkillInstallTarget {
+                id: "claude".into(),
+                name: "Claude Code".into(),
+                skills_dir: shared_root.join(".").join("skills"),
+            },
+            SkillInstallTarget {
+                id: "codex".into(),
+                name: "Codex".into(),
+                skills_dir: shared_root.join("..").join(".agents").join("skills"),
+            },
+        ];
+
+        let dry_install =
+            install_skills_to_targets(&duplicate_targets, Some(&["rem-card-capture".into()]), true)
+                .unwrap();
+        let real_install = install_skills_to_targets(
+            &duplicate_targets,
+            Some(&["rem-card-capture".into()]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(dry_install.len(), 1);
+        assert_eq!(dry_install[0].target_id, "agents");
+        assert_eq!(dry_install[0].status, SkillWriteAction::WouldCreate);
+        assert_eq!(real_install.len(), 1);
+        assert_eq!(real_install[0].target_id, "agents");
+        assert_eq!(real_install[0].status, SkillWriteAction::Created);
+
+        let dry_uninstall = uninstall_skills_from_targets(
+            &duplicate_targets,
+            Some(&["rem-card-capture".into()]),
+            true,
+        )
+        .unwrap();
+        let real_uninstall = uninstall_skills_from_targets(
+            &duplicate_targets,
+            Some(&["rem-card-capture".into()]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(dry_uninstall.len(), 1);
+        assert_eq!(dry_uninstall[0].target_id, "agents");
+        assert_eq!(dry_uninstall[0].status, SkillWriteAction::WouldRemove);
+        assert_eq!(real_uninstall.len(), 1);
+        assert_eq!(real_uninstall[0].target_id, "agents");
+        assert_eq!(real_uninstall[0].status, SkillWriteAction::Removed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deduplicates_symlinked_agent_root_before_skills_dir_exists() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let shared_root = dir.path().join(".agents");
+        fs::create_dir_all(&shared_root).unwrap();
+        let claude_link = dir.path().join(".claude");
+        symlink(&shared_root, &claude_link).unwrap();
+
+        let detected = detect_installed_agents(dir.path(), &AgentEnv::default());
+        assert_eq!(detected.len(), 1);
+        assert_eq!(detected[0].id, "agents");
     }
 }
