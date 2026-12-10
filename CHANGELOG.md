@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.5 (2026-12-10)
+
+## What's Changed
+* fix(cli,desktop): harden rem-cli TUI, editor, commands, and desktop sync/file-open/CLI install by @shettyh in https://github.com/shettyh/rem/pull/366
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.4...v1.5.5
+
 ## 1.5.4 (2026-12-10)
 
 ## What's Changed
