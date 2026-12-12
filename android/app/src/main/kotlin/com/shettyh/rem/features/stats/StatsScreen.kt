@@ -62,12 +62,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shettyh.rem.contracts.LocalRemAppServices
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.DeckStatsModel
 import com.shettyh.rem.ffi.StatsModel
+import com.shettyh.rem.ui.components.RemCardSurface
 import com.shettyh.rem.ui.components.RemDeckBadge
 import com.shettyh.rem.ui.components.RemEmptyState
+import com.shettyh.rem.ui.components.RemGroupedDivider
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 
 private val WIDE_DASHBOARD_THRESHOLD = 720.dp
 private val WIDE_DASHBOARD_MEASURE = 960.dp
@@ -117,6 +122,7 @@ fun StatsScreenContent(
     onOpenSettings: (() -> Unit)? = null,
 ) {
     val colors = RemThemeTokens.colors
+    val showRailNavigation = LocalShowRailNavigation.current
     var deckMenuExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -135,6 +141,7 @@ fun StatsScreenContent(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = colors.groupedBg,
+                    scrolledContainerColor = colors.chrome,
                     titleContentColor = colors.text,
                 ),
                 actions = {
@@ -167,7 +174,7 @@ fun StatsScreenContent(
                             )
                         }
                     }
-                    if (onOpenSettings != null) {
+                    if (onOpenSettings != null && !showRailNavigation) {
                         IconButton(
                             onClick = onOpenSettings,
                             modifier = Modifier.testTag("stats.settingsButton"),
@@ -359,7 +366,10 @@ private fun DeckFilterDropdownMenu(
             },
             onClick = { onSelectDeck(null) },
         )
-        HorizontalDivider(color = colors.border)
+        HorizontalDivider(
+            thickness = RemLayout.hairline,
+            color = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f),
+        )
         decks.forEach { deck ->
             val selected = selectedDeckId == deck.id
             val indentDp = (deck.depth * 14).dp
@@ -413,6 +423,11 @@ private fun StatsHeaderControlsRow(
     val colors = RemThemeTokens.colors
     val selectedDeck = state.selectedDeck
 
+    val hairlineBorder = BorderStroke(
+        width = RemLayout.hairline,
+        color = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f),
+    )
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -426,7 +441,7 @@ private fun StatsHeaderControlsRow(
                 Surface(
                     shape = CircleShape,
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = hairlineBorder,
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -477,7 +492,7 @@ private fun StatsHeaderControlsRow(
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = colors.surfaceInset,
-            border = BorderStroke(1.dp, colors.border),
+            border = hairlineBorder,
             modifier = Modifier
                 .then(
                     if (isWideLayout || selectedDeck != null) {
@@ -500,7 +515,7 @@ private fun StatsHeaderControlsRow(
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (isSelected) colors.surface else Color.Transparent,
-                        border = if (isSelected) BorderStroke(1.dp, colors.border) else null,
+                        border = if (isSelected) hairlineBorder else null,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
@@ -517,9 +532,11 @@ private fun StatsHeaderControlsRow(
                         ) {
                             Text(
                                 text = range.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
+                                style = MaterialTheme.typography.labelMedium
+                                    .copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                    .tabularNums(),
                                 color = if (isSelected) colors.accent else colors.muted,
                             )
                         }
@@ -608,31 +625,30 @@ private fun StatsKpiCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
-    Surface(
+    RemCardSurface(
         modifier = modifier.semantics(mergeDescendants = true) {
             contentDescription = "$label: $value"
         },
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        elevated = false,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.headlineSmall
+                .copy(fontWeight = FontWeight.Bold)
+                .tabularNums(),
+            color = colors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -646,8 +662,11 @@ private fun ReviewActivityCard(
 ) {
     val colors = RemThemeTokens.colors
     val selected = state.selectedActivityPoint
-    StatsSurfaceCard(
-        modifier = modifier.testTag("stats.reviewActivityCard"),
+    RemCardSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stats.reviewActivityCard"),
+        elevated = false,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -665,7 +684,9 @@ private fun ReviewActivityCard(
                     val word = if (selected.count == 1) "review" else "reviews"
                     Text(
                         text = "${selected.accessibleDateLabel} · ${selected.count} $word",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall
+                            .copy(fontWeight = FontWeight.SemiBold)
+                            .tabularNums(),
                         color = colors.accent,
                     )
                 } else {
@@ -678,7 +699,7 @@ private fun ReviewActivityCard(
             }
             Text(
                 text = "last ${state.range.days} days",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
                 color = colors.muted,
             )
         }
@@ -709,8 +730,11 @@ private fun UpcomingForecastCard(
     val upcomingTotal = points.sumOf { it.count }
     val selected = selectedIndex?.let { points.getOrNull(it) }
 
-    StatsSurfaceCard(
-        modifier = modifier.testTag("stats.upcomingForecastCard"),
+    RemCardSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stats.upcomingForecastCard"),
+        elevated = false,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -729,7 +753,9 @@ private fun UpcomingForecastCard(
                         val cardWord = if (selected.count == 1) "card" else "cards"
                         Text(
                             text = "${selected.label} (${selected.fullDateLabel}) · ${selected.count} $cardWord due",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelSmall
+                                .copy(fontWeight = FontWeight.SemiBold)
+                                .tabularNums(),
                             color = colors.accent,
                         )
                     }
@@ -754,7 +780,9 @@ private fun UpcomingForecastCard(
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = upcomingTotal.toString(),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleSmall
+                        .copy(fontWeight = FontWeight.Bold)
+                        .tabularNums(),
                     color = colors.text,
                 )
                 Text(
@@ -782,8 +810,11 @@ private fun GradeDistributionCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
-    StatsSurfaceCard(
-        modifier = modifier.testTag("stats.gradeDistributionCard"),
+    RemCardSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stats.gradeDistributionCard"),
+        elevated = false,
     ) {
         Text(
             text = "Grade distribution",
@@ -802,8 +833,11 @@ private fun ByDeckStatsCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
-    StatsSurfaceCard(
-        modifier = modifier.testTag("stats.byDeckCard"),
+    RemCardSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stats.byDeckCard"),
+        elevated = false,
     ) {
         Text(
             text = "By deck",
@@ -812,7 +846,7 @@ private fun ByDeckStatsCard(
         )
         Spacer(modifier = Modifier.height(8.dp))
         items.forEachIndexed { index, item ->
-            val displayPath = StatsFormatter.formatDeckDisplayPath(item.deckName)
+            val displayPath = DeckTreeBuilder.displayPath(item.deckName)
             val recallText = StatsFormatter.formatRecallRate(item.recallRatePercent)
             Row(
                 modifier = Modifier
@@ -842,12 +876,12 @@ private fun ByDeckStatsCard(
                 )
                 Text(
                     text = item.reviews.toString(),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.tabularNums(),
                     color = colors.text,
                 )
                 Text(
                     text = recallText,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
                     color = colors.muted,
                     modifier = Modifier.width(40.dp),
                 )
@@ -859,10 +893,7 @@ private fun ByDeckStatsCard(
                 )
             }
             if (index < items.lastIndex) {
-                HorizontalDivider(
-                    color = colors.border.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(start = 40.dp),
-                )
+                RemGroupedDivider(startIndent = 40.dp)
             }
         }
     }
@@ -880,9 +911,12 @@ private fun StatsEmptyHistoryCard(isFilteredOrUpcoming: Boolean) {
     } else {
         "Complete reviews to start tracking your recall rate and daily momentum."
     }
-    StatsSurfaceCard(
-        modifier = Modifier.testTag("stats.emptyHistoryCard"),
+    RemCardSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stats.emptyHistoryCard"),
         contentPadding = PaddingValues(8.dp),
+        elevated = false,
     ) {
         RemEmptyState(
             icon = Icons.Outlined.BarChart,
@@ -901,7 +935,7 @@ private fun StatsErrorBanner(
     Surface(
         shape = RoundedCornerShape(RemLayout.radiusMd),
         color = colors.againBg,
-        border = BorderStroke(1.dp, colors.again.copy(alpha = 0.35f)),
+        border = BorderStroke(RemLayout.hairline, colors.again.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("stats.errorBanner"),
@@ -920,25 +954,6 @@ private fun StatsErrorBanner(
             TextButton(onClick = onRetry) {
                 Text(text = "Retry", color = colors.again)
             }
-        }
-    }
-}
-
-@Composable
-private fun StatsSurfaceCard(
-    modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
-    content: @Composable () -> Unit,
-) {
-    val colors = RemThemeTokens.colors
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-    ) {
-        Column(modifier = Modifier.padding(contentPadding)) {
-            content()
         }
     }
 }

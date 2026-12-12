@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.shettyh.rem.ffi.GradeModel
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 import kotlin.math.max
 
 /**
@@ -93,17 +94,17 @@ fun DailyActivityBarChart(
             ) {
                 Text(
                     text = yUpperBound.toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
                 Text(
                     text = midValue.toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
                 Text(
                     text = "0",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
             }
@@ -256,9 +257,9 @@ fun UpcomingForecastBarChart(
                         val highlight = selectedIndex == idx || (selectedIndex == null && point.isToday)
                         Text(
                             text = if (showCount) point.count.toString() else "",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
+                            style = MaterialTheme.typography.labelSmall
+                                .copy(fontWeight = FontWeight.SemiBold)
+                                .tabularNums(),
                             color = if (highlight) colors.accent else colors.muted,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -285,17 +286,17 @@ fun UpcomingForecastBarChart(
             ) {
                 Text(
                     text = yUpperBound.toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
                 Text(
                     text = (yUpperBound / 2).toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
                 Text(
                     text = "0",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.faint,
                 )
             }
@@ -456,7 +457,7 @@ fun GradeDistributionSection(
                 }
                 Text(
                     text = "${item.percent}%",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = colors.muted,
                     textAlign = TextAlign.End,
                     modifier = Modifier.width(38.dp),

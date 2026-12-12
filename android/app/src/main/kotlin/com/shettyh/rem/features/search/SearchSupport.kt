@@ -7,6 +7,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import com.shettyh.rem.features.capture.MarkdownEditorFormatting
 import com.shettyh.rem.features.capture.OcclusionCodec
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.CardModel
 import com.shettyh.rem.ffi.CardSearchHitModel
 import kotlin.math.max
@@ -59,7 +60,7 @@ object SearchSupport {
     private val MARKDOWN_NOISE_REGEX = Regex("""[*_`~#>-]+""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
 
-    fun formatDeckPath(name: String): String = name.replace("::", " / ")
+    fun formatDeckPath(name: String): String = DeckTreeBuilder.displayPath(name)
 
     fun matchesDeck(name: String, query: String): Boolean {
         val normalized = normalizeSmartPunctuation(query).trim()

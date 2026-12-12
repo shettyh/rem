@@ -19,11 +19,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,13 +33,8 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Notifications
@@ -52,7 +48,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +75,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -103,8 +97,11 @@ import com.shettyh.rem.ffi.OAuthProviderModel
 import com.shettyh.rem.sync.OAuthManager
 import com.shettyh.rem.ui.components.GoogleLogoMark
 import com.shettyh.rem.ui.components.RemConfirmDialog
+import com.shettyh.rem.ui.components.RemGroupedDivider
+import com.shettyh.rem.ui.components.RemGroupedSection
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
 import com.shettyh.rem.ui.components.RemReadableContainer
-import com.shettyh.rem.ui.components.RemSectionHeader
 import com.shettyh.rem.ui.components.RemToastHost
 import com.shettyh.rem.ui.components.rememberRemToastState
 import com.shettyh.rem.ui.theme.AppAppearance
@@ -112,6 +109,7 @@ import com.shettyh.rem.ui.theme.CardTextSize
 import com.shettyh.rem.ui.theme.RemDocs
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -219,6 +217,7 @@ fun SettingsScreen(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = colors.groupedBg,
                         scrolledContainerColor = colors.chrome,
+                        titleContentColor = colors.text,
                     ),
                 )
             },
@@ -242,7 +241,7 @@ fun SettingsScreen(
                 ) {
                     // 1. Appearance & Reading
                     item(key = "appearance") {
-                        SettingsGroup(title = "Appearance") {
+                        RemGroupedSection(title = "Appearance") {
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -274,7 +273,7 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                HorizontalDivider(color = colors.border)
+                                RemGroupedDivider(startIndent = 0.dp)
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
@@ -308,7 +307,7 @@ fun SettingsScreen(
 
                     // 2. Cloud Sync & Account
                     item(key = "account_sync") {
-                        SettingsGroup(title = "Cloud Sync & Account") {
+                        RemGroupedSection(title = "Cloud Sync & Account") {
                             if (uiState.isSignedIn) {
                                 SignedInSyncCard(
                                     uiState = uiState,
@@ -354,63 +353,65 @@ fun SettingsScreen(
 
                     // 3. Daily Study Reminders
                     item(key = "reminders") {
-                        SettingsGroup(title = "Daily Reminders") {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                        RemGroupedSection(title = "Daily Reminders") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Notifications,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                        Column {
-                                            Text(
-                                                text = "Daily study reminder",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.text,
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Notifications,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(20.dp),
                                             )
-                                            Text(
-                                                text = "Notifies you once a day only when cards are due.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.muted,
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Daily study reminder",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = colors.text,
+                                                )
+                                                Text(
+                                                    text = "Notifies you once a day only when cards are due.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.muted,
+                                                )
+                                            }
                                         }
+                                        Switch(
+                                            checked = uiState.reminderPreferences.enabled,
+                                            onCheckedChange = ::onToggleReminders,
+                                            modifier = Modifier.testTag("settings.remindersToggle"),
+                                        )
                                     }
-                                    Switch(
-                                        checked = uiState.reminderPreferences.enabled,
-                                        onCheckedChange = ::onToggleReminders,
-                                        modifier = Modifier.testTag("settings.remindersToggle"),
-                                    )
+
+                                    if (uiState.notificationPermissionDenied) {
+                                        Text(
+                                            text = "Notification permission was denied. Enable notifications for rem in Android Settings to receive daily reminders.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.danger,
+                                            modifier = Modifier.testTag("settings.remindersPermissionNotice"),
+                                        )
+                                    }
                                 }
 
-                                if (uiState.notificationPermissionDenied) {
-                                    Text(
-                                        text = "Notification permission was denied. Enable notifications for rem in Android Settings to receive daily reminders.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.danger,
-                                        modifier = Modifier.testTag("settings.remindersPermissionNotice"),
-                                    )
-                                }
-
-                                HorizontalDivider(color = colors.border)
+                                RemGroupedDivider(startIndent = 16.dp)
 
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { showReminderTimePicker = true }
-                                        .padding(vertical = 4.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings.reminderTimeRow"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -436,8 +437,10 @@ fun SettingsScreen(
                                             hour = uiState.reminderPreferences.hour,
                                             minute = uiState.reminderPreferences.minute,
                                         ),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.accent,
+                                        style = MaterialTheme.typography.titleSmall
+                                            .copy(fontWeight = FontWeight.SemiBold)
+                                            .tabularNums(),
+                                        color = if (colors.isDark) colors.easy else colors.accent,
                                         modifier = Modifier.testTag("settings.reminderTimeValue"),
                                     )
                                 }
@@ -447,7 +450,7 @@ fun SettingsScreen(
 
                     // 4. Backup & Import
                     item(key = "backup_import") {
-                        SettingsGroup(title = "Backup & Import") {
+                        RemGroupedSection(title = "Backup & Import") {
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -480,6 +483,7 @@ fun SettingsScreen(
                                     OutlinedButton(
                                         onClick = importLaunchers.launchExportBackup,
                                         enabled = !importUiState.isBusy,
+                                        border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("settings.exportBackupButton"),
@@ -496,6 +500,7 @@ fun SettingsScreen(
                                     OutlinedButton(
                                         onClick = importLaunchers.launchImportBackup,
                                         enabled = !importUiState.isBusy,
+                                        border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("settings.importBackupButton"),
@@ -516,7 +521,7 @@ fun SettingsScreen(
 
                     // 5. Storage & Media Cleanup
                     item(key = "storage") {
-                        SettingsGroup(title = "Local Storage") {
+                        RemGroupedSection(title = "Local Storage") {
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -558,6 +563,7 @@ fun SettingsScreen(
                                 OutlinedButton(
                                     onClick = resolvedViewModel::sweepOrphanAssets,
                                     enabled = !uiState.isSweepingOrphans,
+                                    border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("settings.sweepOrphansButton"),
@@ -584,13 +590,14 @@ fun SettingsScreen(
 
                     // 6. About & Legal
                     item(key = "about") {
-                        SettingsGroup(title = "About") {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        RemGroupedSection(title = "About") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = "Version",
@@ -599,21 +606,21 @@ fun SettingsScreen(
                                     )
                                     Text(
                                         text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyMedium.tabularNums(),
                                         color = colors.muted,
                                     )
                                 }
-                                HorizontalDivider(color = colors.border)
+                                RemGroupedDivider(startIndent = 16.dp)
                                 ExternalLinkRow(
                                     label = "Privacy Policy",
                                     onClick = { openExternalUrl(context, RemDocs.PRIVACY_POLICY_URL) },
                                 )
-                                HorizontalDivider(color = colors.border)
+                                RemGroupedDivider(startIndent = 16.dp)
                                 ExternalLinkRow(
                                     label = "Terms of Use",
                                     onClick = { openExternalUrl(context, RemDocs.TERMS_OF_USE_URL) },
                                 )
-                                HorizontalDivider(color = colors.border)
+                                RemGroupedDivider(startIndent = 16.dp)
                                 ExternalLinkRow(
                                     label = "Support",
                                     onClick = { openExternalUrl(context, RemDocs.SUPPORT_URL) },
@@ -642,6 +649,7 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showReminderTimePicker = false },
+            containerColor = colors.surface,
             title = { Text("Choose reminder time") },
             text = {
                 Box(
@@ -725,6 +733,7 @@ fun SettingsScreen(
     if (uiState.deleteAccountStep == DeleteAccountStep.ConfirmPhrase) {
         AlertDialog(
             onDismissRequest = resolvedViewModel::dismissDeleteCloudAccount,
+            containerColor = colors.surface,
             modifier = Modifier.testTag("settings.deleteAccountConfirmDialog"),
             title = { Text("Confirm permanent deletion") },
             text = {
@@ -775,25 +784,6 @@ fun SettingsScreen(
         onConfirmApkg = resolvedImportViewModel::confirmApkgImport,
         onCancelApkg = resolvedImportViewModel::cancelApkgImport,
     )
-}
-
-@Composable
-private fun SettingsGroup(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    val colors = RemThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RemSectionHeader(title = title)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(RemLayout.radiusMd),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.border),
-        ) {
-            content()
-        }
-    }
 }
 
 @Composable
@@ -857,6 +847,8 @@ private fun SignedOutAuthCard(
                 OutlinedButton(
                     onClick = onCheckServer,
                     enabled = !isBusy,
+                    border = BorderStroke(RemLayout.hairline, colors.borderStrong),
+                    shape = RoundedCornerShape(RemLayout.radiusMd),
                     modifier = Modifier.testTag("settings.checkServerButton"),
                 ) {
                     Text("Check")
@@ -893,11 +885,12 @@ private fun SignedOutAuthCard(
                 onClick = { onSignInOAuth(OAuthProviderModel.Google) },
                 enabled = !isBusy,
                 modifier = Modifier
+                    .widthIn(max = RemLayout.compactActionMaxWidth)
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
                     .testTag("settings.signInGoogleButton"),
                 shape = RoundedCornerShape(RemLayout.radiusMd),
-                border = BorderStroke(1.dp, colors.borderStrong),
+                border = BorderStroke(RemLayout.hairline, colors.borderStrong),
             ) {
                 GoogleLogoMark(size = 18.dp)
                 Spacer(modifier = Modifier.width(10.dp))
@@ -913,11 +906,12 @@ private fun SignedOutAuthCard(
                 onClick = { onSignInOAuth(OAuthProviderModel.Apple) },
                 enabled = !isBusy,
                 modifier = Modifier
+                    .widthIn(max = RemLayout.compactActionMaxWidth)
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
                     .testTag("settings.signInAppleButton"),
                 shape = RoundedCornerShape(RemLayout.radiusMd),
-                border = BorderStroke(1.dp, colors.borderStrong),
+                border = BorderStroke(RemLayout.hairline, colors.borderStrong),
             ) {
                 Text(
                     text = "Continue with Apple",
@@ -927,7 +921,7 @@ private fun SignedOutAuthCard(
         }
 
         if (providers?.devToken == true) {
-            HorizontalDivider(color = colors.border)
+            RemGroupedDivider(startIndent = 0.dp)
             Text(
                 text = "Self-hosted Dev Auth Token",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -947,6 +941,7 @@ private fun SignedOutAuthCard(
                 onClick = onConnectDevToken,
                 enabled = !isBusy && uiState.devTokenInput.isNotBlank(),
                 modifier = Modifier
+                    .widthIn(max = RemLayout.compactActionMaxWidth)
                     .fillMaxWidth()
                     .testTag("settings.connectDevTokenButton"),
                 shape = RoundedCornerShape(RemLayout.radiusMd),
@@ -1004,15 +999,15 @@ private fun SignedInSyncCard(
     val entitlement = uiState.entitlement
     val billingState = uiState.billingState
 
-    val (syncIcon, syncLabel, syncTint) = when {
-        syncState.isSyncing -> Triple(Icons.Outlined.CloudSync, "Syncing…", colors.accent)
-        syncState.subscriptionRequired -> Triple(Icons.Outlined.ErrorOutline, "Subscription required", colors.hard)
-        syncState.lastError != null -> Triple(Icons.Outlined.ErrorOutline, "Sync error", colors.danger)
-        syncState.isOffline -> Triple(Icons.Outlined.CloudOff, "Offline", colors.muted)
+    val (syncLabel, syncTone) = when {
+        syncState.isSyncing -> "Syncing…" to RemPillTone.Accent
+        syncState.subscriptionRequired -> "Subscription required" to RemPillTone.Hard
+        syncState.lastError != null -> "Sync error" to RemPillTone.Again
+        syncState.isOffline -> "Offline" to RemPillTone.Neutral
         (status?.pendingOutboxCount ?: 0uL) > 0uL ->
-            Triple(Icons.Outlined.CloudSync, "${status?.pendingOutboxCount} pending", colors.accent)
+            "${status?.pendingOutboxCount} pending" to RemPillTone.Hard
 
-        else -> Triple(Icons.Outlined.CloudDone, "Synced", colors.good)
+        else -> "Synced" to RemPillTone.Good
     }
 
     Column(
@@ -1023,7 +1018,7 @@ private fun SignedInSyncCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1044,30 +1039,11 @@ private fun SignedInSyncCard(
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.surfaceInset,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = syncIcon,
-                        contentDescription = null,
-                        tint = syncTint,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = syncLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.text,
-                        modifier = Modifier.testTag("settings.syncStatusLabel"),
-                    )
-                }
-            }
+            RemPillBadge(
+                text = syncLabel,
+                tone = syncTone,
+                modifier = Modifier.testTag("settings.syncStatusLabel"),
+            )
         }
 
         syncState.lastError?.takeIf { it.isNotBlank() }?.let { errorMsg ->
@@ -1101,6 +1077,7 @@ private fun SignedInSyncCard(
             OutlinedButton(
                 onClick = onRefreshAccount,
                 enabled = !syncState.isSyncing,
+                border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                 shape = RoundedCornerShape(RemLayout.radiusMd),
             ) {
                 Icon(
@@ -1111,7 +1088,7 @@ private fun SignedInSyncCard(
             }
         }
 
-        HorizontalDivider(color = colors.border)
+        RemGroupedDivider(startIndent = 0.dp)
 
         // Play Payments-compliant subscription / paywall section
         Column(
@@ -1162,7 +1139,7 @@ private fun SignedInSyncCard(
                 Surface(
                     shape = RoundedCornerShape(RemLayout.radiusSm),
                     color = colors.surfaceInset,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(RemLayout.hairline, colors.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings.externalBillingNotice"),
@@ -1180,7 +1157,7 @@ private fun SignedInSyncCard(
                 Surface(
                     shape = RoundedCornerShape(RemLayout.radiusSm),
                     color = colors.hardBg,
-                    border = BorderStroke(1.dp, colors.hard.copy(alpha = 0.35f)),
+                    border = BorderStroke(RemLayout.hairline, colors.hard.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings.pendingPurchaseBanner"),
@@ -1200,6 +1177,7 @@ private fun SignedInSyncCard(
                     onClick = onStartTrial,
                     enabled = !uiState.isStartingTrial,
                     modifier = Modifier
+                        .widthIn(max = RemLayout.compactActionMaxWidth)
                         .fillMaxWidth()
                         .testTag("settings.startTrialButton"),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
@@ -1219,6 +1197,7 @@ private fun SignedInSyncCard(
                     onClick = onSubscribeGooglePlay,
                     enabled = !billingState.isPurchasing,
                     modifier = Modifier
+                        .widthIn(max = RemLayout.compactActionMaxWidth)
                         .fillMaxWidth()
                         .testTag("settings.subscribeGooglePlayButton"),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
@@ -1237,7 +1216,9 @@ private fun SignedInSyncCard(
             if (uiState.canManageInGooglePlay) {
                 OutlinedButton(
                     onClick = onManageGooglePlay,
+                    border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                     modifier = Modifier
+                        .widthIn(max = RemLayout.compactActionMaxWidth)
                         .fillMaxWidth()
                         .testTag("settings.manageGooglePlayButton"),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
@@ -1256,7 +1237,9 @@ private fun SignedInSyncCard(
                 OutlinedButton(
                     onClick = onRestorePurchases,
                     enabled = !uiState.isRestoringPurchases,
+                    border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                     modifier = Modifier
+                        .widthIn(max = RemLayout.compactActionMaxWidth)
                         .fillMaxWidth()
                         .testTag("settings.restorePurchasesButton"),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
@@ -1283,7 +1266,7 @@ private fun SignedInSyncCard(
             }
         }
 
-        HorizontalDivider(color = colors.border)
+        RemGroupedDivider(startIndent = 0.dp)
 
         // Sign Out & Delete Cloud Account
         Row(
@@ -1293,6 +1276,7 @@ private fun SignedInSyncCard(
             OutlinedButton(
                 onClick = onRequestSignOut,
                 enabled = !uiState.isSigningOut && !uiState.isDeletingAccount,
+                border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("settings.signOutButton"),
@@ -1311,7 +1295,7 @@ private fun SignedInSyncCard(
                 onClick = onRequestDeleteAccount,
                 enabled = !uiState.isSigningOut && !uiState.isDeletingAccount,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
-                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
+                border = BorderStroke(RemLayout.hairline, colors.danger.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("settings.deleteAccountButton"),
@@ -1338,7 +1322,9 @@ private fun StorageStatItem(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.titleMedium
+                .copy(fontWeight = FontWeight.SemiBold)
+                .tabularNums(),
             color = colors.text,
         )
         Text(
@@ -1359,7 +1345,7 @@ private fun ExternalLinkRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

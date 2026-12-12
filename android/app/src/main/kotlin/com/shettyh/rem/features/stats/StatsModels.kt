@@ -1,5 +1,6 @@
 package com.shettyh.rem.features.stats
 
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.DailyActivityModel
 import com.shettyh.rem.ffi.DeckModel
 import com.shettyh.rem.ffi.ForecastDayModel
@@ -90,17 +91,13 @@ object StatsFormatter {
 
     /**
      * Converts nested Anki/rem deck path syntax (`Parent::Child`) into human-readable
-     * breadcrumb syntax (`Parent / Child`), matching iOS `DeckTreeBuilder.displayPath`.
+     * breadcrumb syntax (`Parent / Child`), delegating to [DeckTreeBuilder.displayPath].
      */
-    fun formatDeckDisplayPath(rawName: String): String {
-        val segments = splitDeckSegments(rawName)
-        return if (segments.isEmpty()) rawName.trim() else segments.joinToString(" / ")
-    }
+    fun formatDeckDisplayPath(rawName: String): String =
+        DeckTreeBuilder.displayPath(rawName)
 
     fun splitDeckSegments(rawName: String): List<String> =
-        rawName.split("::")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        DeckTreeBuilder.segments(rawName)
 
     /**
      * Returns true when [candidateDeckName] is equal to [selectedDeckPath] or is a nested

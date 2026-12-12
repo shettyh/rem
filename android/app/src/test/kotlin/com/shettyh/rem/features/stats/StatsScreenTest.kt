@@ -1,5 +1,6 @@
 package com.shettyh.rem.features.stats
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +20,7 @@ import com.shettyh.rem.ffi.DeckStatsModel
 import com.shettyh.rem.ffi.ForecastDayModel
 import com.shettyh.rem.ffi.StatsModel
 import com.shettyh.rem.ui.theme.AppAppearance
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -242,5 +244,50 @@ class StatsScreenTest {
             .performTouchInput { click(Offset(width * 0.5f, height * 0.5f)) }
         composeRule.waitForIdle()
         assertNull(selectedForecast)
+    }
+
+    @Test
+    fun topAppBarSettingsIconIsHiddenWhenRailNavigationIsActive() {
+        var showRail by mutableStateOf(false)
+        val uiState = StatsUiState(
+            range = StatsRange.Days30,
+            stats = StatsModel(
+                reviews = 0u,
+                recallRatePercent = null,
+                currentStreakDays = 0u,
+                activeDays = 0u,
+                dailyActivity = emptyList(),
+                againCount = 0u,
+                hardCount = 0u,
+                goodCount = 0u,
+                easyCount = 0u,
+                byDeck = emptyList(),
+                upcoming7d = emptyList(),
+            ),
+            isLoading = false,
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalShowRailNavigation provides showRail) {
+                RemTheme(appearance = AppAppearance.Light) {
+                    StatsScreenContent(
+                        state = uiState,
+                        onSelectRange = {},
+                        onSelectDeck = {},
+                        onClearDeckFilter = {},
+                        onSelectActivityBar = {},
+                        onSelectForecastBar = {},
+                        onRetry = {},
+                        onOpenSettings = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("stats.settingsButton").assertIsDisplayed()
+
+        showRail = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stats.settingsButton").assertDoesNotExist()
     }
 }

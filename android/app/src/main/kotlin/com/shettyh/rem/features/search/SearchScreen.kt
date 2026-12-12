@@ -1,6 +1,7 @@
 package com.shettyh.rem.features.search
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
@@ -30,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,10 +40,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -51,7 +54,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -62,15 +64,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shettyh.rem.contracts.CardContentRenderer
 import com.shettyh.rem.contracts.LocalRemAppServices
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.CardSearchHitModel
 import com.shettyh.rem.ffi.DeckSummaryModel
+import com.shettyh.rem.ui.components.RemCardSurface
 import com.shettyh.rem.ui.components.RemDeckBadge
 import com.shettyh.rem.ui.components.RemEmptyState
+import com.shettyh.rem.ui.components.RemGroupedDivider
+import com.shettyh.rem.ui.components.RemGroupedSection
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
 import com.shettyh.rem.ui.components.RemReadableContainer
 import com.shettyh.rem.ui.components.RemSectionHeader
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemColors
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 
 /**
  * Global Search tab surfacing matching decks above FTS5 matching cards, with deck &
@@ -100,6 +110,7 @@ fun SearchScreen(
     val uiState by resolvedViewModel.uiState.collectAsState()
     val colors = RemThemeTokens.colors
     val cardTextSize = RemThemeTokens.cardTextSize
+    val showRailNavigation = LocalShowRailNavigation.current
 
     var showDeckFilterSheet by remember { mutableStateOf(false) }
     var previewHit by remember { mutableStateOf<CardSearchHitModel?>(null) }
@@ -108,21 +119,32 @@ fun SearchScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("search.screen"),
-        containerColor = colors.bg,
+        containerColor = colors.groupedBg,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.bg,
+                    containerColor = colors.groupedBg,
+                    scrolledContainerColor = colors.chrome,
                     titleContentColor = colors.text,
                 ),
-                title = { Text("Search", style = MaterialTheme.typography.headlineSmall) },
+                title = {
+                    Text(
+                        text = "Search",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.text,
+                    )
+                },
                 actions = {
-                    if (onOpenSettings != null) {
+                    if (onOpenSettings != null && !showRailNavigation) {
                         IconButton(
                             onClick = onOpenSettings,
                             modifier = Modifier.testTag("search.settingsButton"),
                         ) {
-                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings",
+                                tint = colors.text,
+                            )
                         }
                     }
                 },
@@ -139,7 +161,7 @@ fun SearchScreen(
                 OutlinedTextField(
                     value = uiState.query,
                     onValueChange = resolvedViewModel::onQueryChanged,
-                    placeholder = { Text("Search decks, cards, tags…") },
+                    placeholder = { Text("Search decks, cards, tags…", color = colors.muted) },
                     singleLine = true,
                     leadingIcon = {
                         Icon(
@@ -154,7 +176,11 @@ fun SearchScreen(
                                 onClick = resolvedViewModel::clearQuery,
                                 modifier = Modifier.testTag("search.clearButton"),
                             ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    tint = colors.muted,
+                                )
                             }
                         }
                     },
@@ -163,6 +189,15 @@ fun SearchScreen(
                         onSearch = { resolvedViewModel.submitImmediateSearch() },
                     ),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.surface,
+                        unfocusedContainerColor = colors.surface,
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.text,
+                        unfocusedTextColor = colors.text,
+                        cursorColor = colors.accent,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -171,6 +206,17 @@ fun SearchScreen(
 
                 // Deck & client-side Tag filter chips row
                 if (uiState.allDecks.isNotEmpty() || uiState.availableTags.isNotEmpty()) {
+                    val accentText = if (colors.isDark) colors.easy else colors.accent
+                    val chipColors = FilterChipDefaults.filterChipColors(
+                        containerColor = colors.surface,
+                        labelColor = colors.text,
+                        iconColor = colors.muted,
+                        selectedContainerColor = colors.accentTint,
+                        selectedLabelColor = accentText,
+                        selectedLeadingIconColor = accentText,
+                        selectedTrailingIconColor = accentText,
+                    )
+
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -179,9 +225,19 @@ fun SearchScreen(
                         if (uiState.allDecks.isNotEmpty()) {
                             item(key = "filter_deck") {
                                 val selectedDeck = uiState.selectedDeck
+                                val isDeckSelected = selectedDeck != null
                                 FilterChip(
-                                    selected = selectedDeck != null,
+                                    selected = isDeckSelected,
                                     onClick = { showDeckFilterSheet = true },
+                                    colors = chipColors,
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isDeckSelected,
+                                        borderColor = colors.border,
+                                        selectedBorderColor = colors.accent.copy(alpha = 0.45f),
+                                        borderWidth = RemLayout.hairline,
+                                        selectedBorderWidth = RemLayout.hairline,
+                                    ),
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Outlined.FilterList,
@@ -191,7 +247,7 @@ fun SearchScreen(
                                     },
                                     label = {
                                         Text(
-                                            text = selectedDeck?.let { SearchSupport.formatDeckPath(it.name) }
+                                            text = selectedDeck?.let { DeckTreeBuilder.displayPath(it.name) }
                                                 ?: "All decks",
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -228,6 +284,15 @@ fun SearchScreen(
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { resolvedViewModel.onSelectTagFilter(tag) },
+                                colors = chipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = colors.border,
+                                    selectedBorderColor = colors.accent.copy(alpha = 0.45f),
+                                    borderWidth = RemLayout.hairline,
+                                    selectedBorderWidth = RemLayout.hairline,
+                                ),
                                 label = { Text("#$tag") },
                                 modifier = Modifier.testTag("search.tagChip.$tag"),
                             )
@@ -311,22 +376,27 @@ private fun SearchResultsBody(
                 modifier = modifier
                     .fillMaxSize()
                     .testTag("search.suggestedDecksList"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                item(key = "suggested_header") {
-                    RemSectionHeader(title = "Decks")
-                }
-                items(
-                    items = uiState.suggestedDecks,
-                    key = { "suggested_${it.id}" },
-                ) { deck ->
-                    DeckSearchRow(
-                        deck = deck,
-                        highlightTerms = emptyList(),
-                        colors = colors,
-                        onClick = { onOpenDeck(deck.id) },
-                    )
+                item(key = "suggested_decks_section") {
+                    val deckWord = if (uiState.suggestedDecks.size == 1) "deck" else "decks"
+                    RemGroupedSection(
+                        title = "Jump to Deck",
+                        trailingHeaderText = "${uiState.suggestedDecks.size} $deckWord",
+                    ) {
+                        uiState.suggestedDecks.forEachIndexed { index, deck ->
+                            DeckSearchRow(
+                                deck = deck,
+                                highlightTerms = emptyList(),
+                                colors = colors,
+                                onClick = { onOpenDeck(deck.id) },
+                            )
+                            if (index < uiState.suggestedDecks.lastIndex) {
+                                RemGroupedDivider(startIndent = 52.dp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -370,65 +440,83 @@ private fun SearchResultsBody(
                 modifier = modifier
                     .fillMaxSize()
                     .testTag("search.resultsList"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Matching Decks ALWAYS surfaced ABOVE matching Cards
+                // Matching Decks ALWAYS surfaced ABOVE matching Cards inside a grouped section
                 if (displayedDecks.isNotEmpty()) {
-                    item(key = "decks_header") {
-                        RemSectionHeader(
-                            title = "Decks (${displayedDecks.size})",
-                            modifier = Modifier.testTag("search.decksHeader"),
-                        )
-                    }
-                    items(
-                        items = displayedDecks,
-                        key = { "deck_${it.id}" },
-                    ) { deck ->
-                        DeckSearchRow(
-                            deck = deck,
-                            highlightTerms = deckTerms,
-                            colors = colors,
-                            onClick = { onOpenDeck(deck.id) },
-                        )
-                    }
-                }
-
-                // Matching Cards section
-                if (filteredCards.isNotEmpty() || uiState.isSearching) {
-                    item(key = "cards_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = if (displayedDecks.isNotEmpty()) 8.dp else 0.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    item(key = "decks_section") {
+                        Column {
+                            val deckWord = if (displayedDecks.size == 1) "deck" else "decks"
                             RemSectionHeader(
-                                title = "Cards (${filteredCards.size})",
-                                modifier = Modifier.testTag("search.cardsHeader"),
+                                title = "Decks",
+                                trailingText = "${displayedDecks.size} $deckWord",
+                                uppercase = false,
+                                modifier = Modifier.testTag("search.decksHeader"),
                             )
-                            if (uiState.isSearching) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accent,
-                                )
+                            RemGroupedSection {
+                                displayedDecks.forEachIndexed { index, deck ->
+                                    DeckSearchRow(
+                                        deck = deck,
+                                        highlightTerms = deckTerms,
+                                        colors = colors,
+                                        onClick = { onOpenDeck(deck.id) },
+                                    )
+                                    if (index < displayedDecks.lastIndex) {
+                                        RemGroupedDivider(startIndent = 52.dp)
+                                    }
+                                }
                             }
                         }
                     }
-                    items(
-                        items = filteredCards,
-                        key = { "card_${it.card.id}" },
-                    ) { hit ->
-                        val meta = remember(hit, query) { SearchSupport.buildRowMeta(hit, query) }
-                        CardSearchRow(
-                            hit = hit,
-                            meta = meta,
-                            selectedTag = uiState.selectedTag,
-                            colors = colors,
-                            onClick = { onTapCard(hit) },
-                        )
+                }
+
+                // Matching Cards section inside a grouped section
+                if (filteredCards.isNotEmpty() || uiState.isSearching) {
+                    item(key = "cards_section") {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val cardWord = if (filteredCards.size == 1) "card" else "cards"
+                                RemSectionHeader(
+                                    title = "Cards",
+                                    trailingText = "${filteredCards.size} $cardWord",
+                                    uppercase = false,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("search.cardsHeader"),
+                                )
+                                if (uiState.isSearching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.accent,
+                                    )
+                                }
+                            }
+                            if (filteredCards.isNotEmpty()) {
+                                RemGroupedSection {
+                                    filteredCards.forEachIndexed { index, hit ->
+                                        val meta = remember(hit, query) { SearchSupport.buildRowMeta(hit, query) }
+                                        CardSearchRow(
+                                            hit = hit,
+                                            meta = meta,
+                                            selectedTag = uiState.selectedTag,
+                                            colors = colors,
+                                            onClick = { onTapCard(hit) },
+                                        )
+                                        if (index < filteredCards.lastIndex) {
+                                            RemGroupedDivider(startIndent = 16.dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -443,7 +531,7 @@ private fun DeckSearchRow(
     colors: RemColors,
     onClick: () -> Unit,
 ) {
-    val displayName = SearchSupport.formatDeckPath(deck.name)
+    val displayName = DeckTreeBuilder.displayPath(deck.name)
     val highlightedName = remember(displayName, highlightTerms, colors) {
         SearchSupport.buildHighlightedText(
             text = displayName,
@@ -453,40 +541,49 @@ private fun DeckSearchRow(
         )
     }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("search.deckRow.${deck.id}"),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RemDeckBadge(
-                colorHex = deck.color,
-                icon = deck.icon,
-                size = 34.dp,
+        RemDeckBadge(
+            colorHex = deck.color,
+            icon = deck.icon,
+            size = 28.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = highlightedName,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = highlightedName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${deck.totalCards} cards · ${deck.dueCount} due",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
-            }
+            val cardWord = if (deck.totalCards == 1u) "card" else "cards"
+            Text(
+                text = "${deck.totalCards} $cardWord",
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
+                color = colors.muted,
+            )
         }
+        if (deck.dueCount > 0u) {
+            Spacer(modifier = Modifier.width(8.dp))
+            RemPillBadge(
+                text = "${deck.dueCount} due",
+                tone = RemPillTone.Accent,
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            tint = colors.faint,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -498,6 +595,7 @@ private fun CardSearchRow(
     colors: RemColors,
     onClick: () -> Unit,
 ) {
+    val accentText = if (colors.isDark) colors.easy else colors.accent
     val highlightedFront = remember(meta.frontPreview, meta.highlightTerms, colors) {
         SearchSupport.buildHighlightedText(
             text = meta.frontPreview,
@@ -527,108 +625,101 @@ private fun CardSearchRow(
         }
     }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("search.cardRow.${hit.card.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        // Header row: Deck badge/path + state badge
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Header row: Deck badge/path + state badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                RemDeckBadge(
-                    colorHex = hit.deckColor,
-                    icon = hit.deckIcon,
-                    size = 20.dp,
-                )
-                Text(
-                    text = meta.displayDeckName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                CardStateBadgePill(
-                    badge = meta.stateBadge,
-                    colors = colors,
-                )
-            }
+            RemDeckBadge(
+                colorHex = hit.deckColor,
+                icon = hit.deckIcon,
+                size = 20.dp,
+            )
+            Text(
+                text = meta.displayDeckName,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            CardStateBadgePill(
+                badge = meta.stateBadge,
+            )
+        }
 
-            // Front row: optional Cloze/IO pill + highlighted front snippet
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val clozeBadge = meta.clozeBadge
-                if (clozeBadge != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (meta.clozeBadgeEmphasized) colors.accentTint else colors.bgInset,
-                    ) {
-                        Text(
-                            text = clozeBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = if (meta.clozeBadgeEmphasized) colors.accent else colors.muted,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+        // Front row: optional Cloze/IO pill + highlighted front snippet
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val clozeBadge = meta.clozeBadge
+            if (clozeBadge != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (meta.clozeBadgeEmphasized) colors.accentTint else colors.bgInset,
+                ) {
+                    Text(
+                        text = clozeBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (meta.clozeBadgeEmphasized) accentText else colors.muted,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
-                Text(
-                    text = highlightedFront,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = if (hit.card.suspended) colors.muted else colors.text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
+            Text(
+                text = highlightedFront,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (hit.card.suspended) colors.muted else colors.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
-            if (highlightedBack != null) {
-                Text(
-                    text = highlightedBack,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        if (highlightedBack != null) {
+            Text(
+                text = highlightedBack,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
-            if (highlightedRationale != null) {
-                Text(
-                    text = highlightedRationale,
-                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        if (highlightedRationale != null) {
+            Text(
+                text = highlightedRationale,
+                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
-            if (meta.visibleTags.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (tag in meta.visibleTags) {
-                        val emphasized = tag in meta.matchingTags ||
-                            tag.equals(selectedTag, ignoreCase = true)
-                        Text(
-                            text = "#$tag",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (emphasized) colors.accent else colors.faint,
-                        )
-                    }
+        if (meta.visibleTags.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (tag in meta.visibleTags) {
+                    val emphasized = tag in meta.matchingTags ||
+                        tag.equals(selectedTag, ignoreCase = true)
+                    Text(
+                        text = "#$tag",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (emphasized) accentText else colors.faint,
+                    )
                 }
             }
         }
@@ -638,27 +729,19 @@ private fun CardSearchRow(
 @Composable
 private fun CardStateBadgePill(
     badge: CardStateBadge,
-    colors: RemColors,
 ) {
-    val (bgColor, fgColor) = when (badge) {
-        CardStateBadge.New -> colors.accentTint to colors.accent
-        CardStateBadge.Learning -> colors.hardBg to colors.hard
-        CardStateBadge.Review -> colors.goodBg to colors.good
-        CardStateBadge.Relearning -> colors.againBg to colors.again
-        CardStateBadge.Suspended -> colors.bgInset to colors.muted
+    val tone = when (badge) {
+        CardStateBadge.New -> RemPillTone.Accent
+        CardStateBadge.Learning -> RemPillTone.Hard
+        CardStateBadge.Review -> RemPillTone.Good
+        CardStateBadge.Relearning -> RemPillTone.Again
+        CardStateBadge.Suspended -> RemPillTone.Neutral
     }
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = bgColor,
+    RemPillBadge(
+        text = badge.label,
+        tone = tone,
         modifier = Modifier.testTag("search.cardStateBadge.${badge.name.lowercase()}"),
-    ) {
-        Text(
-            text = badge.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = fgColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-        )
-    }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -672,57 +755,78 @@ private fun DeckFilterBottomSheet(
     val colors = RemThemeTokens.colors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
+        containerColor = colors.groupedBg,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = "Filter by Deck",
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.text,
             )
-            Surface(
-                onClick = { onSelectDeck(null) },
-                shape = RoundedCornerShape(RemLayout.radiusMd),
-                color = if (selectedDeckId == null) colors.accentTint else colors.bg,
-                border = BorderStroke(1.dp, if (selectedDeckId == null) colors.accent else colors.border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("search.deckFilterOption.all"),
-            ) {
-                Text(
-                    text = "All decks",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.text,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                )
-            }
-            for (deck in decks) {
-                val selected = deck.id == selectedDeckId
-                Surface(
-                    onClick = { onSelectDeck(deck.id) },
-                    shape = RoundedCornerShape(RemLayout.radiusMd),
-                    color = if (selected) colors.accentTint else colors.bg,
-                    border = BorderStroke(1.dp, if (selected) colors.accent else colors.border),
+            RemGroupedSection {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("search.deckFilterOption.${deck.id}"),
+                        .clickable { onSelectDeck(null) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("search.deckFilterOption.all"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    Text(
+                        text = "All decks",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (selectedDeckId == null) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = colors.text,
+                    )
+                    if (selectedDeckId == null) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Selected",
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                for (deck in decks) {
+                    val selected = deck.id == selectedDeckId
+                    RemGroupedDivider(startIndent = 14.dp)
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectDeck(deck.id) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("search.deckFilterOption.${deck.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RemDeckBadge(colorHex = deck.color, icon = deck.icon, size = 26.dp)
+                        RemDeckBadge(colorHex = deck.color, icon = deck.icon, size = 24.dp)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = SearchSupport.formatDeckPath(deck.name),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = DeckTreeBuilder.displayPath(deck.name),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
                             color = colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (selected) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Selected",
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -743,7 +847,7 @@ private fun SearchCardPreviewSheet(
     val colors = RemThemeTokens.colors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
+        containerColor = colors.groupedBg,
     ) {
         Column(
             modifier = Modifier
@@ -761,30 +865,28 @@ private fun SearchCardPreviewSheet(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     RemDeckBadge(colorHex = hit.deckColor, icon = hit.deckIcon, size = 24.dp)
                     Text(
-                        text = SearchSupport.formatDeckPath(hit.deckName),
+                        text = DeckTreeBuilder.displayPath(hit.deckName),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 CardStateBadgePill(
                     badge = CardStateBadge.fromCard(hit.card),
-                    colors = colors,
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(RemLayout.radiusMd),
-                color = colors.bg,
-                border = BorderStroke(1.dp, colors.border),
+            RemCardSurface(
                 modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(14.dp),
+                elevated = false,
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     cardRenderer.Render(
                         markdown = hit.card.front,
                         isRevealed = true,
@@ -794,7 +896,10 @@ private fun SearchCardPreviewSheet(
                         onOpenImageLightbox = { _, _, _ -> },
                     )
                     if (hit.card.back.isNotBlank()) {
-                        HorizontalDivider(color = colors.border)
+                        HorizontalDivider(
+                            thickness = RemLayout.hairline,
+                            color = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f),
+                        )
                         cardRenderer.Render(
                             markdown = hit.card.back,
                             isRevealed = true,
@@ -813,6 +918,8 @@ private fun SearchCardPreviewSheet(
             ) {
                 OutlinedButton(
                     onClick = onOpenDeck,
+                    shape = RoundedCornerShape(RemLayout.radiusMd),
+                    border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("search.previewOpenDeckButton"),
@@ -823,6 +930,7 @@ private fun SearchCardPreviewSheet(
                 }
                 Button(
                     onClick = onEditCard,
+                    shape = RoundedCornerShape(RemLayout.radiusMd),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("search.previewEditCardButton"),
