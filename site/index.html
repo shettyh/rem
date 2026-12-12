@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="rem is a calm, local-first spaced repetition app for Mac, Windows, Linux, iPhone, iPhone Duo, iPad, and Android — compatible with Anki .apkg decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, Widgets, Share Sheet, optional AI agent capture, and real-time Cloud Sync."
+      content="rem is a calm, local-first spaced repetition app for Mac, Windows, Linux, iPhone, iPhone Duo, iPad, and Android (open-source preview) — compatible with Anki .apkg decks, Image Occlusion, Cloze, LaTeX math, audio, adaptive FSRS-7 scheduling, Widgets, Share Sheet, optional AI agent capture, and real-time Cloud Sync."
     />
     <meta name="theme-color" content="#f8f7f4" />
     <meta property="og:title" content="rem — build understanding that lasts" />
     <meta
       property="og:description"
-      content="Calm, local-first flashcards for medicine, research, languages, exams, and engineering. Bring your Anki decks, create Cloze and Image Occlusion cards, and study with adaptive FSRS-7 on desktop, iPhone, iPhone Duo, iPad, and Android."
+      content="Calm, local-first flashcards for medicine, research, languages, exams, and engineering. Bring your Anki decks, create Cloze and Image Occlusion cards, and study with adaptive FSRS-7 on desktop, iPhone, iPhone Duo, iPad, and Android (preview)."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://shettyh.github.io/rem/" />
@@ -54,13 +54,14 @@
     <main id="main">
       <section class="hero shell" id="top">
         <div class="hero-copy">
-          <p class="eyebrow"><span></span> Mac · Windows · Linux · iPhone · Duo · iPad · Android</p>
+          <p class="eyebrow"><span></span> Mac · Windows · Linux · iPhone · Duo · iPad · Android (Preview)</p>
           <h1>Study deeply. <em>Remember what matters.</em></h1>
           <p class="hero-lede">
             A calm, local-first flashcard app for medicine, research, languages, exams, and
             engineering. Bring your existing Anki decks, create Cloze, LaTeX, and Image Occlusion
             cards, study with adaptive spaced repetition (FSRS-7) across desktop, iPhone, iPhone
-            Duo, iPad, and Android — and optionally pair with AI agents to draft source-cited cards.
+            Duo, iPad, and Android (open-source preview) — and optionally pair with AI agents to
+            draft source-cited cards.
           </p>
           <div class="hero-actions">
             <a class="button button-primary" href="#install">
@@ -969,15 +970,15 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >App Store</a>
-              plus a native Kotlin &amp; Jetpack Compose
+              plus an open-source Kotlin &amp; Jetpack Compose
               <a
                 class="inline-link"
                 href="https://github.com/shettyh/rem/blob/main/android/README.md"
                 target="_blank"
                 rel="noopener noreferrer"
-              >Android 14+ app</a>
-              for phones, foldables &amp; tablets — with Home Screen widgets, Share capture,
-              hardware shortcuts, and direct <code>.apkg</code> import.
+              >Android 14+ preview</a>
+              (Google Play release upcoming) for phones, foldables &amp; tablets — with Home Screen
+              widgets, Share capture, hardware shortcuts, and direct <code>.apkg</code> import.
             </p>
           </article>
           <article>
@@ -1278,7 +1279,8 @@ JSON
             <p>
               Every local study feature is 100% free forever — no account required. Choose your
               device to download a ready-to-install desktop app, get rem for iPhone &amp; iPad on
-              the App Store, or explore the native Android companion.
+              the App Store, or preview the open-source Android companion ahead of its Google Play
+              release.
             </p>
             <div class="release-meta">
               <span class="release-badge" data-release-version>Latest release</span>
@@ -1592,18 +1594,19 @@ JSON
               >
                 <div class="platform-panel-head">
                   <h3>rem for Android</h3>
-                  <span class="platform-chip">Android 14+ · Phones, Foldables &amp; Tablets</span>
+                  <span class="platform-chip">Open-source preview · Google Play coming soon</span>
                 </div>
                 <p class="platform-panel-desc">
-                  Native Kotlin &amp; Jetpack Compose Material 3 companion sharing the exact same
-                  Rust FSRS-7 engine — featuring 100% free offline study, adaptive foldable &amp;
-                  tablet layouts, Glance Home Screen widgets, Share Target capture, streaming Anki
-                  <code>.apkg</code> import, Image Occlusion, Cloze, LaTeX math, audio, and
-                  optional Google Play Cloud Sync.
+                  Native Kotlin &amp; Jetpack Compose companion for Android 14+ phones, foldables,
+                  and tablets, sharing the exact same Rust FSRS-7 engine — featuring 100% free
+                  offline study, adaptive layouts, Glance Home Screen widgets, Share Target
+                  capture, streaming Anki <code>.apkg</code> import, Image Occlusion, Cloze, LaTeX
+                  math, audio, and optional Cloud Sync. Currently available to build from source
+                  while Google Play Store distribution is being prepared.
                 </p>
                 <div class="download-actions">
                   <a
-                    class="button button-primary download-btn"
+                    class="button download-btn-alt"
                     href="https://github.com/shettyh/rem/blob/main/android/README.md"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1612,14 +1615,29 @@ JSON
                       <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" />
                     </svg>
                     <span>
-                      <strong>Android Build &amp; Play Guide</strong>
-                      <small>Open-source Kotlin &amp; Compose · Android 14+ (64-bit)</small>
+                      <strong>Build preview from source</strong>
+                      <small>Open-source setup guide · Android 14+ (64-bit)</small>
+                    </span>
+                  </a>
+                  <a
+                    class="button download-btn-alt"
+                    href="https://github.com/shettyh/rem/tree/main/android"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" />
+                    </svg>
+                    <span>
+                      <strong>Browse Android source</strong>
+                      <small>Kotlin &amp; Jetpack Compose · Apache-2.0</small>
                     </span>
                   </a>
                 </div>
                 <p class="platform-subnote">
-                  Single Google Play Store <code>.aab</code> path with optional Google Play Billing
-                  and full cross-platform Cloud Sync with Desktop, CLI, and iOS.
+                  Google Play Store release is upcoming (not yet live). Once published, rem for
+                  Android will ship as a single Google Play <code>.aab</code> with 100% free
+                  offline study and optional Cloud Sync across Desktop, CLI, iOS, and Android.
                 </p>
               </div>
             </div>
@@ -1720,7 +1738,7 @@ JSON
           <img src="./assets/favicon.png" width="30" height="30" alt="" />
           <span>rem</span>
         </a>
-        <p>Calm, local-first spaced repetition for desktop, iPhone, iPhone Duo, iPad, and Android.</p>
+        <p>Calm, local-first spaced repetition for desktop, iPhone, iPhone Duo, iPad, and Android (open-source preview).</p>
         <div class="footer-links">
           <a
             href="https://apps.apple.com/app/rem-spaced-repetition/id6837915213"
@@ -1729,7 +1747,7 @@ JSON
           >
             App Store
           </a>
-          <a href="https://github.com/shettyh/rem/blob/main/android/README.md">Android</a>
+          <a href="https://github.com/shettyh/rem/blob/main/android/README.md">Android (preview)</a>
           <a href="https://rem-sync.shettyh.fyi/premium">Cloud sync</a>
           <a href="https://github.com/shettyh/rem/blob/main/skills/rem-card-capture/SKILL.md">Agent skill</a>
           <a href="https://github.com/shettyh/rem/blob/main/docs/cli.md">CLI docs</a>
