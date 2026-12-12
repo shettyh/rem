@@ -13,7 +13,8 @@ use rem_sync::{
     generate_pkce_pair, load_collection_credentials, save_collection_credentials,
     scoped_credential_account, sign_out_with_client, start_trial_with_client,
     sync_with_credentials, validate_server_url, verify_apple_transaction_with_client,
-    verify_dev_token_with_client, AccountProfile, AuthAccount, AuthClient, AuthProviders,
+    verify_dev_token_with_client, verify_google_purchase_with_client, AccountProfile, AuthAccount,
+    AuthClient, AuthProviders,
     AuthTokenResponse, CredentialStore, DownloadedAsset, EntitlementInfo, EntitlementState,
     LoopbackOAuthServer, MemoryCredentialStore, OAuthProvider, StoredCredentials, SyncError,
     SyncRequest, SyncResponse, SyncTransport,
@@ -221,6 +222,52 @@ impl AuthClient for MockAuthClient {
                 sync_enabled: true,
                 provider: Some("apple".into()),
                 plan: Some(format!("jws_len:{}", signed_transaction_info.len())),
+                expires_at: Some(9_999_999_999),
+                cancel_at_period_end: false,
+                can_start_trial: false,
+                trial_days: 30,
+                price_display: "$5/year".into(),
+                can_subscribe_polar: false,
+                can_manage_billing: false,
+            }),
+        })
+    }
+
+    fn verify_google_purchase(
+        &self,
+        access_token: &str,
+        purchase_token: &str,
+        product_id: &str,
+    ) -> Result<AccountProfile, SyncError> {
+        if access_token != *self.valid_token.lock().unwrap() {
+            return Err(SyncError::Unauthorized);
+        }
+        if purchase_token == "revoked-token" {
+            return Err(SyncError::Http {
+                status: 403,
+                message: "Purchase revoked [purchase_revoked]".into(),
+            });
+        }
+        if purchase_token == "already-linked-token" {
+            return Err(SyncError::Http {
+                status: 409,
+                message: "Already linked [google_purchase_already_linked]".into(),
+            });
+        }
+        Ok(AccountProfile {
+            id: self.account_id.clone(),
+            email: Some("alice@example.com".into()),
+            providers: vec!["google".into()],
+            auth_method: "jwt".into(),
+            sync_enabled: true,
+            subscription_required: true,
+            subscription_status: Some("active".into()),
+            upgrade_url: None,
+            entitlement: Some(EntitlementInfo {
+                state: EntitlementState::Active,
+                sync_enabled: true,
+                provider: Some("google_play".into()),
+                plan: Some(format!("{product_id}:{}", purchase_token.len())),
                 expires_at: Some(9_999_999_999),
                 cancel_at_period_end: false,
                 can_start_trial: false,
@@ -598,6 +645,88 @@ fn entitlement_calls_refresh_jwt_on_401_for_account_trial_and_billing() {
         Some("jws_len:11")
     );
     assert_eq!(*auth.refresh_count.lock().unwrap(), 5);
+
+    // 6. verify_google_purchase succeeds directly when token is valid
+    let google_ok = verify_google_purchase_with_client(
+        &collection,
+        &store,
+        &auth,
+        "gp-token-ok",
+        "rem_premium_yearly",
+        7_500,
+    )
+    .unwrap();
+    assert_eq!(
+        google_ok.entitlement.as_ref().map(|e| e.state),
+        Some(EntitlementState::Active)
+    );
+    assert_eq!(
+        google_ok
+            .entitlement
+            .as_ref()
+            .and_then(|e| e.provider.as_deref()),
+        Some("google_play")
+    );
+    assert_eq!(
+        google_ok.entitlement.as_ref().and_then(|e| e.plan.as_deref()),
+        Some("rem_premium_yearly:11")
+    );
+    assert_eq!(*auth.refresh_count.lock().unwrap(), 5);
+
+    // 7. verify_google_purchase refreshes on 401 and retries
+    *auth.valid_token.lock().unwrap() = "jwt-rotated-google".into();
+    let google_refreshed = verify_google_purchase_with_client(
+        &collection,
+        &store,
+        &auth,
+        "gp-token-retry",
+        "rem_premium_yearly",
+        8_000,
+    )
+    .unwrap();
+    assert_eq!(
+        google_refreshed
+            .entitlement
+            .as_ref()
+            .and_then(|e| e.provider.as_deref()),
+        Some("google_play")
+    );
+    assert_eq!(
+        google_refreshed
+            .entitlement
+            .as_ref()
+            .and_then(|e| e.plan.as_deref()),
+        Some("rem_premium_yearly:14")
+    );
+    assert_eq!(*auth.refresh_count.lock().unwrap(), 6);
+
+    // 8. verify_google_purchase propagates 403/409 errors without refreshing
+    let err_403 = verify_google_purchase_with_client(
+        &collection,
+        &store,
+        &auth,
+        "revoked-token",
+        "rem_premium_yearly",
+        8_500,
+    );
+    assert!(matches!(
+        err_403,
+        Err(SyncError::Http { status: 403, ref message }) if message.contains("purchase_revoked")
+    ));
+    let err_409 = verify_google_purchase_with_client(
+        &collection,
+        &store,
+        &auth,
+        "already-linked-token",
+        "rem_premium_yearly",
+        8_600,
+    );
+    assert!(matches!(
+        err_409,
+        Err(SyncError::Http { status: 409, ref message })
+            if message.contains("google_purchase_already_linked")
+    ));
+    assert_eq!(*auth.refresh_count.lock().unwrap(), 6);
 }
 
 /// Simulates `sync-server`'s strict single-use rotating refresh tokens:
@@ -744,6 +873,15 @@ impl AuthClient for StrictRotatingAuthClient {
         &self,
         _bearer_token: &str,
         _signed_transaction_info: &str,
+    ) -> Result<AccountProfile, SyncError> {
+        unimplemented!()
+    }
+
+    fn verify_google_purchase(
+        &self,
+        _access_token: &str,
+        _purchase_token: &str,
+        _product_id: &str,
     ) -> Result<AccountProfile, SyncError> {
         unimplemented!()
     }
@@ -1004,6 +1142,14 @@ fn refresh_does_not_resurrect_credentials_deleted_during_in_flight_refresh() {
             unimplemented!()
         }
         fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn verify_google_purchase(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AccountProfile, SyncError> {
             unimplemented!()
         }
         fn delete_account(&self, _: &str) -> Result<(), SyncError> {
@@ -1698,6 +1844,14 @@ fn refresh_retries_once_on_transport_error_and_bounds_retries() {
         fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
             unimplemented!()
         }
+        fn verify_google_purchase(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
         fn delete_account(&self, _: &str) -> Result<(), SyncError> {
             unimplemented!()
         }
@@ -2135,6 +2289,14 @@ fn refresh_and_persist_does_not_return_expired_midflight_external_replacement() 
             unimplemented!()
         }
         fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn verify_google_purchase(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AccountProfile, SyncError> {
             unimplemented!()
         }
         fn delete_account(&self, _: &str) -> Result<(), SyncError> {

@@ -523,8 +523,11 @@ pub struct StorageSummaryDto {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AuthProvidersDto {
-    pub apple: bool,
     pub google: bool,
+    pub apple: bool,
+    pub dev_token: bool,
+    pub subscription_required: bool,
+    pub upgrade_url: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

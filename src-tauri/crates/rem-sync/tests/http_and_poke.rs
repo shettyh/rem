@@ -306,13 +306,34 @@ fn http_auth_client_verifies_all_11_endpoints_wire_contracts_and_errors() {
         ("POST", "/v1/billing/apple/verify") => {
             MockHttpResponse::json(200, "OK", sample_account_json("usr_apple"))
         }
+        ("POST", "/v1/billing/google/verify") => match req.header("authorization") {
+            Some("Bearer good-jwt") => {
+                MockHttpResponse::json(200, "OK", sample_account_json("usr_google"))
+            }
+            Some("Bearer err-revoked") => MockHttpResponse::json(
+                403,
+                "Forbidden",
+                r#"{"error":"purchase_revoked","message":"This Google Play purchase was refunded or revoked."}"#,
+            ),
+            Some("Bearer err-linked") => MockHttpResponse::json(
+                409,
+                "Conflict",
+                r#"{"error":"google_purchase_already_linked","message":"Purchase already linked to another account."}"#,
+            ),
+            Some("Bearer err-expired") => MockHttpResponse::json(
+                400,
+                "Bad Request",
+                r#"{"error":"subscription_expired","message":"This subscription has expired."}"#,
+            ),
+            _ => MockHttpResponse::json(401, "Unauthorized", r#"{"error":"expired"}"#),
+        },
         ("DELETE", "/v1/account") => MockHttpResponse::json(200, "OK", r#"{"deleted":true}"#),
         _ => MockHttpResponse::text(404, "Not Found", "missing"),
     });
 
     let client = HttpAuthClient::new(&server.base_url).unwrap();
 
-    // Exercise all 11 AuthClient endpoints
+    // Exercise all 12 AuthClient endpoints
     let providers = client.fetch_providers().unwrap();
     assert!(
         providers.google
@@ -377,11 +398,18 @@ fn http_auth_client_verifies_all_11_endpoints_wire_contracts_and_errors() {
             .id,
         "usr_apple"
     );
+    assert_eq!(
+        client
+            .verify_google_purchase(" good-jwt ", "gp-tok-123", "rem_premium_yearly")
+            .unwrap()
+            .id,
+        "usr_google"
+    );
     client.delete_account(" good-jwt ").unwrap();
 
     // Assert exact wire methods, paths, trimmed Authorization headers, and camelCase JSON bodies
     let captured = server.captured();
-    assert_eq!(captured.len(), 11);
+    assert_eq!(captured.len(), 12);
     assert_eq!(
         (captured[0].method.as_str(), captured[0].path.as_str()),
         ("GET", "/v1/auth/providers")
@@ -437,6 +465,7 @@ fn http_auth_client_verifies_all_11_endpoints_wire_contracts_and_errors() {
         ("POST", "/v1/billing/polar/checkout"),
         ("POST", "/v1/billing/polar/portal"),
         ("POST", "/v1/billing/apple/verify"),
+        ("POST", "/v1/billing/google/verify"),
         ("DELETE", "/v1/account"),
     ];
     for (idx, (method, path)) in authed_routes.iter().enumerate() {
@@ -448,6 +477,34 @@ fn http_auth_client_verifies_all_11_endpoints_wire_contracts_and_errors() {
         captured[9].json(),
         serde_json::json!({ "signedTransactionInfo": "jws.payload.sig" })
     );
+    assert_eq!(
+        captured[10].json(),
+        serde_json::json!({
+            "purchaseToken": "gp-tok-123",
+            "productId": "rem_premium_yearly",
+        })
+    );
+
+    // verify_google_purchase error mapping (400, 401, 403, 409)
+    assert!(matches!(
+        client.verify_google_purchase("expired-jwt", "gp-tok", "rem_premium_yearly"),
+        Err(SyncError::Unauthorized)
+    ));
+    assert!(matches!(
+        client.verify_google_purchase("err-expired", "gp-tok", "rem_premium_yearly"),
+        Err(SyncError::Http { status: 400, message })
+            if message == "This subscription has expired. [subscription_expired]"
+    ));
+    assert!(matches!(
+        client.verify_google_purchase("err-revoked", "gp-tok", "rem_premium_yearly"),
+        Err(SyncError::Http { status: 403, message })
+            if message == "This Google Play purchase was refunded or revoked. [purchase_revoked]"
+    ));
+    assert!(matches!(
+        client.verify_google_purchase("err-linked", "gp-tok", "rem_premium_yearly"),
+        Err(SyncError::Http { status: 409, message })
+            if message == "Purchase already linked to another account. [google_purchase_already_linked]"
+    ));
 
     // check_auth_status error mappings & verify_dev_token whitespace trimming
     assert!(matches!(
