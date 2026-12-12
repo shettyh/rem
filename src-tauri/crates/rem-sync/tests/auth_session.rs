@@ -14,10 +14,9 @@ use rem_sync::{
     scoped_credential_account, sign_out_with_client, start_trial_with_client,
     sync_with_credentials, validate_server_url, verify_apple_transaction_with_client,
     verify_dev_token_with_client, verify_google_purchase_with_client, AccountProfile, AuthAccount,
-    AuthClient, AuthProviders,
-    AuthTokenResponse, CredentialStore, DownloadedAsset, EntitlementInfo, EntitlementState,
-    LoopbackOAuthServer, MemoryCredentialStore, OAuthProvider, StoredCredentials, SyncError,
-    SyncRequest, SyncResponse, SyncTransport,
+    AuthClient, AuthProviders, AuthTokenResponse, CredentialStore, DownloadedAsset,
+    EntitlementInfo, EntitlementState, LoopbackOAuthServer, MemoryCredentialStore, OAuthProvider,
+    StoredCredentials, SyncError, SyncRequest, SyncResponse, SyncTransport,
 };
 use tempfile::TempDir;
 
@@ -668,7 +667,10 @@ fn entitlement_calls_refresh_jwt_on_401_for_account_trial_and_billing() {
         Some("google_play")
     );
     assert_eq!(
-        google_ok.entitlement.as_ref().and_then(|e| e.plan.as_deref()),
+        google_ok
+            .entitlement
+            .as_ref()
+            .and_then(|e| e.plan.as_deref()),
         Some("rem_premium_yearly:11")
     );
     assert_eq!(*auth.refresh_count.lock().unwrap(), 5);
