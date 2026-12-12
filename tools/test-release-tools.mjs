@@ -569,3 +569,91 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
     `ok   - Android version.properties (${androidVersionName} -> VERSION_CODE ${currentCode}), Release Please sync, 16 KB packaging & Play Store invariants`,
   )
 }
+
+// 9. Android CI runner (`tools/ci-android.sh`) & iOS-parity UX sweep suite invariants
+{
+  const ciAndroidPath = path.join(ROOT_DIR, 'tools/ci-android.sh')
+  assert.ok(fs.existsSync(ciAndroidPath), 'tools/ci-android.sh must exist')
+  const ciAndroidSrc = fs.readFileSync(ciAndroidPath, 'utf8')
+  assert.match(ciAndroidSrc, /^#!\/usr\/bin\/env bash/, 'tools/ci-android.sh must have a bash shebang')
+  assert.match(ciAndroidSrc, /--fast/, 'tools/ci-android.sh must support --fast mode')
+  assert.match(ciAndroidSrc, /--full/, 'tools/ci-android.sh must support --full mode')
+  assert.match(
+    ciAndroidSrc,
+    /:core-ffi:testDebugUnitTest\s+:app:testDebugUnitTest/,
+    'tools/ci-android.sh must execute :core-ffi and :app debug unit tests',
+  )
+  assert.match(ciAndroidSrc, /:app:lintDebug/, 'tools/ci-android.sh must execute :app:lintDebug')
+  assert.match(
+    ciAndroidSrc,
+    /test-release-tools\.mjs/,
+    'tools/ci-android.sh must execute tools/test-release-tools.mjs',
+  )
+  assert.match(
+    ciAndroidSrc,
+    /build-android-jni\.sh/,
+    'tools/ci-android.sh --full must invoke tools/build-android-jni.sh',
+  )
+  assert.match(
+    ciAndroidSrc,
+    /:app:assembleRelease/,
+    'tools/ci-android.sh --full must assemble R8 release APK',
+  )
+  assert.match(
+    ciAndroidSrc,
+    /16384/,
+    'tools/ci-android.sh --full must enforce 16 KB ELF LOAD alignment',
+  )
+
+  // Verify bash syntax and --help exit cleanly
+  execFileSync('bash', ['-n', ciAndroidPath], { stdio: 'pipe' })
+  const helpOut = execFileSync('bash', [ciAndroidPath, '--help'], { encoding: 'utf8' })
+  assert.match(helpOut, /--fast/)
+  assert.match(helpOut, /--full/)
+
+  // Verify iOS-parity Android UX sweep test suites exist and cover required invariants
+  const nativeSweepPath = path.join(
+    ROOT_DIR,
+    'android/app/src/test/kotlin/com/shettyh/rem/ux/AndroidNativeUXSweepTest.kt',
+  )
+  assert.ok(fs.existsSync(nativeSweepPath), 'AndroidNativeUXSweepTest.kt must exist')
+  const nativeSweepSrc = fs.readFileSync(nativeSweepPath, 'utf8')
+  assert.match(nativeSweepSrc, /4\.5/, 'AndroidNativeUXSweepTest must enforce WCAG AA >= 4.5 contrast')
+  assert.match(nativeSweepSrc, /CardTextSize/, 'AndroidNativeUXSweepTest must verify CardTextSize contracts')
+  assert.match(nativeSweepSrc, /AppAppearance/, 'AndroidNativeUXSweepTest must verify AppAppearance contracts')
+  assert.match(nativeSweepSrc, /w393dp-h852dp/, 'AndroidNativeUXSweepTest must cover Phone 393x852 viewport')
+  assert.match(nativeSweepSrc, /w507dp-h852dp/, 'AndroidNativeUXSweepTest must cover Foldable/Split 507x852 viewport')
+  assert.match(nativeSweepSrc, /w834dp-h1194dp/, 'AndroidNativeUXSweepTest must cover Tablet Portrait 834x1194 viewport')
+  assert.match(nativeSweepSrc, /w1280dp-h800dp/, 'AndroidNativeUXSweepTest must cover Tablet Landscape 1280x800 viewport')
+  assert.match(nativeSweepSrc, /1\.5f/, 'AndroidNativeUXSweepTest must test 1.5f fontScale')
+  assert.match(nativeSweepSrc, /1\.8f/, 'AndroidNativeUXSweepTest must test 1.8f fontScale')
+  assert.match(nativeSweepSrc, /DeckTreeBuilder\.displayPath/, 'AndroidNativeUXSweepTest must verify DeckTreeBuilder.displayPath')
+
+  const flowSweepPath = path.join(
+    ROOT_DIR,
+    'android/app/src/test/kotlin/com/shettyh/rem/ux/AndroidUXFlowSweepTest.kt',
+  )
+  assert.ok(fs.existsSync(flowSweepPath), 'AndroidUXFlowSweepTest.kt must exist')
+  const flowSweepSrc = fs.readFileSync(flowSweepPath, 'utf8')
+  assert.match(flowSweepSrc, /99\+/, 'AndroidUXFlowSweepTest must verify 99+ due badge cap on large collections')
+  assert.match(flowSweepSrc, /deckEditor\.emoji/, 'AndroidUXFlowSweepTest must cover deck creation + emoji')
+  assert.match(flowSweepSrc, /capture\.saveAndAddAnotherButton/, 'AndroidUXFlowSweepTest must cover Save & Add Another')
+  assert.match(flowSweepSrc, /Discard unsaved changes\?/, 'AndroidUXFlowSweepTest must cover Discard guard')
+  assert.match(flowSweepSrc, /review\.cardSurface/, 'AndroidUXFlowSweepTest must cover Review tap-to-reveal')
+  assert.match(flowSweepSrc, /AppHardwareShortcut/, 'AndroidUXFlowSweepTest must cover tablet hardware keyboard shortcuts')
+
+  // Verify RemNavHost provides LocalShowRailNavigation to prevent duplicate TopAppBar Settings icons
+  const navHostSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/src/main/kotlin/com/shettyh/rem/ui/navigation/RemNavHost.kt'),
+    'utf8',
+  )
+  assert.match(
+    navHostSrc,
+    /LocalShowRailNavigation\s+provides\s+useNavigationRail/,
+    'RemNavHost must provide LocalShowRailNavigation to suppress duplicate Settings icons in rail mode',
+  )
+
+  console.log(
+    'ok   - Android CI runner (tools/ci-android.sh), UX sweep suites (AndroidNativeUXSweepTest + AndroidUXFlowSweepTest) & NavigationRail chrome invariants',
+  )
+}

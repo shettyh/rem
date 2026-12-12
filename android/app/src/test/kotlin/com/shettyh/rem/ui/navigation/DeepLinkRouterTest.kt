@@ -271,6 +271,22 @@ class DeepLinkRouterTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav.rail").assertIsDisplayed()
         composeRule.onNodeWithTag("nav.railSettings").assertIsDisplayed()
+
+        // LocalShowRailNavigation = true suppresses duplicate TopAppBar Settings icons on all 4 top-level tabs
+        composeRule.onNodeWithTag("today.settingsButton").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("nav.tab.${RemRoutes.DECKS}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("decks.settingsButton").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("nav.tab.${RemRoutes.STATS}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stats.settingsButton").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("nav.tab.${RemRoutes.SEARCH}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search.settingsButton").assertDoesNotExist()
+
         composeRule.onNodeWithTag("nav.railSettings").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings.screen").assertIsDisplayed()

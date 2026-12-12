@@ -52,7 +52,19 @@ Useful flags:
 
 `android/settings.gradle.kts` automatically locates the `rustls-platform-verifier-android` Cargo-bundled Maven repository via `cargo metadata` inside `dependencyResolutionManagement.repositories` (and respects `RUSTLS_PLATFORM_VERIFIER_MAVEN_DIR` if overridden).
 
-### 2. Run Gradle tests, Lint & builds
+### 2. Run Gradle tests, UX Sweep suites, Lint & builds
+
+Use the unified local CI runner (mirroring iOS CI stages):
+
+```sh
+# Fast local CI (release-tools + JVM/Robolectric unit & UX sweep suites + :app:lintDebug)
+bash tools/ci-android.sh --fast
+
+# Full CI (adds JNI build + R8 :app:assembleRelease + 16 KB ELF alignment verification)
+bash tools/ci-android.sh --full
+```
+
+Or run individual Gradle tasks directly:
 
 ```sh
 cd android
@@ -60,8 +72,11 @@ cd android
 # Host JVM & Robolectric unit/Compose tests (uses TestRemApplication + FakeRemEngine)
 ./gradlew :core-ffi:testDebugUnitTest :app:testDebugUnitTest
 
-# Android Lint
-./gradlew :app:lintDebug
+# iOS-parity Quiet Paper UX & E2E flow sweep suites only
+./gradlew :app:testDebugUnitTest --tests "com.shettyh.rem.ux.*"
+
+# Android Lint (--no-daemon --max-workers=1 avoids AGP Compose lint-cache races)
+./gradlew :app:lintDebug --no-daemon --max-workers=1
 
 # Debug APK (side-by-side applicationId com.shettyh.rem.debug)
 ./gradlew :app:assembleDebug
@@ -257,6 +272,7 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
       - 'android/**'
       - 'tools/build-android-jni.sh'
       - 'tools/check-android-env.sh'
+      - 'tools/ci-android.sh'
       - 'sync-server/**'
       - 'skills/**'
       - '**.md'
@@ -265,11 +281,30 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
 
 ### 3. `.github/workflows/ci.yml`
 
+Mirrors iOS's sharded CI matrix (`ios_matrix`) so Android PRs run JVM/Robolectric unit tests, Quiet Paper UX & flow sweeps (`AndroidNativeUXSweepTest` + `AndroidUXFlowSweepTest`), and Android Lint in parallel with the Rust JNI + R8 + 16 KB ELF verification shard:
+
 1. In `jobs.changes.outputs`, add:
    ```yaml
       android: ${{ steps.filter.outputs.android }}
+      android_matrix: ${{ steps.filter.outputs.android_matrix }}
    ```
 2. In `jobs.changes` Python scope filter:
+   - Extend `emit(flags, ios_ui=True, android_ui=True)` to emit `android_matrix`:
+     ```python
+              if android_ui:
+                  android_targets = [
+                      {"shard": "unit-and-lint", "label": "Unit · UX Sweep · Lint"},
+                      {"shard": "jni-and-release", "label": "JNI · R8 · 16KB ELF"},
+                  ]
+              else:
+                  android_targets = [
+                      {"shard": "full", "label": "JNI · Unit · Lint · R8 16KB"},
+                  ]
+              android_matrix_json = json.dumps(android_targets, separators=(",", ":"))
+              # Inside `with open(out_path, "a", encoding="utf-8") as f:`
+              print(f"scope android_matrix={android_matrix_json}")
+              f.write(f"android_matrix={android_matrix_json}\n")
+     ```
    - Add `"android": True,` to `all_true`.
    - Extend `release_tools_patterns` with:
      ```python
@@ -280,6 +315,8 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
               "android/core-ffi/consumer-rules.pro",
               "android/app/proguard-rules.pro",
               "android/app/src/main/res/xml/**",
+              "android/app/src/test/kotlin/com/shettyh/rem/ux/**",
+              "android/app/src/main/kotlin/com/shettyh/rem/ui/navigation/RemNavHost.kt",
               ".github/workflows/android-play.yml",
      ```
    - Rename `ios_core_patterns` to `mobile_core_patterns` (same patterns covering `Cargo.toml`, `Cargo.lock`, and `rem-core`, `rem-sync`, `rem-sync-reduce`, `rem-ffi`, `uniffi-bindgen`) and compute Android change detection:
@@ -287,6 +324,7 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
           android_tool_patterns = [
               "tools/build-android-jni.sh",
               "tools/check-android-env.sh",
+              "tools/ci-android.sh",
               ".github/workflows/ci.yml",
           ]
           android_ui_changed = any(
@@ -297,12 +335,12 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
           ) or matches(android_tool_patterns)
           android_changed = android_ui_changed or matches(mobile_core_patterns)
      ```
-   - Add `"android": android_changed,` to `flags`.
-3. Add the `android` job to `.github/workflows/ci.yml`:
+   - Add `"android": android_changed,` to `flags` and pass `android_ui=android_ui_changed` to `emit(...)`.
+3. Add the sharded `android` job to `.github/workflows/ci.yml`:
 
 ```yaml
   android:
-    name: Android (JNI · unit · lint · R8 16KB)
+    name: Android (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
@@ -310,8 +348,17 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       ANDROID_NDK_VERSION: '27.3.13750724'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.android_matrix) }}
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        if: matrix.shard != 'jni-and-release'
+        with:
+          node-version: 22
 
       - uses: actions/setup-java@v4
         with:
@@ -320,70 +367,60 @@ Add Android paths to `on.push.paths-ignore` (matching `'ios/**'`) so Android-onl
 
       - uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK 35, NDK r27+ & build tools
+      - name: Install Android SDK 35 & build tools
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Android NDK r27+, CMake & Ninja
+        if: matrix.shard != 'unit-and-lint'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;${ANDROID_NDK_VERSION}"
+          sdkmanager "ndk;${ANDROID_NDK_VERSION}"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.shard != 'unit-and-lint'
         with:
           targets: x86_64-linux-android
 
       - uses: swatinem/rust-cache@v2
+        if: matrix.shard != 'unit-and-lint'
         with:
           workspaces: ./src-tauri -> target
           key: android-x86_64-debug-nodebug
 
       - name: Install cargo-ndk
+        if: matrix.shard != 'unit-and-lint'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
 
-      - name: Build Android JNI (x86_64) & Kotlin bindings
-        run: bash tools/build-android-jni.sh --debug --abis x86_64
-
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android unit tests, Robolectric Compose tests & Lint
-        working-directory: android
-        run: ./gradlew :core-ffi:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug --stacktrace
-
-      - name: Verify R8 release build & 16 KB ELF alignment on all packaged .so libraries
+      - name: Run Android CI shard (${{ matrix.shard }})
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          (cd android && ./gradlew :app:assembleRelease --stacktrace)
-          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          test -f "$APK"
-          TMP_SO="$RUNNER_TEMP/android-apk-so"
-          rm -rf "$TMP_SO" && mkdir -p "$TMP_SO"
-          unzip -q "$APK" "*.so" -d "$TMP_SO"
-          READELF="$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -maxdepth 3 -name llvm-readelf | head -n 1)"
-          test -n "$READELF"
-          FOUND=0
-          while IFS= read -r so; do
-            FOUND=$((FOUND + 1))
-            case "$so" in
-              */arm64-v8a/*|*/x86_64/*) ;;
-              *) echo "::error::Unexpected non-64-bit library in APK: $so"; exit 1 ;;
-            esac
-            "$READELF" -lW "$so" | awk -v f="$so" '
-              $1 == "LOAD" {
-                align = strtonum($NF)
-                if (align < 16384 || align % 16384 != 0) {
-                  printf "::error::%s has LOAD alignment %s (< 16384)\n", f, $NF
-                  exit 1
-                }
-                seen++
-              }
-              END { if (seen == 0) { printf "::error::No LOAD segments in %s\n", f; exit 1 } }
-            '
-            echo "Verified 16 KB ELF alignment: $so"
-          done < <(find "$TMP_SO" -name "*.so" | sort)
-          test "$FOUND" -ge 2
+          case "$SHARD" in
+            unit-and-lint)
+              bash tools/ci-android.sh --fast
+              ;;
+            jni-and-release)
+              bash tools/ci-android.sh --jni-release-only --debug-jni --abis x86_64
+              ;;
+            full)
+              bash tools/ci-android.sh --full --debug-jni --abis x86_64
+              ;;
+            *)
+              echo "::error::Unknown Android CI shard: $SHARD"
+              exit 1
+              ;;
+          esac
 ```
 
 ### 4. `.github/workflows/release.yml`

@@ -5,7 +5,8 @@ import com.shettyh.rem.ffi.CustomStudyModeModel
 
 /**
  * Four static top-level navigation destinations shared across Compact NavigationBar
- * and Medium/Expanded NavigationRail. Settings is triggered from the top app bar gear icon.
+ * and Medium/Expanded NavigationRail. Settings is triggered from the top app bar gear icon
+ * on compact widths (`< 600.dp`) or the persistent NavigationRail anchor on expanded widths.
  */
 enum class RemTopLevelDestination(
     val route: String,

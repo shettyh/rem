@@ -3,10 +3,12 @@ package com.shettyh.rem.ui.navigation
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,7 +95,10 @@ import com.shettyh.rem.sync.OAuthManager
 import com.shettyh.rem.ui.components.RemConfirmDialog
 import com.shettyh.rem.ui.components.RemToastHost
 import com.shettyh.rem.ui.components.rememberRemToastState
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
+import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
@@ -370,99 +377,103 @@ fun RemNavHost(
             .testTag("nav.root"),
     ) {
         val useNavigationRail = maxWidth >= RAIL_BREAKPOINT
+        val dividerColor = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f)
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (useNavigationRail) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    if (showTopLevelChrome) {
-                        RemNavigationRail(
-                            currentRoute = currentRoute,
-                            dueBadgeText = dueBadgeText,
-                            onSelectDestination = { navigateTopLevel(it.route) },
-                            onOpenSettings = {
-                                navController.navigate(RemRoutes.SETTINGS) { launchSingleTop = true }
-                            },
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.fillMaxHeight(),
-                            color = colors.border,
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        RemAppNavGraph(
-                            navController = navController,
-                            startDestination = startDestination,
-                            services = services,
-                            oauthManager = resolvedOAuthManager,
-                            imageLoader = resolvedImageLoader,
-                            reviewReloadToken = reviewReloadToken,
-                            openNewDeckOnDecksTab = openNewDeckOnDecksTab,
-                            onConsumeOpenNewDeck = { openNewDeckOnDecksTab = false },
-                            onRequestCreateDeckFromOutside = {
-                                openNewDeckOnDecksTab = true
-                                navigateTopLevel(RemRoutes.DECKS)
-                            },
-                            onCardSaved = {
-                                reviewReloadToken += 1
-                            },
-                            onCompleteOnboarding = ::completeOnboardingAndNavigate,
-                            onShowToast = { text, isError ->
-                                toastState.show(text = text, isError = isError)
-                            },
-                        )
-                    }
-                }
-            } else {
-                Scaffold(
-                    containerColor = colors.bg,
-                    bottomBar = {
+        CompositionLocalProvider(LocalShowRailNavigation provides useNavigationRail) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (useNavigationRail) {
+                    Row(modifier = Modifier.fillMaxSize()) {
                         if (showTopLevelChrome) {
-                            RemNavigationBar(
+                            RemNavigationRail(
                                 currentRoute = currentRoute,
                                 dueBadgeText = dueBadgeText,
                                 onSelectDestination = { navigateTopLevel(it.route) },
+                                onOpenSettings = {
+                                    navController.navigate(RemRoutes.SETTINGS) { launchSingleTop = true }
+                                },
+                            )
+                            VerticalDivider(
+                                modifier = Modifier.fillMaxHeight(),
+                                thickness = RemLayout.hairline,
+                                color = dividerColor,
                             )
                         }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
-                    ) {
-                        RemAppNavGraph(
-                            navController = navController,
-                            startDestination = startDestination,
-                            services = services,
-                            oauthManager = resolvedOAuthManager,
-                            imageLoader = resolvedImageLoader,
-                            reviewReloadToken = reviewReloadToken,
-                            openNewDeckOnDecksTab = openNewDeckOnDecksTab,
-                            onConsumeOpenNewDeck = { openNewDeckOnDecksTab = false },
-                            onRequestCreateDeckFromOutside = {
-                                openNewDeckOnDecksTab = true
-                                navigateTopLevel(RemRoutes.DECKS)
-                            },
-                            onCardSaved = {
-                                reviewReloadToken += 1
-                            },
-                            onCompleteOnboarding = ::completeOnboardingAndNavigate,
-                            onShowToast = { text, isError ->
-                                toastState.show(text = text, isError = isError)
-                            },
-                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            RemAppNavGraph(
+                                navController = navController,
+                                startDestination = startDestination,
+                                services = services,
+                                oauthManager = resolvedOAuthManager,
+                                imageLoader = resolvedImageLoader,
+                                reviewReloadToken = reviewReloadToken,
+                                openNewDeckOnDecksTab = openNewDeckOnDecksTab,
+                                onConsumeOpenNewDeck = { openNewDeckOnDecksTab = false },
+                                onRequestCreateDeckFromOutside = {
+                                    openNewDeckOnDecksTab = true
+                                    navigateTopLevel(RemRoutes.DECKS)
+                                },
+                                onCardSaved = {
+                                    reviewReloadToken += 1
+                                },
+                                onCompleteOnboarding = ::completeOnboardingAndNavigate,
+                                onShowToast = { text, isError ->
+                                    toastState.show(text = text, isError = isError)
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Scaffold(
+                        containerColor = colors.groupedBg,
+                        bottomBar = {
+                            if (showTopLevelChrome) {
+                                RemNavigationBar(
+                                    currentRoute = currentRoute,
+                                    dueBadgeText = dueBadgeText,
+                                    onSelectDestination = { navigateTopLevel(it.route) },
+                                )
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = innerPadding.calculateBottomPadding()),
+                        ) {
+                            RemAppNavGraph(
+                                navController = navController,
+                                startDestination = startDestination,
+                                services = services,
+                                oauthManager = resolvedOAuthManager,
+                                imageLoader = resolvedImageLoader,
+                                reviewReloadToken = reviewReloadToken,
+                                openNewDeckOnDecksTab = openNewDeckOnDecksTab,
+                                onConsumeOpenNewDeck = { openNewDeckOnDecksTab = false },
+                                onRequestCreateDeckFromOutside = {
+                                    openNewDeckOnDecksTab = true
+                                    navigateTopLevel(RemRoutes.DECKS)
+                                },
+                                onCardSaved = {
+                                    reviewReloadToken += 1
+                                },
+                                onCompleteOnboarding = ::completeOnboardingAndNavigate,
+                                onShowToast = { text, isError ->
+                                    toastState.show(text = text, isError = isError)
+                                },
+                            )
+                        }
                     }
                 }
-            }
 
-            RemToastHost(
-                state = toastState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = if (showTopLevelChrome && !useNavigationRail) 76.dp else 16.dp)
-                    .testTag("nav.toastHost"),
-            )
+                RemToastHost(
+                    state = toastState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (showTopLevelChrome && !useNavigationRail) 76.dp else 16.dp)
+                        .testTag("nav.toastHost"),
+                )
+            }
         }
     }
 
@@ -780,33 +791,41 @@ private fun RemNavigationBar(
     onSelectDestination: (RemTopLevelDestination) -> Unit,
 ) {
     val colors = RemThemeTokens.colors
-    NavigationBar(
-        containerColor = colors.chrome,
-        contentColor = colors.text,
-        modifier = Modifier.testTag("nav.bottomBar"),
-    ) {
-        RemTopLevelDestination.entries.forEach { destination ->
-            val selected = currentRoute == destination.route
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectDestination(destination) },
-                icon = {
-                    NavDestinationIcon(
-                        destination = destination,
-                        selected = selected,
-                        dueBadgeText = if (destination == RemTopLevelDestination.Today) dueBadgeText else null,
-                    )
-                },
-                label = { Text(destination.label, maxLines = 1) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = colors.accent,
-                    selectedTextColor = colors.accent,
-                    indicatorColor = colors.accentTint,
-                    unselectedIconColor = colors.muted,
-                    unselectedTextColor = colors.muted,
-                ),
-                modifier = Modifier.testTag("nav.tab.${destination.route}"),
-            )
+    val dividerColor = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = RemLayout.hairline,
+            color = dividerColor,
+        )
+        NavigationBar(
+            containerColor = colors.chrome,
+            contentColor = colors.text,
+            tonalElevation = 0.dp,
+            modifier = Modifier.testTag("nav.bottomBar"),
+        ) {
+            RemTopLevelDestination.entries.forEach { destination ->
+                val selected = currentRoute == destination.route
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectDestination(destination) },
+                    icon = {
+                        NavDestinationIcon(
+                            destination = destination,
+                            selected = selected,
+                            dueBadgeText = if (destination == RemTopLevelDestination.Today) dueBadgeText else null,
+                        )
+                    },
+                    label = { Text(destination.label, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = colors.accent,
+                        selectedTextColor = colors.accent,
+                        indicatorColor = colors.accentTint,
+                        unselectedIconColor = colors.muted,
+                        unselectedTextColor = colors.muted,
+                    ),
+                    modifier = Modifier.testTag("nav.tab.${destination.route}"),
+                )
+            }
         }
     }
 }
@@ -847,7 +866,7 @@ private fun RemNavigationRail(
                     unselectedIconColor = colors.muted,
                     unselectedTextColor = colors.muted,
                 ),
-                modifier = Modifier.testTag("nav.railTab.${destination.route}"),
+                modifier = Modifier.testTag("nav.tab.${destination.route}"),
             )
         }
         Spacer(modifier = Modifier.weight(1f))
@@ -861,7 +880,7 @@ private fun RemNavigationRail(
             Icon(
                 imageVector = Icons.Outlined.Settings,
                 contentDescription = "Settings",
-                tint = colors.muted,
+                tint = colors.text,
             )
         }
     }
@@ -891,7 +910,7 @@ private fun NavDestinationIcon(
                 ) {
                     Text(
                         text = dueBadgeText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabularNums(),
                     )
                 }
             },
