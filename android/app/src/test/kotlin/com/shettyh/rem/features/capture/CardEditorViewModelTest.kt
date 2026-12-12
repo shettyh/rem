@@ -255,4 +255,24 @@ class CardEditorViewModelTest {
         assertEquals(1, engine.sweepOrphanAssetsCalls)
         assertEquals(0uL, engine.getStorageSummary().assetCount)
     }
+
+    @Test
+    fun createQuickDeckFormatsNestedDeckToastWithDeckTreeBuilderDisplayPath() = runTest(testDispatcher) {
+        val engine = FakeRemEngine()
+        val vm = CardEditorViewModel(
+            savedStateHandle = SavedStateHandle(),
+            engine = engine,
+            syncCoordinator = NoOpSyncCoordinator(),
+            widgetRefreshTrigger = NoOpWidgetRefreshTrigger(),
+            appPreferences = InMemoryAppPreferencesStore(),
+            ioDispatcher = testDispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.createQuickDeck("  Medicine :: Anatomy  ")
+        advanceUntilIdle()
+
+        assertEquals("Created deck \"Medicine / Anatomy\"", vm.uiState.value.toastMessage)
+        assertEquals("Medicine :: Anatomy", vm.uiState.value.selectedDeck?.name)
+    }
 }

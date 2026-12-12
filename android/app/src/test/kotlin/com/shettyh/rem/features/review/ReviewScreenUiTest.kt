@@ -2,10 +2,14 @@ package com.shettyh.rem.features.review
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.lifecycle.SavedStateHandle
 import com.shettyh.rem.TestRemAppServices
 import com.shettyh.rem.contracts.InMemoryAppPreferencesStore
@@ -19,14 +23,18 @@ import com.shettyh.rem.contracts.PlainTextCardContentRenderer
 import com.shettyh.rem.ffi.FakeRemEngine
 import com.shettyh.rem.ffi.LeechNoticeModel
 import com.shettyh.rem.ui.navigation.RemRoutes
+import com.shettyh.rem.ui.theme.CardTextSize
+import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 class ReviewScreenUiTest {
@@ -149,6 +157,16 @@ class ReviewScreenUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Largest organ?").assertIsDisplayed()
 
+        // Single-action bottom dock is capped at compactActionMaxWidth (380.dp) on wide screens
+        val showAnswerWidth = composeRule.onNodeWithTag("review.showAnswerButton")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+            .width
+        assertTrue(
+            "Expected Show Answer width ($showAnswerWidth) <= ${RemLayout.compactActionMaxWidth}",
+            showAnswerWidth <= RemLayout.compactActionMaxWidth + 1.dp,
+        )
+
         // Open menu -> Card Info provenance sheet
         composeRule.onNodeWithTag("review.menuButton").performClick()
         composeRule.onNodeWithTag("review.menu.cardInfo").performClick()
@@ -167,5 +185,144 @@ class ReviewScreenUiTest {
 
         composeRule.onNodeWithTag("review.leechBanner").assertIsDisplayed()
         composeRule.onNodeWithText("Heart chambers?").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp")
+    fun tapAnywhereOnCanvasRevealsAnswerAndShowsQuestionClozeAndOcclusionEyebrows() {
+        val now = 1_700_000_000_000L
+        val engine = FakeRemEngine()
+        val assetHash = "a".repeat(64)
+        val occlusionFront = """
+            Heart valves
+            ```rem-occlusion
+            {"v":1,"image":"asset:$assetHash","mode":"hide-all","masks":[{"id":1,"type":"rect","x":0.1,"y":0.1,"w":0.2,"h":0.2}]}
+            ```
+        """.trimIndent()
+        val deckId = runBlocking {
+            val deck = engine.createDeck("Biology", "#1e9b5e", "🧬", now)
+            engine.createCardOrCloze(deck.id, "Powerhouse of the cell?", "Mitochondria", emptyList(), now)
+            engine.createCardOrCloze(deck.id, "{{c1::DNA}} carries genetic info", "Nucleus", emptyList(), now)
+            engine.createCardOrCloze(deck.id, occlusionFront, "Tricuspid valve", emptyList(), now)
+            deck.id
+        }
+        val services = createServices(engine)
+        val viewModel = ReviewViewModel(
+            savedStateHandle = SavedStateHandle(mapOf(RemRoutes.REVIEW_ARG_DECK_ID to deckId)),
+            engine = engine,
+            syncCoordinator = services.syncCoordinator,
+            widgetRefreshTrigger = services.widgetRefreshTrigger,
+            clock = { now },
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalRemAppServices provides services) {
+                RemTheme {
+                    ReviewScreen(
+                        onClose = {},
+                        onEditCard = { _, _ -> },
+                        deckId = deckId,
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // Card 1: Basic question -> eyebrow shows QUESTION · NEW, tap canvas reveals ANSWER
+        composeRule.onNodeWithTag("review.eyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("QUESTION", substring = true)
+            .assertTextContains("NEW", substring = true)
+        composeRule.onNodeWithTag("review.cardSurface").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("review.answerEyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("ANSWER")
+        composeRule.onNodeWithTag("review.backContent").assertIsDisplayed()
+        composeRule.onNodeWithText("Mitochondria").assertIsDisplayed()
+        composeRule.onNodeWithTag("review.gradeBar").assertIsDisplayed()
+        composeRule.onNodeWithTag("review.grade.Good").performClick()
+        composeRule.waitForIdle()
+
+        // Card 2: Cloze -> eyebrow shows CLOZE · c1
+        composeRule.onNodeWithTag("review.eyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("CLOZE", substring = true)
+            .assertTextContains("c1", substring = true)
+        composeRule.onNodeWithTag("review.cardSurface").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("review.answerEyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("EXTRA")
+        composeRule.onNodeWithTag("review.grade.Good").performClick()
+        composeRule.waitForIdle()
+
+        // Card 3: Image Occlusion -> eyebrow shows IMAGE OCCLUSION · #1
+        composeRule.onNodeWithTag("review.eyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("IMAGE OCCLUSION", substring = true)
+            .assertTextContains("#1", substring = true)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp")
+    fun overflowMenuRendersCompactSingleRowTextSizePickerAndUpdatesPreference() {
+        val now = 1_700_000_000_000L
+        val engine = FakeRemEngine()
+        val deckId = runBlocking {
+            val deck = engine.createDeck("Literature", "#5a47e8", "📚", now)
+            engine.createCardOrCloze(deck.id, "Author of Odyssey?", "Homer", emptyList(), now)
+            deck.id
+        }
+        val services = createServices(engine)
+        val viewModel = ReviewViewModel(
+            savedStateHandle = SavedStateHandle(mapOf(RemRoutes.REVIEW_ARG_DECK_ID to deckId)),
+            engine = engine,
+            syncCoordinator = services.syncCoordinator,
+            widgetRefreshTrigger = services.widgetRefreshTrigger,
+            clock = { now },
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalRemAppServices provides services) {
+                RemTheme {
+                    ReviewScreen(
+                        onClose = {},
+                        onEditCard = { _, _ -> },
+                        deckId = deckId,
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("review.menuButton").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("review.menu.textSizeRow").assertIsDisplayed()
+        val smallBounds = composeRule.onNodeWithTag("review.menu.textSize.compact")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val mediumBounds = composeRule.onNodeWithTag("review.menu.textSize.default")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val largeBounds = composeRule.onNodeWithTag("review.menu.textSize.large")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        // S / M / L buttons are laid out horizontally in a single compact row
+        assertTrue(abs(smallBounds.top.value - mediumBounds.top.value) < 4f)
+        assertTrue(abs(mediumBounds.top.value - largeBounds.top.value) < 4f)
+        assertTrue(smallBounds.left < mediumBounds.left && mediumBounds.left < largeBounds.left)
+
+        composeRule.onNodeWithTag("review.menu.textSize.large").performClick()
+        composeRule.waitForIdle()
+        assertEquals(CardTextSize.Large, services.appPreferences.preferences.value.cardTextSize)
     }
 }

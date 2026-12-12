@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -49,15 +53,13 @@ import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -78,7 +80,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -87,21 +91,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shettyh.rem.contracts.CardContentRenderer
 import com.shettyh.rem.contracts.LocalRemAppServices
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.DeckModel
+import com.shettyh.rem.ui.components.RemCardSurface
 import com.shettyh.rem.ui.components.RemConfirmDialog
 import com.shettyh.rem.ui.components.RemDeckBadge
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
+import com.shettyh.rem.ui.components.RemReadableContainer
 import com.shettyh.rem.ui.components.RemToastHost
 import com.shettyh.rem.ui.components.rememberRemToastState
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 
 /**
- * Quick Capture & Card Editor screen (create & edit cards, cloze notes, media attachments,
- * and in-app Image Occlusion masks).
+ * Quiet Paper Quick Capture & Card Editor screen (create & edit cards, cloze notes,
+ * media attachments, and in-app Image Occlusion masks).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -225,91 +237,102 @@ fun QuickCaptureScreen(
                 .testTag("capture.screen"),
             containerColor = colors.bg,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = colors.chrome,
-                        titleContentColor = colors.text,
-                    ),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = { resolvedViewModel.requestDismiss(onDismiss) },
-                            modifier = Modifier.testTag("capture.closeButton"),
-                        ) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close editor")
-                        }
-                    },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = if (uiState.isEditing) "Edit Card" else "New Card",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            if (uiState.sessionSavedCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = colors.accentTint,
-                                ) {
-                                    Text(
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = colors.bg,
+                            titleContentColor = colors.text,
+                            navigationIconContentColor = colors.text,
+                            actionIconContentColor = colors.text,
+                        ),
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { resolvedViewModel.requestDismiss(onDismiss) },
+                                modifier = Modifier.testTag("capture.closeButton"),
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close editor")
+                            }
+                        },
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (uiState.isEditing) "Edit Card" else "New Card",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.text,
+                                )
+                                if (uiState.sessionSavedCount > 0) {
+                                    RemPillBadge(
                                         text = "${uiState.sessionSavedCount} saved",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.accent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        tone = RemPillTone.Accent,
                                     )
                                 }
                             }
-                        }
-                    },
-                    actions = {
-                        val inPreview = uiState.previewMode != CardEditorPreviewMode.Write
-                        TextButton(
-                            onClick = { resolvedViewModel.togglePreview(isExpandedWidth) },
-                            modifier = Modifier.testTag("capture.previewToggle"),
-                        ) {
-                            Icon(
-                                imageVector = if (inPreview) Icons.Outlined.Edit else Icons.Outlined.Visibility,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = when {
-                                    isExpandedWidth && uiState.previewMode == CardEditorPreviewMode.Split -> "Hide Preview"
-                                    isExpandedWidth -> "Live Preview"
-                                    uiState.previewMode == CardEditorPreviewMode.Preview -> "Write"
-                                    else -> "Preview"
-                                },
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                resolvedViewModel.save(addAnother = false) { outcome ->
-                                    if (outcome == CardEditorSaveOutcome.Dismiss) {
-                                        onCardSaved()
-                                        onDismiss()
-                                    }
-                                }
-                            },
-                            enabled = uiState.canSave,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .testTag("capture.saveButton"),
-                        ) {
-                            if (uiState.isSaving) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.onAccent,
+                        },
+                        actions = {
+                            val inPreview = uiState.previewMode != CardEditorPreviewMode.Write
+                            TextButton(
+                                onClick = { resolvedViewModel.togglePreview(isExpandedWidth) },
+                                modifier = Modifier.testTag("capture.previewToggle"),
+                            ) {
+                                Icon(
+                                    imageVector = if (inPreview) Icons.Outlined.Edit else Icons.Outlined.Visibility,
+                                    contentDescription = null,
+                                    tint = if (inPreview) colors.accent else colors.text,
+                                    modifier = Modifier.size(18.dp),
                                 )
-                            } else {
-                                Text("Save")
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = when {
+                                        isExpandedWidth && uiState.previewMode == CardEditorPreviewMode.Split -> "Hide Preview"
+                                        isExpandedWidth -> "Live Preview"
+                                        uiState.previewMode == CardEditorPreviewMode.Preview -> "Write"
+                                        else -> "Preview"
+                                    },
+                                    color = if (inPreview) colors.accent else colors.text,
+                                )
                             }
-                        }
-                    },
-                )
+                            Button(
+                                onClick = {
+                                    resolvedViewModel.save(addAnother = false) { outcome ->
+                                        if (outcome == CardEditorSaveOutcome.Dismiss) {
+                                            onCardSaved()
+                                            onDismiss()
+                                        }
+                                    }
+                                },
+                                enabled = uiState.canSave,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .testTag("capture.saveButton"),
+                            ) {
+                                if (uiState.isSaving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.onAccent,
+                                    )
+                                } else {
+                                    Text("Save", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = RemLayout.hairline,
+                        color = colors.border.copy(alpha = 0.7f),
+                    )
+                }
             },
             bottomBar = {
                 if (uiState.previewMode != CardEditorPreviewMode.Preview) {
@@ -447,7 +470,10 @@ fun QuickCaptureScreen(
                                     .weight(1f)
                                     .fillMaxHeight(),
                             )
-                            VerticalDivider(color = colors.border)
+                            VerticalDivider(
+                                thickness = RemLayout.hairline,
+                                color = colors.border,
+                            )
                             EditorPreviewPane(
                                 uiState = uiState,
                                 cardRenderer = resolvedRenderer,
@@ -569,258 +595,544 @@ private fun EditorWritePane(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
+    var frontFocused by remember { mutableStateOf(false) }
+    var backFocused by remember { mutableStateOf(false) }
+    var tagFocused by remember { mutableStateOf(false) }
+
     Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()),
     ) {
-        // Deck selector card
-        Surface(
-            onClick = onOpenDeckPicker,
-            shape = RoundedCornerShape(RemLayout.radiusMd),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("capture.deckSelector"),
+        RemReadableContainer(
+            maxWidth = RemLayout.readingMeasure,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                val deck = uiState.selectedDeck
-                RemDeckBadge(
-                    colorHex = deck?.color,
-                    icon = deck?.icon,
-                    size = 30.dp,
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Deck",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
-                    )
-                    Text(
-                        text = deck?.name?.replace("::", " / ") ?: "Choose a deck",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.text,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "Select deck",
-                    tint = colors.muted,
-                )
-            }
-        }
-
-        // Cloze / Occlusion status strip
-        if (uiState.isOcclusionNote) {
-            Surface(
-                shape = RoundedCornerShape(RemLayout.radiusMd),
-                color = colors.accentTint,
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                // Quiet Paper deck selector row
+                RemCardSurface(
+                    onClick = onOpenDeckPicker,
+                    shape = RoundedCornerShape(RemLayout.radiusMd),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    elevated = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("capture.deckSelector"),
                 ) {
-                    val count = uiState.occlusionIndices.size
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Image Occlusion · $count ${if (count == 1) "card" else "cards"}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.accent,
-                        )
-                        Text(
-                            text = if (uiState.occlusionDocument?.block?.mode == OcclusionMode.HideOne) {
-                                "Mode: Hide One, Guess One"
-                            } else {
-                                "Mode: Hide All, Guess One"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onEditOcclusionMasks,
-                        modifier = Modifier.testTag("capture.editOcclusionButton"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Edit Masks")
+                        val deck = uiState.selectedDeck
+                        RemDeckBadge(
+                            colorHex = deck?.color,
+                            icon = deck?.icon,
+                            size = 28.dp,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DECK",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.85.sp,
+                                ),
+                                color = colors.muted,
+                            )
+                            Text(
+                                text = deck?.name?.let(DeckTreeBuilder::displayPath) ?: "Choose a deck",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Select deck",
+                            tint = colors.muted,
+                        )
                     }
                 }
-            }
-        } else if (uiState.clozeIndices.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(RemLayout.radiusSm),
-                color = colors.accentTint,
-            ) {
-                Text(
-                    text = "Cloze note · ${uiState.clozeIndices.size} ${if (uiState.clozeIndices.size == 1) "card" else "cards"} (${uiState.clozeIndices.joinToString(", ") { "c$it" }})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.accent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+
+                // Image Occlusion status strip when active
+                if (uiState.isOcclusionNote) {
+                    Surface(
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                        color = colors.accentTint,
+                        border = BorderStroke(RemLayout.hairline, colors.accent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val count = uiState.occlusionIndices.size
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Image Occlusion · $count ${if (count == 1) "card" else "cards"}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.accent,
+                                )
+                                Text(
+                                    text = if (uiState.occlusionDocument?.block?.mode == OcclusionMode.HideOne) {
+                                        "Mode: Hide One, Guess One"
+                                    } else {
+                                        "Mode: Hide All, Guess One"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.muted,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onEditOcclusionMasks,
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("capture.editOcclusionButton"),
+                            ) {
+                                Text("Edit Masks")
+                            }
+                        }
+                    }
+                }
+
+                // Quiet Paper FRONT card surface with uppercase eyebrow
+                PaperEditorFieldCard(
+                    eyebrow = "FRONT",
+                    eyebrowTag = "capture.frontEyebrow",
+                    trailingBadgeText = when {
+                        uiState.isOcclusionNote -> "${uiState.occlusionIndices.size} ${if (uiState.occlusionIndices.size == 1) "mask" else "masks"}"
+                        uiState.clozeIndices.isNotEmpty() -> "Cloze · ${uiState.clozeIndices.joinToString(", ") { "c$it" }}"
+                        else -> null
+                    },
+                    isFocused = frontFocused,
+                    value = frontValue,
+                    onValueChange = onFrontValueChanged,
+                    placeholder = "Question, prompt, or {{c1::cloze deletion}}…",
+                    visualTransformation = visualTransformation,
+                    textFontWeight = FontWeight.Medium,
+                    minHeightDp = 108,
+                    inputTestTag = "capture.frontInput",
+                    onFocusChanged = { focused ->
+                        frontFocused = focused
+                        if (focused) onActiveFieldChanged(CardEditorField.Front)
+                    },
                 )
-            }
-        }
 
-        // Front field
-        OutlinedTextField(
-            value = frontValue,
-            onValueChange = onFrontValueChanged,
-            label = { Text("Front (Markdown, Cloze, Math)") },
-            placeholder = { Text("Question, prompt, or {{c1::cloze deletion}}…") },
-            visualTransformation = visualTransformation,
-            minLines = 4,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 120.dp)
-                .onFocusChanged { if (it.isFocused) onActiveFieldChanged(CardEditorField.Front) }
-                .testTag("capture.frontInput"),
-        )
+                // Quiet Paper BACK card surface with uppercase eyebrow
+                PaperEditorFieldCard(
+                    eyebrow = "BACK",
+                    eyebrowTag = "capture.backEyebrow",
+                    trailingMutedLabel = if (uiState.isClozeNote || uiState.isOcclusionNote) "OPTIONAL" else null,
+                    isFocused = backFocused,
+                    value = backValue,
+                    onValueChange = onBackValueChanged,
+                    placeholder = if (uiState.isClozeNote || uiState.isOcclusionNote) {
+                        "Optional extra context shown after reveal…"
+                    } else {
+                        "Answer, explanation, mnemonic…"
+                    },
+                    visualTransformation = visualTransformation,
+                    textFontWeight = FontWeight.Normal,
+                    minHeightDp = 92,
+                    inputTestTag = "capture.backInput",
+                    onFocusChanged = { focused ->
+                        backFocused = focused
+                        if (focused) onActiveFieldChanged(CardEditorField.Back)
+                    },
+                )
 
-        // Back field
-        OutlinedTextField(
-            value = backValue,
-            onValueChange = onBackValueChanged,
-            label = { Text(if (uiState.isClozeNote || uiState.isOcclusionNote) "Extra / Back (optional)" else "Back") },
-            placeholder = { Text("Answer, explanation, mnemonic…") },
-            visualTransformation = visualTransformation,
-            minLines = 3,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 100.dp)
-                .onFocusChanged { if (it.isFocused) onActiveFieldChanged(CardEditorField.Back) }
-                .testTag("capture.backInput"),
-        )
+                // Calm Quiet Paper TAGS card surface & autocomplete
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "TAGS",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.85.sp,
+                            ),
+                            color = if (tagFocused) colors.accent else colors.muted,
+                        )
+                        if (uiState.tags.isNotEmpty()) {
+                            Text(
+                                text = uiState.tags.size.toString(),
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = colors.faint,
+                            )
+                        }
+                    }
 
-        // Wrapping Tag chips & autocomplete
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Tags",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.muted,
-            )
+                    Surface(
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                        color = colors.surface,
+                        border = BorderStroke(
+                            width = if (tagFocused) 1.dp else RemLayout.hairline,
+                            color = if (tagFocused) {
+                                colors.accent.copy(alpha = 0.36f)
+                            } else {
+                                colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f)
+                            },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (uiState.tags.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    for (tag in uiState.tags) {
+                                        val isSystemLeech = tag.equals("leech", ignoreCase = true)
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.bgInset,
+                                            border = BorderStroke(RemLayout.hairline, colors.border),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .then(
+                                                    if (!isSystemLeech) {
+                                                        Modifier.clickable { onRemoveTag(tag) }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .testTag("capture.tagChip.$tag"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(
+                                                    start = 10.dp,
+                                                    end = if (isSystemLeech) 10.dp else 6.dp,
+                                                    top = 4.dp,
+                                                    bottom = 4.dp,
+                                                ),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "#$tag",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.text,
+                                                )
+                                                if (!isSystemLeech) {
+                                                    Icon(
+                                                        Icons.Outlined.Close,
+                                                        contentDescription = "Remove tag $tag",
+                                                        tint = colors.muted,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
-            if (uiState.tags.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for (tag in uiState.tags) {
-                        val isSystemLeech = tag.equals("leech", ignoreCase = true)
-                        InputChip(
-                            selected = false,
-                            onClick = { if (!isSystemLeech) onRemoveTag(tag) },
-                            label = { Text("#$tag") },
-                            trailingIcon = if (!isSystemLeech) {
-                                {
-                                    Icon(
-                                        Icons.Outlined.Close,
-                                        contentDescription = "Remove tag $tag",
-                                        modifier = Modifier.size(16.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (uiState.tagInput.isEmpty()) "+" else "#",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.faint,
+                                )
+                                BasicTextField(
+                                    value = uiState.tagInput,
+                                    onValueChange = onTagInputChanged,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                    cursorBrush = SolidColor(colors.accent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { onCommitTag() }),
+                                    decorationBox = { innerTextField ->
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            if (uiState.tagInput.isEmpty()) {
+                                                Text(
+                                                    text = "Add tag (comma or enter)…",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = colors.faint,
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { tagFocused = it.isFocused }
+                                        .testTag("capture.tagInput"),
+                                )
+                                if (uiState.tagInput.isNotBlank()) {
+                                    IconButton(
+                                        onClick = onCommitTag,
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Add,
+                                            contentDescription = "Add tag",
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.suggestedTags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Deck:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.faint,
+                            )
+                            for (suggestion in uiState.suggestedTags) {
+                                Surface(
+                                    onClick = { onAddTag(suggestion) },
+                                    shape = CircleShape,
+                                    color = colors.bgInset,
+                                    border = BorderStroke(RemLayout.hairline, colors.border),
+                                    modifier = Modifier.testTag("capture.tagSuggestion.$suggestion"),
+                                ) {
+                                    Text(
+                                        text = "+ #$suggestion",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                     )
                                 }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier.testTag("capture.tagChip.$tag"),
-                        )
+                            }
+                        }
                     }
+                }
+
+                // Secondary actions (Save & Add Another for create; Suspend / Delete for edit)
+                if (!uiState.isEditing) {
+                    Surface(
+                        onClick = onSaveAndAddAnother,
+                        enabled = uiState.canSave,
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                        color = if (uiState.canSave) colors.accentTint else colors.bgInset,
+                        border = BorderStroke(
+                            width = RemLayout.hairline,
+                            color = if (uiState.canSave) colors.accent.copy(alpha = 0.28f) else colors.border,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("capture.saveAndAddAnotherButton"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Save & Add Another",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (uiState.canSave) colors.accent else colors.faint,
+                            )
+                        }
+                    }
+                } else {
+                    RemCardSurface(
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                        contentPadding = PaddingValues(0.dp),
+                        elevated = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onToggleSuspended)
+                                    .padding(vertical = 13.dp)
+                                    .testTag("capture.suspendButton"),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PauseCircleOutline,
+                                    contentDescription = null,
+                                    tint = if (uiState.suspended) colors.accent else colors.text,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (uiState.suspended) "Unsuspend" else "Suspend",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (uiState.suspended) colors.accent else colors.text,
+                                )
+                            }
+                            VerticalDivider(
+                                modifier = Modifier.height(22.dp),
+                                thickness = RemLayout.hairline,
+                                color = colors.border,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onRequestDelete)
+                                    .padding(vertical = 13.dp)
+                                    .testTag("capture.deleteButton"),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.danger,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Delete",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.danger,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaperEditorFieldCard(
+    eyebrow: String,
+    eyebrowTag: String,
+    isFocused: Boolean,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: String,
+    visualTransformation: MarkdownSyntaxVisualTransformation,
+    textFontWeight: FontWeight,
+    minHeightDp: Int,
+    inputTestTag: String,
+    onFocusChanged: (Boolean) -> Unit,
+    trailingBadgeText: String? = null,
+    trailingMutedLabel: String? = null,
+) {
+    val colors = RemThemeTokens.colors
+    Surface(
+        shape = RoundedCornerShape(RemLayout.radiusLg),
+        color = colors.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = if (colors.isDark) 2.dp else 1.dp,
+        border = BorderStroke(
+            width = if (isFocused) 1.dp else RemLayout.hairline,
+            color = if (isFocused) {
+                colors.accent.copy(alpha = if (colors.isDark) 0.42f else 0.34f)
+            } else {
+                colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f)
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isFocused) colors.accent else colors.faint.copy(alpha = 0.45f)),
+                )
+                Text(
+                    text = eyebrow,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = if (isFocused) colors.accent else colors.muted,
+                    modifier = Modifier.testTag(eyebrowTag),
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                if (trailingBadgeText != null) {
+                    RemPillBadge(
+                        text = trailingBadgeText,
+                        tone = RemPillTone.Accent,
+                    )
+                } else if (trailingMutedLabel != null) {
+                    Text(
+                        text = trailingMutedLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                        ),
+                        color = colors.faint,
+                    )
                 }
             }
 
-            OutlinedTextField(
-                value = uiState.tagInput,
-                onValueChange = onTagInputChanged,
-                placeholder = { Text("Add tag (comma or enter)…") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onCommitTag() }),
-                trailingIcon = {
-                    if (uiState.tagInput.isNotBlank()) {
-                        IconButton(onClick = onCommitTag) {
-                            Icon(Icons.Outlined.Add, contentDescription = "Add tag")
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                visualTransformation = visualTransformation,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = colors.text,
+                    fontWeight = textFontWeight,
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                decorationBox = { innerTextField ->
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (value.text.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.faint,
+                            )
                         }
+                        innerTextField()
                     }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("capture.tagInput"),
+                    .heightIn(min = minHeightDp.dp)
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
+                    .testTag(inputTestTag),
             )
-
-            if (uiState.suggestedTags.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (suggestion in uiState.suggestedTags) {
-                        AssistChip(
-                            onClick = { onAddTag(suggestion) },
-                            label = { Text("#$suggestion") },
-                            modifier = Modifier.testTag("capture.tagSuggestion.$suggestion"),
-                        )
-                    }
-                }
-            }
         }
-
-        // Secondary actions (Save & Add Another for create; Suspend / Delete for edit)
-        if (!uiState.isEditing) {
-            OutlinedButton(
-                onClick = onSaveAndAddAnother,
-                enabled = uiState.canSave,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("capture.saveAndAddAnotherButton"),
-            ) {
-                Text("Save & Add Another")
-            }
-        } else {
-            HorizontalDivider(color = colors.border)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onToggleSuspended,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("capture.suspendButton"),
-                ) {
-                    Icon(
-                        Icons.Outlined.PauseCircleOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (uiState.suspended) "Unsuspend" else "Suspend")
-                }
-                OutlinedButton(
-                    onClick = onRequestDelete,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("capture.deleteButton"),
-                ) {
-                    Icon(
-                        Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        tint = colors.danger,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Delete", color = colors.danger)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
@@ -834,86 +1146,145 @@ private fun EditorPreviewPane(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
+    val activeIdx = uiState.resolvedPreviewClozeIndex
+    val eyebrowLabel = when {
+        activeIdx != null && uiState.isOcclusionNote -> "IMAGE OCCLUSION · #$activeIdx"
+        activeIdx != null -> "CLOZE · c$activeIdx"
+        else -> "QUESTION"
+    }
+
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("capture.previewPane"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "LIVE PREVIEW",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.muted,
-            )
-            OutlinedButton(
-                onClick = onToggleRevealed,
-                modifier = Modifier.testTag("capture.previewRevealButton"),
-            ) {
-                Text(if (uiState.previewRevealed) "Show Front" else "Show Answer")
-            }
-        }
-
-        val indices = uiState.previewAvailableIndices
-        if (indices.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (idx in indices) {
-                    FilterChip(
-                        selected = uiState.resolvedPreviewClozeIndex == idx,
-                        onClick = { onSelectClozeIndex(idx) },
-                        label = { Text(if (uiState.isOcclusionNote) "Mask #$idx" else "c$idx") },
-                    )
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(RemLayout.radiusLg),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.border),
+        RemReadableContainer(
+            maxWidth = RemLayout.readingMeasure,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (uiState.front.isBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "Start typing on the front side to preview your card.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.faint,
+                        text = "LIVE PREVIEW",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                        ),
+                        color = colors.muted,
                     )
-                } else {
-                    cardRenderer.Render(
-                        markdown = uiState.front,
-                        isRevealed = uiState.previewRevealed,
-                        clozeIndex = uiState.resolvedPreviewClozeIndex,
-                        textScale = textScale,
-                        modifier = Modifier.fillMaxWidth(),
-                        onOpenImageLightbox = { _, _, _ -> },
-                    )
+                    Surface(
+                        onClick = onToggleRevealed,
+                        shape = CircleShape,
+                        color = colors.accentTint,
+                        modifier = Modifier.testTag("capture.previewRevealButton"),
+                    ) {
+                        Text(
+                            text = if (uiState.previewRevealed) "Show Front" else "Show Answer",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
 
-                if (uiState.previewRevealed && uiState.back.isNotBlank()) {
-                    HorizontalDivider(color = colors.border)
-                    cardRenderer.Render(
-                        markdown = uiState.back,
-                        isRevealed = true,
-                        clozeIndex = uiState.resolvedPreviewClozeIndex,
-                        textScale = textScale,
+                val indices = uiState.previewAvailableIndices
+                if (indices.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (idx in indices) {
+                            val selected = activeIdx == idx
+                            Surface(
+                                onClick = { onSelectClozeIndex(idx) },
+                                shape = CircleShape,
+                                color = if (selected) colors.accent else colors.bgInset,
+                                border = if (selected) null else BorderStroke(RemLayout.hairline, colors.border),
+                            ) {
+                                Text(
+                                    text = if (uiState.isOcclusionNote) "Mask #$idx" else "c$idx",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = if (selected) colors.onAccent else colors.muted,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                RemCardSurface(
+                    shape = RoundedCornerShape(RemLayout.radiusLg),
+                    contentPadding = PaddingValues(20.dp),
+                    elevated = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        onOpenImageLightbox = { _, _, _ -> },
-                    )
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = eyebrowLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.9.sp,
+                            ),
+                            color = colors.faint,
+                        )
+
+                        if (uiState.front.isBlank()) {
+                            Text(
+                                text = "Start typing on the front side to preview your card.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.faint,
+                            )
+                        } else {
+                            cardRenderer.Render(
+                                markdown = uiState.front,
+                                isRevealed = uiState.previewRevealed,
+                                clozeIndex = activeIdx,
+                                textScale = textScale,
+                                modifier = Modifier.fillMaxWidth(),
+                                onOpenImageLightbox = { _, _, _ -> },
+                            )
+                        }
+
+                        if (uiState.previewRevealed && uiState.back.isNotBlank()) {
+                            HorizontalDivider(
+                                thickness = RemLayout.hairline,
+                                color = colors.border,
+                            )
+                            Text(
+                                text = if (activeIdx != null) "EXTRA" else "ANSWER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.9.sp,
+                                ),
+                                color = colors.faint,
+                            )
+                            cardRenderer.Render(
+                                markdown = uiState.back,
+                                isRevealed = true,
+                                clozeIndex = activeIdx,
+                                textScale = textScale,
+                                modifier = Modifier.fillMaxWidth(),
+                                onOpenImageLightbox = { _, _, _ -> },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -932,100 +1303,137 @@ private fun CaptureFormattingBar(
     onImageOcclusion: () -> Unit,
 ) {
     val colors = RemThemeTokens.colors
-    Surface(
-        color = colors.chrome,
-        border = BorderStroke(1.dp, colors.border),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .background(colors.bg)
             .navigationBarsPadding()
             .imePadding()
-            .testTag("capture.formattingBar"),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FormatBarButton(
-                icon = Icons.Outlined.FormatBold,
-                label = "Bold",
-                testTag = "capture.format.bold",
-                onClick = { onFormatAction(CardFormatAction.Bold) },
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.FormatItalic,
-                label = "Italic",
-                testTag = "capture.format.italic",
-                onClick = { onFormatAction(CardFormatAction.Italic) },
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.Code,
-                label = "Code",
-                testTag = "capture.format.code",
-                onClick = { onFormatAction(CardFormatAction.Code) },
-            )
-            if (canInsertCloze) {
-                Surface(
-                    onClick = { onFormatAction(CardFormatAction.Cloze) },
-                    shape = RoundedCornerShape(RemLayout.radiusSm),
-                    color = colors.accentTint,
-                    modifier = Modifier.testTag("capture.format.cloze"),
+        RemReadableContainer(maxWidth = RemLayout.readingMeasure) {
+            Surface(
+                shape = RoundedCornerShape(RemLayout.radiusLg),
+                color = colors.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = if (colors.isDark) 3.dp else 2.dp,
+                border = BorderStroke(
+                    width = RemLayout.hairline,
+                    color = colors.borderStrong.copy(alpha = if (colors.isDark) 0.55f else 0.72f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("capture.formattingBar"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "{{c$nextClozeIndex}}",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = colors.accent,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    FormatBarButton(
+                        icon = Icons.Outlined.FormatBold,
+                        label = "Bold",
+                        testTag = "capture.format.bold",
+                        onClick = { onFormatAction(CardFormatAction.Bold) },
+                    )
+                    FormatBarButton(
+                        icon = Icons.Outlined.FormatItalic,
+                        label = "Italic",
+                        testTag = "capture.format.italic",
+                        onClick = { onFormatAction(CardFormatAction.Italic) },
+                    )
+                    FormatBarButton(
+                        icon = Icons.Outlined.Code,
+                        label = "Code",
+                        testTag = "capture.format.code",
+                        onClick = { onFormatAction(CardFormatAction.Code) },
+                    )
+                    FormatBarButton(
+                        icon = Icons.Outlined.Title,
+                        label = "Heading",
+                        testTag = "capture.format.heading",
+                        onClick = { onFormatAction(CardFormatAction.Heading) },
+                    )
+                    FormatBarButton(
+                        icon = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                        label = "List",
+                        testTag = "capture.format.list",
+                        onClick = { onFormatAction(CardFormatAction.BulletList) },
+                    )
+
+                    FormattingDockDivider()
+
+                    if (canInsertCloze) {
+                        Surface(
+                            onClick = { onFormatAction(CardFormatAction.Cloze) },
+                            shape = CircleShape,
+                            color = colors.accentTint,
+                            border = BorderStroke(RemLayout.hairline, colors.accent.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .testTag("capture.format.cloze"),
+                        ) {
+                            Text(
+                                text = "{{c$nextClozeIndex}}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    FormatBarButton(
+                        icon = Icons.Outlined.Functions,
+                        label = "Math",
+                        testTag = "capture.format.math",
+                        onClick = { onFormatAction(CardFormatAction.Math) },
+                    )
+
+                    FormattingDockDivider()
+
+                    FormatBarButton(
+                        icon = Icons.Outlined.Image,
+                        label = "Photo",
+                        enabled = !isProcessingMedia,
+                        testTag = "capture.format.photo",
+                        onClick = onPickPhoto,
+                    )
+                    FormatBarButton(
+                        icon = Icons.Outlined.Audiotrack,
+                        label = "Audio",
+                        enabled = !isProcessingMedia,
+                        testTag = "capture.format.audio",
+                        onClick = onPickAudio,
+                    )
+                    FormatBarButton(
+                        icon = Icons.Outlined.Crop,
+                        label = if (isOcclusionNote) "Edit Masks" else "Occlude",
+                        enabled = !isProcessingMedia,
+                        testTag = "capture.format.occlusion",
+                        onClick = onImageOcclusion,
                     )
                 }
             }
-            FormatBarButton(
-                icon = Icons.Outlined.Functions,
-                label = "Math",
-                testTag = "capture.format.math",
-                onClick = { onFormatAction(CardFormatAction.Math) },
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.Title,
-                label = "Heading",
-                testTag = "capture.format.heading",
-                onClick = { onFormatAction(CardFormatAction.Heading) },
-            )
-            FormatBarButton(
-                icon = Icons.AutoMirrored.Outlined.FormatListBulleted,
-                label = "List",
-                testTag = "capture.format.list",
-                onClick = { onFormatAction(CardFormatAction.BulletList) },
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.Image,
-                label = "Photo",
-                enabled = !isProcessingMedia,
-                testTag = "capture.format.photo",
-                onClick = onPickPhoto,
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.Audiotrack,
-                label = "Audio",
-                enabled = !isProcessingMedia,
-                testTag = "capture.format.audio",
-                onClick = onPickAudio,
-            )
-            FormatBarButton(
-                icon = Icons.Outlined.Crop,
-                label = if (isOcclusionNote) "Edit Masks" else "Occlude",
-                enabled = !isProcessingMedia,
-                testTag = "capture.format.occlusion",
-                onClick = onImageOcclusion,
-            )
         }
     }
+}
+
+@Composable
+private fun FormattingDockDivider() {
+    val colors = RemThemeTokens.colors
+    VerticalDivider(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .height(20.dp),
+        thickness = RemLayout.hairline,
+        color = colors.border,
+    )
 }
 
 @Composable
@@ -1070,6 +1478,7 @@ private fun DeckPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1079,7 +1488,11 @@ private fun DeckPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Select Deck", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Select Deck",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.text,
+                )
                 TextButton(onClick = onCreateDeck) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1092,8 +1505,13 @@ private fun DeckPickerSheet(
                     onClick = { onSelectDeck(deck.id) },
                     shape = RoundedCornerShape(RemLayout.radiusMd),
                     color = if (selected) colors.accentTint else colors.bg,
-                    border = BorderStroke(1.dp, if (selected) colors.accent else colors.border),
-                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(
+                        width = if (selected) 1.dp else RemLayout.hairline,
+                        color = if (selected) colors.accent else colors.border,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("capture.deckPickerItem.${deck.id}"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1102,7 +1520,7 @@ private fun DeckPickerSheet(
                         RemDeckBadge(colorHex = deck.color, icon = deck.icon, size = 28.dp)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = deck.name.replace("::", " / "),
+                            text = DeckTreeBuilder.displayPath(deck.name),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.text,
                             modifier = Modifier.weight(1f),

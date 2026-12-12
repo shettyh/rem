@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.shettyh.rem.contracts.AppPreferencesStore
 import com.shettyh.rem.contracts.SyncCoordinator
 import com.shettyh.rem.contracts.WidgetRefreshTrigger
+import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.CardModel
 import com.shettyh.rem.ffi.DeckModel
 import com.shettyh.rem.ffi.RemEngine
@@ -405,7 +406,7 @@ class CardEditorViewModel(
                         decks = decks,
                         selectedDeckId = created.id,
                         deckTagPool = emptyList(),
-                        toastMessage = "Created deck \"${created.name}\"",
+                        toastMessage = "Created deck \"${DeckTreeBuilder.displayPath(created.name)}\"",
                         toastIsError = false,
                     ).withRecomputedDirty()
                 }

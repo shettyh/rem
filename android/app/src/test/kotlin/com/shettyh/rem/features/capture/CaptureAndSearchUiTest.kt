@@ -259,4 +259,73 @@ class CaptureAndSearchUiTest {
         assertTrue(md.contains("\"mode\":\"hide-one\""))
         assertEquals(listOf(1), OcclusionCodec.extractOcclusionIndices(md))
     }
+
+    @Test
+    fun quickCaptureFormatsDeckPathViaDeckTreeBuilderAndShowsFrontBackEyebrows() {
+        val engine = FakeRemEngine()
+        val (firstDeck, secondDeck) = runBlocking {
+            val d1 = engine.createDeck("Languages :: Japanese :: Kanji", "#5a47e8", "🈯", 1_000L)
+            val d2 = engine.createDeck("Medicine::Cardiology::ECG", "#1e9b5e", "🩺", 1_000L)
+            d1 to d2
+        }
+        val sync = NoOpSyncCoordinator()
+        val services = TestRemAppServices(
+            engine = engine,
+            cardRenderer = PlainTextCardContentRenderer,
+            syncCoordinator = sync,
+            billingCoordinator = NoOpBillingCoordinator(),
+            widgetRefreshTrigger = NoOpWidgetRefreshTrigger(),
+            reminderCoordinator = NoOpReminderCoordinator(),
+            importHandoffQueue = InMemoryImportHandoffQueue(),
+            appPreferences = InMemoryAppPreferencesStore(),
+        )
+        val captureVm = CardEditorViewModel(
+            savedStateHandle = SavedStateHandle(),
+            engine = engine,
+            syncCoordinator = sync,
+            widgetRefreshTrigger = services.widgetRefreshTrigger,
+            appPreferences = services.appPreferences,
+            initialDeckId = firstDeck.id,
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalRemAppServices provides services) {
+                RemTheme {
+                    QuickCaptureScreen(
+                        initialDeckId = firstDeck.id,
+                        onDismiss = {},
+                        viewModel = captureVm,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // DeckTreeBuilder.displayPath trims segment whitespace around "::"
+        composeRule.onNodeWithTag("capture.deckSelector")
+            .assertIsDisplayed()
+            .assertTextContains("Languages / Japanese / Kanji", substring = true)
+
+        // Quiet Paper FRONT / BACK uppercase eyebrows are displayed
+        composeRule.onNodeWithTag("capture.frontEyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("FRONT")
+        composeRule.onNodeWithTag("capture.backEyebrow")
+            .assertIsDisplayed()
+            .assertTextContains("BACK")
+
+        // Open deck picker sheet and verify nested path formatting & selection
+        composeRule.onNodeWithTag("capture.deckSelector").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Medicine / Cardiology / ECG").assertIsDisplayed()
+        composeRule.onNodeWithTag("capture.deckPickerItem.${secondDeck.id}")
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(secondDeck.id, captureVm.uiState.value.selectedDeckId)
+        composeRule.onNodeWithTag("capture.deckSelector")
+            .assertTextContains("Medicine / Cardiology / ECG", substring = true)
+    }
 }

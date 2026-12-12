@@ -338,4 +338,36 @@ class ReviewViewModelTest {
         assertEquals(0u, vm.uiState.value.view?.reviewed)
         assertNotNull(vm.uiState.value.sessionFinishedAtMs)
     }
+
+    @Test
+    fun buildsExpectedReviewEyebrowsAndTabularTimerStrings() = runTest {
+        val now = 1_700_000_000_000L
+        val engine = FakeRemEngine()
+        val deck = engine.createDeck("Anatomy", null, null, now)
+        val basic = engine.createCardOrCloze(deck.id, "Femur location?", "Thigh", emptyList(), now).first()
+        val cloze = engine.createCardOrCloze(deck.id, "{{c1::Aorta}} and {{c2::Vena cava}}", "", emptyList(), now)
+        val assetHash = "b".repeat(64)
+        val occlusion = engine.createCardOrCloze(
+            deck.id,
+            """
+            ```rem-occlusion
+            {"v":1,"image":"asset:$assetHash","mode":"hide-all","masks":[{"id":1,"type":"rect","x":0.1,"y":0.1,"w":0.2,"h":0.2}]}
+            ```
+            """.trimIndent(),
+            "",
+            emptyList(),
+            now,
+        ).first()
+
+        assertEquals("QUESTION · NEW", buildReviewEyebrowSpec(basic).fullText)
+        assertEquals("QUESTION · LEARNING", buildReviewEyebrowSpec(basic.copy(state = 1u)).fullText)
+        assertEquals("QUESTION · LEARNING", buildReviewEyebrowSpec(basic.copy(state = 3u)).fullText)
+        assertEquals("QUESTION", buildReviewEyebrowSpec(basic.copy(state = 2u)).fullText)
+        assertEquals("CLOZE · c2 · NEW", buildReviewEyebrowSpec(cloze[1]).fullText)
+        assertEquals("IMAGE OCCLUSION · #1 · NEW", buildReviewEyebrowSpec(occlusion).fullText)
+
+        assertEquals("0:00", formatElapsedTimer(0))
+        assertEquals("0:05", formatElapsedTimer(5))
+        assertEquals("1:05", formatElapsedTimer(65))
+    }
 }

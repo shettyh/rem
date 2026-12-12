@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -46,9 +47,12 @@ import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.features.decks.fsrsStateLabel
 import com.shettyh.rem.ffi.CardModel
 import com.shettyh.rem.ffi.DraftSourceModel
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
 import com.shettyh.rem.ui.components.RemSectionHeader
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -85,7 +89,7 @@ fun CardProvenanceDisclosure(
             .testTag("review.provenanceDisclosure"),
         shape = RoundedCornerShape(RemLayout.radiusMd),
         color = colors.surfaceInset,
-        border = BorderStroke(1.dp, colors.border),
+        border = BorderStroke(RemLayout.hairline, colors.border),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -117,7 +121,7 @@ fun CardProvenanceDisclosure(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HorizontalDivider(color = colors.border)
+                    HorizontalDivider(thickness = RemLayout.hairline, color = colors.border)
                     card.rationale?.takeIf { it.isNotBlank() }?.let { rationale ->
                         Text(
                             text = rationale,
@@ -193,7 +197,7 @@ fun CardProvenanceSheet(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(RemLayout.radiusMd),
                 color = colors.surfaceInset,
-                border = BorderStroke(1.dp, colors.border),
+                border = BorderStroke(RemLayout.hairline, colors.border),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -205,11 +209,29 @@ fun CardProvenanceSheet(
                             value = DeckTreeBuilder.displayPath(deckName),
                         )
                     }
-                    InfoKeyValueRow(
-                        label = "State",
-                        value = fsrsStateLabel(card.state),
-                        valueTestTag = "review.cardInfo.state",
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "State",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted,
+                        )
+                        val stateTone = when {
+                            card.suspended -> RemPillTone.Neutral
+                            card.state.toInt() == 0 -> RemPillTone.Accent
+                            card.state.toInt() == 1 || card.state.toInt() == 3 -> RemPillTone.Hard
+                            card.state.toInt() == 2 -> RemPillTone.Good
+                            else -> RemPillTone.Neutral
+                        }
+                        RemPillBadge(
+                            text = fsrsStateLabel(card.state),
+                            tone = stateTone,
+                            modifier = Modifier.testTag("review.cardInfo.state"),
+                        )
+                    }
                     InfoKeyValueRow(
                         label = "Due",
                         value = formatCardTimestamp(card.due),
@@ -248,14 +270,14 @@ fun CardProvenanceSheet(
                 ) {
                     card.tags.forEach { tag ->
                         Surface(
-                            shape = RoundedCornerShape(RemLayout.radiusSm),
+                            shape = CircleShape,
                             color = colors.accentTint,
                         ) {
                             Text(
                                 text = "#$tag",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.accent,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -270,7 +292,7 @@ fun CardProvenanceSheet(
                         .testTag("review.cardInfo.provenance"),
                     shape = RoundedCornerShape(RemLayout.radiusMd),
                     color = colors.surfaceInset,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(RemLayout.hairline, colors.border),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -338,7 +360,9 @@ private fun InfoKeyValueRow(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium
+                .copy(fontWeight = FontWeight.Medium)
+                .tabularNums(),
             color = colors.text,
             modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
         )

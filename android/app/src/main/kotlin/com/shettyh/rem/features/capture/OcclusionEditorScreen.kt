@@ -124,8 +124,10 @@ fun OcclusionEditorScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.chrome,
+                    containerColor = colors.bg,
                     titleContentColor = colors.text,
+                    navigationIconContentColor = colors.text,
+                    actionIconContentColor = colors.text,
                 ),
                 navigationIcon = {
                     IconButton(

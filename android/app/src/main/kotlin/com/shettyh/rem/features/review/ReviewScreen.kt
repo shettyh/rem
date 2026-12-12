@@ -2,9 +2,13 @@ package com.shettyh.rem.features.review
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,16 +17,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.Celebration
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -30,7 +37,6 @@ import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PauseCircleOutline
-import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -71,16 +78,25 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,6 +105,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shettyh.rem.contracts.CardContentRenderer
 import com.shettyh.rem.contracts.LocalRemAppServices
 import com.shettyh.rem.contracts.RemAppServices
+import com.shettyh.rem.features.capture.OcclusionCodec
 import com.shettyh.rem.features.decks.DeckTreeBuilder
 import com.shettyh.rem.ffi.CardModel
 import com.shettyh.rem.ffi.CustomStudyModeModel
@@ -98,18 +115,21 @@ import com.shettyh.rem.ffi.LeechNoticeModel
 import com.shettyh.rem.ffi.StudyViewModelData
 import com.shettyh.rem.ui.components.RemEmptyState
 import com.shettyh.rem.ui.components.RemMetricCard
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
 import com.shettyh.rem.ui.components.RemReadableContainer
 import com.shettyh.rem.ui.components.RemToastHost
 import com.shettyh.rem.ui.components.rememberRemToastState
 import com.shettyh.rem.ui.theme.CardTextSize
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Full-screen focused FSRS-7 review experience driven by [ReviewViewModel].
+ * Full-screen focused Quiet Paper FSRS-7 review experience driven by [ReviewViewModel].
  *
  * Launch parameters (`deckId`, `customMode`, `customValue`) are persisted in `SavedStateHandle`.
  * Card content is rendered through [CardContentRenderer] (`services.cardRenderer`).
@@ -326,7 +346,9 @@ fun ReviewScreen(
                                     }
                                     Text(
                                         text = titleText,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
                                         color = colors.text,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -339,36 +361,18 @@ fun ReviewScreen(
                                     ) {
                                         Text(
                                             text = "${uiState.progressCurrentIndex} / ${uiState.progressTotal}",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall
+                                                .copy(fontWeight = FontWeight.SemiBold)
+                                                .tabularNums(),
                                             color = colors.muted,
                                             modifier = Modifier.testTag("review.counter"),
                                         )
                                         if (currentView.preview) {
-                                            Text(
+                                            RemPillBadge(
                                                 text = "Preview",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.accent,
+                                                tone = RemPillTone.Accent,
                                                 modifier = Modifier.testTag("review.previewBadge"),
                                             )
-                                        }
-                                        if (currentView.showTimer) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                modifier = Modifier.testTag("review.timer"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Timer,
-                                                    contentDescription = null,
-                                                    tint = if (uiState.isTimerPaused) colors.faint else colors.muted,
-                                                    modifier = Modifier.size(12.dp),
-                                                )
-                                                Text(
-                                                    text = formatElapsedTimer(uiState.cardElapsedSeconds),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (uiState.isTimerPaused) colors.faint else colors.muted,
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -402,12 +406,19 @@ fun ReviewScreen(
                                     DropdownMenu(
                                         expanded = showOverflowMenu,
                                         onDismissRequest = { showOverflowMenu = false },
+                                        containerColor = colors.surface,
                                     ) {
                                         val activeCard = uiState.view?.current
                                         if (activeCard != null) {
                                             DropdownMenuItem(
-                                                text = { Text("Edit Card") },
-                                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                                text = { Text("Edit Card", color = colors.text) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Edit,
+                                                        contentDescription = null,
+                                                        tint = colors.muted,
+                                                    )
+                                                },
                                                 onClick = {
                                                     showOverflowMenu = false
                                                     viewModel.setEditingCard(true)
@@ -416,8 +427,14 @@ fun ReviewScreen(
                                                 modifier = Modifier.testTag("review.menu.editCard"),
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Card Info") },
-                                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                                text = { Text("Card Info", color = colors.text) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Info,
+                                                        contentDescription = null,
+                                                        tint = colors.muted,
+                                                    )
+                                                },
                                                 onClick = {
                                                     showOverflowMenu = false
                                                     viewModel.setShowCardInfo(true)
@@ -425,30 +442,33 @@ fun ReviewScreen(
                                                 modifier = Modifier.testTag("review.menu.cardInfo"),
                                             )
                                         }
-                                        CardTextSize.entries.forEach { size ->
-                                            val selected = preferences.cardTextSize == size
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "Text Size: ${size.menuLabel}${if (selected) " ✓" else ""}",
-                                                    )
-                                                },
-                                                leadingIcon = { Icon(Icons.Outlined.FormatSize, contentDescription = null) },
-                                                onClick = {
-                                                    showOverflowMenu = false
-                                                    scope.launch {
-                                                        services.appPreferences.setCardTextSize(size)
-                                                    }
-                                                },
-                                            )
-                                        }
+                                        HorizontalDivider(
+                                            thickness = RemLayout.hairline,
+                                            color = colors.border,
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        )
+                                        CompactTextSizeMenuRow(
+                                            selected = preferences.cardTextSize,
+                                            onSelect = { size ->
+                                                showOverflowMenu = false
+                                                scope.launch {
+                                                    services.appPreferences.setCardTextSize(size)
+                                                }
+                                            },
+                                        )
                                         if (uiState.view?.preview != true) {
+                                            HorizontalDivider(
+                                                thickness = RemLayout.hairline,
+                                                color = colors.border,
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                            )
                                             DropdownMenuItem(
-                                                text = { Text("Suspend Card") },
+                                                text = { Text("Suspend Card", color = colors.text) },
                                                 leadingIcon = {
                                                     Icon(
                                                         imageVector = Icons.Outlined.PauseCircleOutline,
                                                         contentDescription = null,
+                                                        tint = colors.muted,
                                                     )
                                                 },
                                                 onClick = {
@@ -464,6 +484,9 @@ fun ReviewScreen(
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = colors.bg,
+                            titleContentColor = colors.text,
+                            navigationIconContentColor = colors.text,
+                            actionIconContentColor = colors.text,
                         ),
                     )
                     if (uiState.view?.current != null) {
@@ -471,10 +494,10 @@ fun ReviewScreen(
                             progress = { uiState.progressFraction.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
+                                .height(2.5.dp)
                                 .testTag("review.progressBar"),
                             color = colors.accent,
-                            trackColor = colors.border,
+                            trackColor = colors.border.copy(alpha = 0.65f),
                         )
                     }
                 }
@@ -527,8 +550,12 @@ fun ReviewScreen(
                                 card = card,
                                 view = activeView,
                                 cardTextSize = preferences.cardTextSize,
+                                cardElapsedSeconds = uiState.cardElapsedSeconds,
+                                isTimerPaused = uiState.isTimerPaused,
+                                isMutating = uiState.isMutating,
                                 leechNotice = uiState.activeLeechNotice,
                                 cardRenderer = services.cardRenderer,
+                                onReveal = ::triggerReveal,
                                 onDismissLeechNotice = viewModel::dismissLeechNotice,
                                 onOpenLightbox = viewModel::openLightbox,
                             )
@@ -549,13 +576,13 @@ fun ReviewScreen(
             }
         }
 
-        // Toast overlay positioned cleanly above the bottom action dock.
+        // Toast overlay positioned strictly above the bottom action dock (>= 92.dp).
         RemToastHost(
             state = toastState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (uiState.view?.current != null) 96.dp else 16.dp),
+                .padding(bottom = if (uiState.view?.current != null) 104.dp else 16.dp),
         )
     }
 
@@ -589,55 +616,208 @@ fun ReviewScreen(
     }
 }
 
+/**
+ * Single compact `S / M / L` selector row inside the Review overflow menu
+ * (replacing 3 verbose separate text-size menu rows).
+ */
+@Composable
+private fun CompactTextSizeMenuRow(
+    selected: CardTextSize,
+    onSelect: (CardTextSize) -> Unit,
+) {
+    val colors = RemThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("review.menu.textSizeRow"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.FormatSize,
+            contentDescription = null,
+            tint = colors.muted,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = "Text",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.text,
+            modifier = Modifier.weight(1f),
+        )
+        Surface(
+            shape = RoundedCornerShape(RemLayout.radiusSm),
+            color = colors.bgInset,
+            border = BorderStroke(RemLayout.hairline, colors.border),
+        ) {
+            Row(
+                modifier = Modifier.padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                CardTextSize.entries.forEach { size ->
+                    val isSelected = size == selected
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSelected) colors.accent else Color.Transparent)
+                            .clickable(
+                                role = Role.RadioButton,
+                                onClick = { onSelect(size) },
+                            )
+                            .semantics {
+                                this.selected = isSelected
+                                contentDescription = "Text size ${size.menuLabel}"
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("review.menu.textSize.${size.key}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = size.shortLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) colors.onAccent else colors.muted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal data class ReviewEyebrowSpec(
+    val kindLabel: String,
+    val indexSuffix: String?,
+    val stateSuffix: String?,
+    val isLearningState: Boolean,
+) {
+    val fullText: String
+        get() = buildString {
+            append(kindLabel)
+            if (indexSuffix != null) {
+                append(' ')
+                append(indexSuffix)
+            }
+            if (stateSuffix != null) {
+                append(' ')
+                append(stateSuffix)
+            }
+        }
+}
+
+internal fun buildReviewEyebrowSpec(card: CardModel): ReviewEyebrowSpec {
+    val isOcclusion = OcclusionCodec.hasImageOcclusion(card.front)
+    val clozeIdx = card.clozeIndex
+    val kindLabel = when {
+        clozeIdx != null && isOcclusion -> "IMAGE OCCLUSION"
+        clozeIdx != null -> "CLOZE"
+        isOcclusion -> "IMAGE OCCLUSION"
+        else -> "QUESTION"
+    }
+    val indexSuffix = clozeIdx?.let { idx ->
+        if (isOcclusion) "· #$idx" else "· c$idx"
+    }
+    val (stateSuffix, isLearning) = when (card.state.toInt()) {
+        0 -> "· NEW" to false
+        1, 3 -> "· LEARNING" to true
+        else -> null to false
+    }
+    return ReviewEyebrowSpec(
+        kindLabel = kindLabel,
+        indexSuffix = indexSuffix,
+        stateSuffix = stateSuffix,
+        isLearningState = isLearning,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReviewCardCanvas(
     card: CardModel,
     view: StudyViewModelData,
     cardTextSize: CardTextSize,
+    cardElapsedSeconds: Int,
+    isTimerPaused: Boolean,
+    isMutating: Boolean,
     leechNotice: LeechNoticeModel?,
     cardRenderer: CardContentRenderer,
+    onReveal: () -> Unit,
     onDismissLeechNotice: () -> Unit,
     onOpenLightbox: (assetHash: String, occlusionJson: String?, isRevealed: Boolean) -> Unit,
 ) {
     val colors = RemThemeTokens.colors
     val scrollState = rememberScrollState()
+    val isCloze = card.clozeIndex != null
+    val hasBack = card.back.isNotBlank()
 
     LaunchedEffect(card.id) {
         scrollState.scrollTo(0)
     }
 
-    RemReadableContainer(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(view.revealed, isMutating) {
+                detectTapGestures {
+                    if (!view.revealed && !isMutating) {
+                        onReveal()
+                    }
+                }
+            }
+            .semantics(mergeDescendants = false) {
+                if (!view.revealed && !isMutating) {
+                    onClick(label = "Show answer") {
+                        onReveal()
+                        true
+                    }
+                }
+            }
+            .testTag("review.cardSurface"),
+    ) {
+        val viewportHeight = maxHeight
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .verticalScroll(scrollState),
         ) {
-            AnimatedVisibility(visible = leechNotice != null) {
-                val notice = leechNotice ?: return@AnimatedVisibility
-                LeechNoticeBanner(
-                    notice = notice,
-                    onDismiss = onDismissLeechNotice,
-                )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("review.cardSurface"),
-                shape = RoundedCornerShape(RemLayout.radiusLg),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
+            RemReadableContainer(
+                maxWidth = RemLayout.readingMeasure,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .heightIn(min = viewportHeight)
+                        .padding(horizontal = 22.dp)
+                        .padding(
+                            top = if (view.revealed) 20.dp else 28.dp,
+                            bottom = if (view.revealed) 28.dp else 44.dp,
+                        ),
+                    verticalArrangement = if (view.revealed) {
+                        Arrangement.spacedBy(14.dp, Alignment.Top)
+                    } else {
+                        Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
+                    },
                 ) {
-                    // Front content
+                    AnimatedVisibility(visible = leechNotice != null) {
+                        val notice = leechNotice ?: return@AnimatedVisibility
+                        LeechNoticeBanner(
+                            notice = notice,
+                            onDismiss = onDismissLeechNotice,
+                        )
+                    }
+
+                    ReviewQuestionEyebrow(
+                        card = card,
+                        showTimer = view.showTimer,
+                        elapsedSeconds = cardElapsedSeconds,
+                        isTimerPaused = isTimerPaused,
+                    )
+
+                    // Front content (borderless directly on Quiet Paper bg)
                     Box(modifier = Modifier.testTag("review.frontContent")) {
                         cardRenderer.Render(
                             markdown = card.front,
@@ -651,11 +831,26 @@ private fun ReviewCardCanvas(
 
                     // Revealed back + tags + provenance
                     if (view.revealed) {
-                        if (card.back.isNotBlank()) {
-                            HorizontalDivider(color = colors.border)
+                        if (!isCloze || hasBack) {
+                            HorizontalDivider(
+                                thickness = RemLayout.hairline,
+                                color = colors.border,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+
+                            Text(
+                                text = if (isCloze) "EXTRA" else "ANSWER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.9.sp,
+                                ),
+                                color = colors.faint,
+                                modifier = Modifier.testTag("review.answerEyebrow"),
+                            )
+
                             Box(modifier = Modifier.testTag("review.backContent")) {
                                 cardRenderer.Render(
-                                    markdown = card.back,
+                                    markdown = card.back.ifBlank { "_No answer recorded_" },
                                     isRevealed = true,
                                     clozeIndex = card.clozeIndex?.toInt(),
                                     textScale = cardTextSize.textScale,
@@ -667,19 +862,24 @@ private fun ReviewCardCanvas(
 
                         if (card.tags.isNotEmpty()) {
                             FlowRow(
+                                modifier = Modifier.padding(top = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 card.tags.forEach { tag ->
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = colors.surfaceInset,
+                                        shape = CircleShape,
+                                        color = colors.bgInset,
+                                        border = BorderStroke(
+                                            RemLayout.hairline,
+                                            colors.border.copy(alpha = 0.8f),
+                                        ),
                                     ) {
                                         Text(
                                             text = "#$tag",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.muted,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                         )
                                     }
                                 }
@@ -687,11 +887,87 @@ private fun ReviewCardCanvas(
                         }
 
                         if (card.hasProvenance) {
-                            CardProvenanceDisclosure(card = card)
+                            CardProvenanceDisclosure(
+                                card = card,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReviewQuestionEyebrow(
+    card: CardModel,
+    showTimer: Boolean,
+    elapsedSeconds: Int,
+    isTimerPaused: Boolean,
+) {
+    val colors = RemThemeTokens.colors
+    val spec = remember(card.id, card.front, card.clozeIndex, card.state) {
+        buildReviewEyebrowSpec(card)
+    }
+    val eyebrowText = remember(spec, colors) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = colors.faint, letterSpacing = 0.9.sp)) {
+                append(spec.kindLabel)
+            }
+            if (spec.indexSuffix != null) {
+                append(' ')
+                withStyle(
+                    SpanStyle(
+                        color = colors.accent,
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                ) {
+                    append(spec.indexSuffix)
+                }
+            }
+            if (spec.stateSuffix != null) {
+                append(' ')
+                withStyle(
+                    SpanStyle(
+                        color = if (spec.isLearningState) colors.hard else colors.accent,
+                        letterSpacing = 0.7.sp,
+                    ),
+                ) {
+                    append(spec.stateSuffix)
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = eyebrowText,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("review.eyebrow"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        if (showTimer) {
+            Text(
+                text = formatElapsedTimer(elapsedSeconds),
+                style = MaterialTheme.typography.labelSmall
+                    .copy(fontWeight = FontWeight.SemiBold)
+                    .tabularNums(),
+                color = if (isTimerPaused) colors.faint else colors.muted,
+                modifier = Modifier
+                    .semantics { contentDescription = "Elapsed answer time" }
+                    .testTag("review.timer"),
+            )
         }
     }
 }
@@ -714,7 +990,7 @@ private fun LeechNoticeBanner(
             .testTag("review.leechBanner"),
         shape = RoundedCornerShape(RemLayout.radiusMd),
         color = colors.hardBg,
-        border = BorderStroke(1.dp, colors.hard.copy(alpha = 0.4f)),
+        border = BorderStroke(RemLayout.hairline, colors.hard.copy(alpha = 0.35f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -752,66 +1028,87 @@ private fun ReviewBottomDock(
     onAdvancePreview: () -> Unit,
 ) {
     val colors = RemThemeTokens.colors
+    val isSingleAction = !view.revealed || view.preview
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = colors.bg,
-        border = BorderStroke(1.dp, colors.border),
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.bg),
     ) {
-        RemReadableContainer(
+        val isWideScreen = maxWidth >= 600.dp
+        val dockMaxWidth = if (isSingleAction && isWideScreen) {
+            RemLayout.compactActionMaxWidth
+        } else {
+            RemLayout.readingMeasure
+        }
+
+        Box(
             modifier = Modifier
+                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            when {
-                !view.revealed -> {
-                    Button(
-                        onClick = onReveal,
-                        enabled = !isMutating,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("review.showAnswerButton"),
-                        shape = RoundedCornerShape(RemLayout.radiusMd),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent,
-                        ),
-                    ) {
-                        Text(
-                            text = "Show Answer",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            Box(
+                modifier = Modifier
+                    .widthIn(max = dockMaxWidth)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    !view.revealed -> {
+                        Button(
+                            onClick = onReveal,
+                            enabled = !isMutating,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("review.showAnswerButton"),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text(
+                                text = "Show Answer",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    }
+
+                    view.preview -> {
+                        Button(
+                            onClick = onAdvancePreview,
+                            enabled = !isMutating,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("review.advancePreviewButton"),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text(
+                                text = if (view.remaining <= 1u) "Finish Preview" else "Next Card",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        GradeButtonBar(
+                            intervals = view.intervals,
+                            enabled = !isMutating,
+                            onGrade = onGrade,
                         )
                     }
-                }
-
-                view.preview -> {
-                    Button(
-                        onClick = onAdvancePreview,
-                        enabled = !isMutating,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("review.advancePreviewButton"),
-                        shape = RoundedCornerShape(RemLayout.radiusMd),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent,
-                        ),
-                    ) {
-                        Text(
-                            text = if (view.remaining <= 1u) "Finish Preview" else "Next Card",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                    }
-                }
-
-                else -> {
-                    GradeButtonBar(
-                        intervals = view.intervals,
-                        enabled = !isMutating,
-                        onGrade = onGrade,
-                    )
                 }
             }
         }
@@ -825,56 +1122,74 @@ private fun GradeButtonBar(
     onGrade: (GradeModel) -> Unit,
 ) {
     val colors = RemThemeTokens.colors
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("review.gradeBar"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = colors.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = if (colors.isDark) 4.dp else 2.dp,
+        border = BorderStroke(
+            width = RemLayout.hairline,
+            color = colors.borderStrong.copy(alpha = if (colors.isDark) 0.55f else 0.75f),
+        ),
     ) {
-        GradeActionButton(
-            label = "Again",
-            interval = intervals?.again,
-            contentColor = colors.again,
-            containerColor = colors.againBg,
-            enabled = enabled,
-            onClick = { onGrade(GradeModel.Again) },
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .testTag("review.grade.Again"),
-        )
-        GradeActionButton(
-            label = "Hard",
-            interval = intervals?.hard,
-            contentColor = colors.hard,
-            containerColor = colors.hardBg,
-            enabled = enabled,
-            onClick = { onGrade(GradeModel.Hard) },
-            modifier = Modifier
-                .weight(1f)
-                .testTag("review.grade.Hard"),
-        )
-        GradeActionButton(
-            label = "Good",
-            interval = intervals?.good,
-            contentColor = colors.good,
-            containerColor = colors.goodBg,
-            enabled = enabled,
-            onClick = { onGrade(GradeModel.Good) },
-            modifier = Modifier
-                .weight(1f)
-                .testTag("review.grade.Good"),
-        )
-        GradeActionButton(
-            label = "Easy",
-            interval = intervals?.easy,
-            contentColor = colors.easy,
-            containerColor = colors.easyBg,
-            enabled = enabled,
-            onClick = { onGrade(GradeModel.Easy) },
-            modifier = Modifier
-                .weight(1f)
-                .testTag("review.grade.Easy"),
-        )
+                .fillMaxWidth()
+                .padding(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            GradeActionButton(
+                label = "Again",
+                interval = intervals?.again,
+                contentColor = colors.again,
+                containerColor = colors.againBg,
+                emphasized = false,
+                enabled = enabled,
+                onClick = { onGrade(GradeModel.Again) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("review.grade.Again"),
+            )
+            GradeActionButton(
+                label = "Hard",
+                interval = intervals?.hard,
+                contentColor = colors.hard,
+                containerColor = colors.hardBg,
+                emphasized = false,
+                enabled = enabled,
+                onClick = { onGrade(GradeModel.Hard) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("review.grade.Hard"),
+            )
+            GradeActionButton(
+                label = "Good",
+                interval = intervals?.good,
+                contentColor = colors.good,
+                containerColor = colors.goodBg,
+                emphasized = true,
+                enabled = enabled,
+                onClick = { onGrade(GradeModel.Good) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("review.grade.Good"),
+            )
+            GradeActionButton(
+                label = "Easy",
+                interval = intervals?.easy,
+                contentColor = colors.easy,
+                containerColor = colors.easyBg,
+                emphasized = false,
+                enabled = enabled,
+                onClick = { onGrade(GradeModel.Easy) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("review.grade.Easy"),
+            )
+        }
     }
 }
 
@@ -884,21 +1199,33 @@ private fun GradeActionButton(
     interval: String?,
     contentColor: Color,
     containerColor: Color,
+    emphasized: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val fillColor = if (emphasized) {
+        containerColor
+    } else {
+        containerColor.copy(alpha = containerColor.alpha * 0.45f)
+    }
+    val borderStroke = if (emphasized) {
+        BorderStroke(1.dp, contentColor.copy(alpha = 0.40f))
+    } else {
+        BorderStroke(RemLayout.hairline, contentColor.copy(alpha = 0.18f))
+    }
+
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .height(58.dp)
+            .height(56.dp)
             .semantics {
                 contentDescription = if (interval != null) "$label, next review in $interval" else label
             },
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = containerColor,
-        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.30f)),
+        shape = RoundedCornerShape(16.dp),
+        color = fillColor,
+        border = borderStroke,
     ) {
         Column(
             modifier = Modifier
@@ -909,17 +1236,23 @@ private fun GradeActionButton(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (emphasized) FontWeight.Bold else FontWeight.SemiBold,
+                ),
                 color = contentColor,
                 maxLines = 1,
+                softWrap = false,
             )
             if (!interval.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = interval,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = contentColor.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelSmall
+                        .copy(fontFamily = FontFamily.Monospace)
+                        .tabularNums(),
+                    color = contentColor,
                     maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -942,7 +1275,7 @@ private fun ReviewSessionComplete(
     }
 
     RemReadableContainer(
-        maxWidth = 520.dp,
+        maxWidth = 500.dp,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(
@@ -953,13 +1286,21 @@ private fun ReviewSessionComplete(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Celebration,
-                contentDescription = null,
-                tint = colors.good,
-                modifier = Modifier.size(56.dp),
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.goodBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = colors.good,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
             Text(
                 text = when {
                     view.preview -> "Preview Complete"
@@ -1016,10 +1357,11 @@ private fun ReviewSessionComplete(
             Button(
                 onClick = onDone,
                 modifier = Modifier
+                    .widthIn(max = 260.dp)
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("review.complete.doneButton"),
-                shape = RoundedCornerShape(RemLayout.radiusMd),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accent,
                     contentColor = colors.onAccent,
@@ -1038,11 +1380,7 @@ internal fun formatElapsedTimer(totalSeconds: Int): String {
     val clamped = totalSeconds.coerceAtLeast(0)
     val minutes = clamped / 60
     val seconds = clamped % 60
-    return if (minutes > 0) {
-        "%d:%02d".format(minutes, seconds)
-    } else {
-        "${seconds}s"
-    }
+    return "%d:%02d".format(minutes, seconds)
 }
 
 internal fun formatSessionDuration(elapsedMs: Long): String {
