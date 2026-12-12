@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Hosted rem Cloud Sync: strictly trust Android system CAs only; no cleartext traffic. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">rem-sync.shettyh.fyi</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+    <!-- Debug-only cleartext for local sync-server emulator E2E via `adb reverse`. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+
+    <!-- Self-hosted servers: HTTPS required, trusting system + user-installed private/corporate CAs. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
