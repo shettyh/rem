@@ -608,7 +608,11 @@ export function SettingsPage() {
         return `rem Premium · Trial (${daysLeft ?? trialDays}d left) · ${syncTail}`
       case 'active': {
         const via =
-          entitlement?.provider === 'apple' ? 'Managed via Apple App Store' : 'rem Premium'
+          entitlement?.provider === 'apple'
+            ? 'Managed via Apple App Store'
+            : entitlement?.provider === 'google_play'
+              ? 'Managed via Google Play'
+              : 'rem Premium'
         const renewal = periodEndFormatted
           ? ` · ${entitlement?.cancelAtPeriodEnd ? 'Ends' : 'Renews'} ${periodEndFormatted}`
           : ''
@@ -989,7 +993,9 @@ export function SettingsPage() {
                               : entState === 'past_due'
                                 ? entitlement?.provider === 'apple'
                                   ? 'Your App Store subscription needs attention. Update payment details in Apple Subscriptions. Local cards stay safe on this device.'
-                                  : 'We could not renew your rem Premium plan. Update billing details to keep syncing. Local cards stay safe on this device.'
+                                  : entitlement?.provider === 'google_play'
+                                    ? 'Your Google Play subscription needs attention. Update payment details in Google Play Subscriptions. Local cards stay safe on this device.'
+                                    : 'We could not renew your rem Premium plan. Update billing details to keep syncing. Local cards stay safe on this device.'
                                 : 'Your trial or rem Premium plan has ended. Your local cards stay on this device.'}
                         </p>
                       </div>
@@ -1607,7 +1613,9 @@ export function SettingsPage() {
             entState === 'active' || entState === 'past_due'
               ? entitlement?.provider === 'apple'
                 ? 'This permanently removes your synced decks, review logs, media assets, and account record from the sync server. Your local collection stays intact. Remember to cancel your App Store subscription in Apple Subscriptions to prevent renewal.'
-                : 'This permanently removes your synced decks, review logs, media assets, and account record from the sync server, and cancels your active rem Premium web subscription. Your local collection on this device will stay intact in Local only mode.'
+                : entitlement?.provider === 'google_play'
+                  ? 'This permanently removes your synced decks, review logs, media assets, and account record from the sync server, and cancels your active Google Play subscription. Your local collection on this device will stay intact in Local only mode.'
+                  : 'This permanently removes your synced decks, review logs, media assets, and account record from the sync server, and cancels your active rem Premium web subscription. Your local collection on this device will stay intact in Local only mode.'
               : 'This permanently removes your synced decks, review logs, media assets, and account record from the sync server. Your local collection on this device will stay intact in Local only mode.'
           }
           confirmLabel="Delete cloud account"
