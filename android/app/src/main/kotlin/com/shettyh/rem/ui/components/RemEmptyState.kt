@@ -1,13 +1,15 @@
 package com.shettyh.rem.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
 
 @Composable
@@ -33,6 +36,9 @@ fun RemEmptyState(
     onSecondaryAction: (() -> Unit)? = null,
 ) {
     val colors = RemThemeTokens.colors
+    val hasPrimary = primaryActionLabel != null && onPrimaryAction != null
+    val hasSecondary = secondaryActionLabel != null && onSecondaryAction != null
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -59,16 +65,40 @@ fun RemEmptyState(
             style = MaterialTheme.typography.bodyMedium,
             color = colors.muted,
             textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = RemLayout.compactActionMaxWidth),
         )
-        if (primaryActionLabel != null && onPrimaryAction != null) {
+        if (hasPrimary || hasSecondary) {
             Spacer(modifier = Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onPrimaryAction) {
-                    Text(primaryActionLabel)
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (hasPrimary) {
+                    Button(
+                        onClick = onPrimaryAction,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                    ) {
+                        Text(
+                            text = primaryActionLabel,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
-                if (secondaryActionLabel != null && onSecondaryAction != null) {
-                    OutlinedButton(onClick = onSecondaryAction) {
-                        Text(secondaryActionLabel)
+                if (hasSecondary) {
+                    OutlinedButton(
+                        onClick = onSecondaryAction,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(RemLayout.radiusMd),
+                        border = BorderStroke(RemLayout.hairline, colors.borderStrong),
+                    ) {
+                        Text(
+                            text = secondaryActionLabel,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             }

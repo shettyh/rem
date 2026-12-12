@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -96,14 +97,20 @@ fun RemToastHost(
             val active = toast ?: return@AnimatedVisibility
             Surface(
                 modifier = Modifier
+                    .widthIn(max = 480.dp)
                     .padding(horizontal = 16.dp, vertical = 12.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 shape = RoundedCornerShape(RemLayout.radiusMd),
-                color = if (active.isError) colors.againBg else colors.surface,
+                color = colors.surface,
                 contentColor = if (active.isError) colors.again else colors.text,
+                tonalElevation = 0.dp,
                 border = BorderStroke(
-                    width = 1.dp,
-                    color = if (active.isError) colors.again.copy(alpha = 0.4f) else colors.border,
+                    width = RemLayout.hairline,
+                    color = if (active.isError) {
+                        colors.again.copy(alpha = 0.45f)
+                    } else {
+                        colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f)
+                    },
                 ),
                 shadowElevation = 4.dp,
             ) {

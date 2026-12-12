@@ -68,6 +68,9 @@ enum class CardTextSize(
 
 val LocalCardTextSize = staticCompositionLocalOf { CardTextSize.Default }
 
+/** Applies tabular numerals ("tnum") so counters, timers, and KPIs never jitter. */
+fun TextStyle.tabularNums(): TextStyle = copy(fontFeatureSettings = "tnum")
+
 val RemTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,

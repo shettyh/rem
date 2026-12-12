@@ -11,14 +11,25 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/**
+ * True when RemNavHost renders the leading NavigationRail (>= 600.dp) with its own
+ * persistent Settings anchor. Top-level screens suppress their duplicate TopAppBar
+ * Settings gear icon when this is true.
+ */
+val LocalShowRailNavigation = staticCompositionLocalOf { false }
 
 object RemLayout {
     /** Unified Quiet Paper readable measure cap across Today, Review, Stats, and Search on tablets/foldables. */
     val contentMeasure: Dp = 760.dp
     val readingMeasure: Dp = contentMeasure
+    /** Capped width for single-action CTAs (e.g. Show Answer, Auth buttons, Empty-State CTAs) on wide screens. */
+    val compactActionMaxWidth: Dp = 380.dp
+    val hairline: Dp = 0.5.dp
     val radiusSm: Dp = 8.dp
     val radiusMd: Dp = 12.dp
     val radiusLg: Dp = 20.dp

@@ -91,15 +91,15 @@ val RemDarkColors = RemColors(
     searchHighlightText = Color(0xFFC4BCFF),
     codeBg = Color(0xFF141416),
     codeFg = Color(0xFFECEAF6),
-    again = Color(0xFFFF5C61),
-    againBg = Color(0xFFFF5C61).copy(alpha = 0.18f),
+    again = Color(0xFFFF7075),
+    againBg = Color(0xFFFF7075).copy(alpha = 0.18f),
     hard = Color(0xFFF59F3D),
     hardBg = Color(0xFFF59F3D).copy(alpha = 0.18f),
     good = Color(0xFF34C77B),
     goodBg = Color(0xFF34C77B).copy(alpha = 0.18f),
-    easy = Color(0xFF6F5DF4),
+    easy = Color(0xFFA699FF),
     easyBg = Color(0xFF6F5DF4).copy(alpha = 0.20f),
-    danger = Color(0xFFFF5C61),
+    danger = Color(0xFFFF7075),
 )
 
 object RemDeckPalette {

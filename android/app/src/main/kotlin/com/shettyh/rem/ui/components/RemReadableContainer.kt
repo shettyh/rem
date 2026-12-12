@@ -1,9 +1,11 @@
 package com.shettyh.rem.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,11 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
 import com.shettyh.rem.ui.theme.remReadableMeasure
+import com.shettyh.rem.ui.theme.tabularNums
 
 @Composable
 fun RemReadableContainer(
@@ -42,14 +46,46 @@ fun RemReadableContainer(
 fun RemSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    trailingText: String? = null,
+    uppercase: Boolean = trailingText == null,
 ) {
     val colors = RemThemeTokens.colors
-    Text(
-        text = title.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.muted,
-        modifier = modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-    )
+    val displayTitle = if (uppercase) title.uppercase() else title
+    if (trailingText == null) {
+        Text(
+            text = displayTitle,
+            style = if (uppercase) {
+                MaterialTheme.typography.labelMedium
+            } else {
+                MaterialTheme.typography.titleSmall
+            },
+            color = colors.muted,
+            modifier = modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+        )
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.muted,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
+                color = colors.muted,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
@@ -64,7 +100,12 @@ fun RemMetricCard(
         modifier = modifier,
         shape = RoundedCornerShape(RemLayout.radiusMd),
         color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+        contentColor = colors.text,
+        tonalElevation = 0.dp,
+        border = BorderStroke(
+            width = RemLayout.hairline,
+            color = colors.border.copy(alpha = if (colors.isDark) 0.72f else 0.65f),
+        ),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
@@ -75,7 +116,7 @@ fun RemMetricCard(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineSmall.tabularNums(),
                 color = colors.text,
             )
             if (supportingText != null) {
