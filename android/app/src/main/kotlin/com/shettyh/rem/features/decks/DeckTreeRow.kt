@@ -1,0 +1,219 @@
+package com.shettyh.rem.features.decks
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.shettyh.rem.ui.components.RemDeckBadge
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
+import com.shettyh.rem.ui.theme.RemThemeTokens
+import com.shettyh.rem.ui.theme.tabularNums
+
+internal fun buildDeckTreeSubtitle(node: DeckTreeNode): String {
+    val parts = buildList {
+        if (node.subdeckCount > 0) {
+            add("${node.subdeckCount} ${if (node.subdeckCount == 1) "subdeck" else "subdecks"}")
+        }
+        add("${node.totalCards} ${if (node.totalCards == 1u) "card" else "cards"}")
+        if (node.newDueCount > 0u) {
+            add("${node.newDueCount} new")
+        }
+    }
+    return parts.joinToString(" · ")
+}
+
+internal fun deckTreeDividerIndent(
+    node: DeckTreeNode,
+    showTreeGutter: Boolean,
+): Dp {
+    val depthOffset = node.depth.coerceAtMost(4) * 16
+    val leadingBase = if (showTreeGutter) 44 else 16
+    return (leadingBase + depthOffset).dp
+}
+
+/**
+ * Quiet Paper hierarchical deck row shared across Today and Decks screens.
+ * Renders cleanly inside a [com.shettyh.rem.ui.components.RemGroupedSection] without individual
+ * row boxes, aligning icons across flat and nested trees.
+ */
+@Composable
+internal fun QuietDeckTreeRow(
+    node: DeckTreeNode,
+    showTreeGutter: Boolean,
+    isCollapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onClick: () -> Unit,
+    rowTestTag: String,
+    toggleTestTag: String,
+    modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    studyTestTag: String? = null,
+    onStudyDue: (() -> Unit)? = null,
+    showChevron: Boolean = true,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val colors = RemThemeTokens.colors
+    val isVirtual = node.deck == null
+    val depthIndent = (node.depth.coerceAtMost(4) * 16).dp
+    val startPad = if (showTreeGutter) 8.dp else 14.dp
+    val endPad = if (trailingContent != null) 6.dp else 14.dp
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (isSelected) colors.accentTint else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(start = startPad + depthIndent, end = endPad, top = 11.dp, bottom = 11.dp)
+            .testTag(rowTestTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showTreeGutter) {
+            if (node.children.isNotEmpty()) {
+                IconButton(
+                    onClick = onToggleCollapse,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag(toggleTestTag),
+                ) {
+                    Icon(
+                        imageVector = if (isCollapsed) {
+                            Icons.Outlined.ChevronRight
+                        } else {
+                            Icons.Outlined.ExpandMore
+                        },
+                        contentDescription = if (isCollapsed) {
+                            "Expand ${node.label}"
+                        } else {
+                            "Collapse ${node.label}"
+                        },
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(32.dp))
+            }
+            Spacer(modifier = Modifier.width(2.dp))
+        }
+
+        RemDeckBadge(
+            colorHex = node.deck?.color,
+            icon = node.deck?.icon,
+            size = 26.dp,
+            hasSubdecks = node.children.isNotEmpty() || isVirtual,
+        )
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = node.label,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildDeckTreeSubtitle(node),
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        when {
+            node.dueCount > 0u -> {
+                if (onStudyDue != null && !isVirtual) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = onStudyDue,
+                            )
+                            .semantics {
+                                contentDescription = "Study ${node.dueCount} due in ${node.label}"
+                            }
+                            .then(
+                                if (studyTestTag != null) Modifier.testTag(studyTestTag) else Modifier,
+                            ),
+                    ) {
+                        RemPillBadge(
+                            text = "${node.dueCount} due",
+                            tone = RemPillTone.Accent,
+                        )
+                    }
+                } else {
+                    RemPillBadge(
+                        text = "${node.dueCount} due",
+                        tone = RemPillTone.Accent,
+                    )
+                }
+            }
+
+            node.totalCards > 0u -> {
+                RemPillBadge(
+                    text = "Done",
+                    tone = RemPillTone.Good,
+                )
+            }
+
+            !isVirtual -> {
+                RemPillBadge(
+                    text = "Empty",
+                    tone = RemPillTone.Neutral,
+                )
+            }
+        }
+
+        if (trailingContent != null) {
+            trailingContent()
+        }
+
+        if (showChevron && !isVirtual) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = colors.faint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}

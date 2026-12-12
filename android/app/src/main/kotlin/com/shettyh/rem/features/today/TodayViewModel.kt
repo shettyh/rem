@@ -22,6 +22,7 @@ data class TodayUiState(
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val syncState: SyncUiState = SyncUiState(),
+    val collapsedPaths: Set<String> = emptySet(),
 )
 
 class TodayViewModel(
@@ -117,6 +118,17 @@ class TodayViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    fun toggleCollapse(path: String) {
+        _uiState.update { state ->
+            val nextCollapsed = if (path in state.collapsedPaths) {
+                state.collapsedPaths - path
+            } else {
+                state.collapsedPaths + path
+            }
+            state.copy(collapsedPaths = nextCollapsed)
         }
     }
 

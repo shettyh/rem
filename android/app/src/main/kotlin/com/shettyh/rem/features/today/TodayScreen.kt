@@ -1,42 +1,45 @@
 package com.shettyh.rem.features.today
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,32 +49,45 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shettyh.rem.contracts.LocalRemAppServices
 import com.shettyh.rem.contracts.SyncUiState
 import com.shettyh.rem.features.decks.DeckTreeBuilder
-import com.shettyh.rem.ffi.DeckSummaryModel
+import com.shettyh.rem.features.decks.QuietDeckTreeRow
+import com.shettyh.rem.features.decks.deckTreeDividerIndent
 import com.shettyh.rem.ffi.TodaySummaryModel
-import com.shettyh.rem.ui.components.RemDeckBadge
+import com.shettyh.rem.ui.components.RemCardSurface
 import com.shettyh.rem.ui.components.RemEmptyState
-import com.shettyh.rem.ui.components.RemMetricCard
+import com.shettyh.rem.ui.components.RemGroupedDivider
+import com.shettyh.rem.ui.components.RemGroupedSection
+import com.shettyh.rem.ui.components.RemPillBadge
+import com.shettyh.rem.ui.components.RemPillTone
 import com.shettyh.rem.ui.components.RemReadableContainer
-import com.shettyh.rem.ui.components.RemSectionHeader
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemLayout
 import com.shettyh.rem.ui.theme.RemThemeTokens
-import kotlin.math.roundToInt
+import com.shettyh.rem.ui.theme.tabularNums
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun TodayScreen(
@@ -94,6 +110,7 @@ fun TodayScreen(
         onOpenDeck = onOpenDeck,
         onQuickCapture = onQuickCapture,
         onOpenSettings = onOpenSettings,
+        onToggleCollapse = viewModel::toggleCollapse,
         onCreateDeck = onCreateDeck,
         onImportApkg = onImportApkg,
         modifier = modifier,
@@ -112,14 +129,24 @@ fun TodayScreenContent(
     onQuickCapture: (deckId: String?) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleCollapse: ((String) -> Unit)? = null,
     onCreateDeck: (() -> Unit)? = null,
     onImportApkg: (() -> Unit)? = null,
 ) {
     val colors = RemThemeTokens.colors
+    val showRailNavigation = LocalShowRailNavigation.current
+    var showAddMenu by remember { mutableStateOf(false) }
+
+    // Support both ViewModel-owned collapse state and standalone stateless previews/tests.
+    var localCollapsed by remember { mutableStateOf(uiState.collapsedPaths) }
+    val effectiveCollapsed = if (onToggleCollapse != null) uiState.collapsedPaths else localCollapsed
+    val handleToggleCollapse: (String) -> Unit = onToggleCollapse ?: { path ->
+        localCollapsed = if (path in localCollapsed) localCollapsed - path else localCollapsed + path
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = colors.bg,
+        containerColor = colors.groupedBg,
         topBar = {
             TopAppBar(
                 title = {
@@ -130,33 +157,89 @@ fun TodayScreenContent(
                     )
                 },
                 actions = {
-                    SyncStatusBadge(
-                        syncState = uiState.syncState,
-                        onClick = onOpenSettings,
-                    )
-                    IconButton(
-                        onClick = { onQuickCapture(null) },
-                        modifier = Modifier.testTag("today.quickCaptureButton"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "Quick capture card",
-                            tint = colors.accent,
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { showAddMenu = true },
+                            modifier = Modifier.testTag("today.addMenu"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "New card, deck, or import",
+                                tint = colors.text,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("New Card") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showAddMenu = false
+                                    onQuickCapture(null)
+                                },
+                                modifier = Modifier.testTag("today.quickCaptureButton"),
+                            )
+                            if (onCreateDeck != null) {
+                                DropdownMenuItem(
+                                    text = { Text("New Deck") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CreateNewFolder,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showAddMenu = false
+                                        onCreateDeck()
+                                    },
+                                    modifier = Modifier.testTag("today.menu.newDeck"),
+                                )
+                            }
+                            if (onImportApkg != null) {
+                                HorizontalDivider(
+                                    thickness = RemLayout.hairline,
+                                    color = colors.border,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import .apkg") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Download,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showAddMenu = false
+                                        onImportApkg()
+                                    },
+                                    modifier = Modifier.testTag("today.menu.importApkg"),
+                                )
+                            }
+                        }
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("today.settingsButton"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
-                            tint = colors.muted,
-                        )
+
+                    if (!showRailNavigation) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("today.settingsButton"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings",
+                                tint = colors.text,
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.bg,
+                    containerColor = colors.groupedBg,
                     scrolledContainerColor = colors.chrome,
                 ),
             )
@@ -193,10 +276,12 @@ fun TodayScreenContent(
 
                 else -> {
                     val summary = uiState.summary ?: return@PullToRefreshBox
-                    val sortedDecks = summary.decks.sortedWith(
-                        compareByDescending<DeckSummaryModel> { it.dueCount }
-                            .thenBy { it.name.lowercase() },
-                    )
+                    val roots = remember(summary.decks) { DeckTreeBuilder.build(summary.decks) }
+                    val showTreeGutter = remember(roots) { roots.any { it.children.isNotEmpty() } }
+                    val visibleNodes = remember(roots, effectiveCollapsed) {
+                        DeckTreeBuilder.flatten(roots, effectiveCollapsed)
+                    }
+
                     RemReadableContainer(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             modifier = Modifier
@@ -205,10 +290,10 @@ fun TodayScreenContent(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                top = 8.dp,
+                                top = 4.dp,
                                 bottom = 28.dp,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             if (uiState.errorMessage != null) {
                                 item(key = "error_banner") {
@@ -219,51 +304,63 @@ fun TodayScreenContent(
                                 }
                             }
 
+                            item(key = "date_header") {
+                                TodayDateHeaderRow(
+                                    summary = summary,
+                                    syncState = uiState.syncState,
+                                    onSyncClick = onOpenSettings,
+                                )
+                            }
+
                             item(key = "hero") {
                                 TodayHeroCard(
                                     summary = summary,
                                     onStudyAllDue = { onStartStudy(null) },
+                                    onCreateDeck = onCreateDeck ?: { onQuickCapture(null) },
+                                    createDeckLabel = if (onCreateDeck != null) "Create first deck" else "Add Card",
+                                    onImportApkg = onImportApkg,
                                 )
                             }
 
-                            item(key = "metrics") {
-                                TodayMetricsRow(summary = summary)
-                            }
-
-                            if (sortedDecks.isEmpty()) {
-                                item(key = "empty_decks") {
-                                    RemEmptyState(
-                                        icon = Icons.Outlined.Style,
-                                        title = "No decks yet",
-                                        subtitle = "Create a deck or import an Anki .apkg archive to start studying.",
-                                        primaryActionLabel = if (onCreateDeck != null) "Create Deck" else "Add Card",
-                                        onPrimaryAction = onCreateDeck ?: { onQuickCapture(null) },
-                                        secondaryActionLabel = if (onImportApkg != null) "Import .apkg" else null,
-                                        onSecondaryAction = onImportApkg,
-                                    )
-                                }
-                            } else {
-                                item(key = "decks_header") {
-                                    RemSectionHeader(
-                                        title = "Decks",
-                                        modifier = Modifier.padding(top = 6.dp),
-                                    )
-                                }
-                                items(
-                                    items = sortedDecks,
-                                    key = { it.id },
-                                ) { deck ->
-                                    TodayDeckRow(
-                                        deck = deck,
-                                        onStudyOrOpen = {
-                                            if (deck.dueCount > 0u) {
-                                                onStartStudy(deck.id)
-                                            } else {
-                                                onOpenDeck(deck.id)
+                            if (visibleNodes.isNotEmpty()) {
+                                item(key = "decks_tree") {
+                                    val deckCount = summary.decks.size
+                                    RemGroupedSection(
+                                        title = "Your Decks",
+                                        trailingHeaderText = "$deckCount ${if (deckCount == 1) "deck" else "decks"}",
+                                        modifier = Modifier.testTag("today.decksSection"),
+                                    ) {
+                                        visibleNodes.forEachIndexed { index, node ->
+                                            val isCollapsed = node.path in effectiveCollapsed
+                                            QuietDeckTreeRow(
+                                                node = node,
+                                                showTreeGutter = showTreeGutter,
+                                                isCollapsed = isCollapsed,
+                                                onToggleCollapse = { handleToggleCollapse(node.path) },
+                                                onClick = {
+                                                    val deck = node.deck
+                                                    if (deck != null) {
+                                                        onOpenDeck(deck.id)
+                                                    } else {
+                                                        handleToggleCollapse(node.path)
+                                                    }
+                                                },
+                                                rowTestTag = "today.deckRow.${node.id}",
+                                                toggleTestTag = "today.toggle.${node.path}",
+                                                studyTestTag = node.deck?.let { "today.deckStudy.${it.id}" },
+                                                onStudyDue = node.deck?.let { deck ->
+                                                    { onStartStudy(deck.id) }
+                                                },
+                                                showChevron = true,
+                                            )
+                                            if (index < visibleNodes.lastIndex) {
+                                                val nextNode = visibleNodes[index + 1]
+                                                RemGroupedDivider(
+                                                    startIndent = deckTreeDividerIndent(nextNode, showTreeGutter),
+                                                )
                                             }
-                                        },
-                                        onOpenDetail = { onOpenDeck(deck.id) },
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -271,6 +368,62 @@ fun TodayScreenContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TodayDateHeaderRow(
+    summary: TodaySummaryModel,
+    syncState: SyncUiState,
+    onSyncClick: () -> Unit,
+) {
+    val colors = RemThemeTokens.colors
+    val dateLabel = remember { formatTodayDate() }
+    val subtitle = remember(summary.decks.size, summary.totalDue) {
+        val deckCount = summary.decks.size
+        when {
+            deckCount == 0 -> "Ready when you are"
+            summary.totalDue == 0u ->
+                "All caught up across $deckCount ${if (deckCount == 1) "deck" else "decks"}"
+            else ->
+                "${summary.totalDue} ${if (summary.totalDue == 1u) "card" else "cards"} due across " +
+                    "$deckCount ${if (deckCount == 1) "deck" else "decks"}"
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("today.dateHeader"),
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
+                color = colors.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("today.subtitle"),
+            )
+        }
+
+        SyncStatusBadge(
+            syncState = syncState,
+            onClick = onSyncClick,
+        )
     }
 }
 
@@ -278,289 +431,292 @@ fun TodayScreenContent(
 private fun TodayHeroCard(
     summary: TodaySummaryModel,
     onStudyAllDue: () -> Unit,
+    onCreateDeck: () -> Unit,
+    createDeckLabel: String,
+    onImportApkg: (() -> Unit)?,
 ) {
     val colors = RemThemeTokens.colors
-    val hasDue = summary.totalDue > 0u
+    val fontScale = LocalDensity.current.fontScale
 
-    Surface(
+    RemCardSurface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("today.heroCard"),
-        shape = RoundedCornerShape(RemLayout.radiusLg),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+        contentPadding = PaddingValues(18.dp),
+        elevated = true,
     ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (hasDue) "DUE TODAY" else "TODAY'S QUEUE",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.muted,
-                    )
-                    if (hasDue) {
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = summary.totalDue.toString(),
-                                style = MaterialTheme.typography.displaySmall,
-                                color = colors.text,
-                                modifier = Modifier.testTag("today.totalDue"),
-                            )
-                            Text(
-                                text = if (summary.totalDue == 1u) "card due" else "cards due",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.muted,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
-                        }
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = null,
-                                tint = colors.good,
-                                modifier = Modifier.size(26.dp),
-                            )
-                            Text(
-                                text = "All caught up",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = colors.text,
-                                modifier = Modifier.testTag("today.totalDue"),
-                            )
-                        }
-                    }
-                }
-
-                if (hasDue && summary.estimatedMinutes > 0u) {
-                    Surface(
-                        shape = RoundedCornerShape(RemLayout.radiusSm),
-                        color = colors.accentTint,
-                    ) {
-                        Text(
-                            text = "~${summary.estimatedMinutes} min",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.accent,
-                            modifier = Modifier
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("today.estimatedMinutes"),
-                        )
-                    }
-                }
-            }
-
-            if (hasDue) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DueBreakdownPill(
-                        label = "${summary.newDue} new",
-                        color = colors.accent,
-                        modifier = Modifier.testTag("today.newDue"),
-                    )
-                    DueBreakdownPill(
-                        label = "${summary.reviewDue} review",
-                        color = colors.good,
-                        modifier = Modifier.testTag("today.reviewDue"),
-                    )
-                }
-
-                Button(
-                    onClick = onStudyAllDue,
+        when {
+            summary.decks.isEmpty() -> {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("today.studyAllButton"),
-                    shape = RoundedCornerShape(RemLayout.radiusMd),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accent,
-                        contentColor = colors.onAccent,
-                    ),
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Study All Due",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "No decks yet",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.text,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Create your first deck, import an Anki .apkg archive, or connect rem Cloud in Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 420.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .widthIn(max = 300.dp)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onCreateDeck,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .testTag("today.createFirstDeckButton"),
+                            shape = RoundedCornerShape(RemLayout.radiusMd),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text(
+                                text = createDeckLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        if (onImportApkg != null) {
+                            OutlinedButton(
+                                onClick = onImportApkg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp)
+                                    .testTag("today.importApkgButton"),
+                                shape = RoundedCornerShape(RemLayout.radiusMd),
+                                border = BorderStroke(RemLayout.hairline, colors.borderStrong),
+                            ) {
+                                Text(
+                                    text = "Import .apkg",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (colors.isDark) colors.easy else colors.accent,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            summary.totalDue == 0u -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(colors.goodBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = colors.good,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Text(
+                        text = "All caught up for today",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.text,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("today.totalDue"),
+                    )
+                    val supportingText = if (summary.reviewedToday > 0u) {
+                        buildString {
+                            append("${summary.reviewedToday} reviewed today")
+                            summary.recallTodayPercent?.let { append(" · $it% recall") }
+                            if (summary.currentStreakDays > 0u) {
+                                append(" · ${summary.currentStreakDays}d streak")
+                            }
+                        }
+                    } else {
+                        "Use the + button in the toolbar to capture a new card."
+                    }
+                    Text(
+                        text = supportingText,
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        color = colors.muted,
+                        textAlign = TextAlign.Center,
                     )
                 }
-            } else {
-                Text(
-                    text = if (summary.reviewedToday > 0u) {
-                        "You reviewed ${summary.reviewedToday} ${if (summary.reviewedToday == 1u) "card" else "cards"} today. Great consistency."
+            }
+
+            else -> {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val useWideRow = maxWidth >= 500.dp && fontScale < 1.35f
+                    if (useWideRow) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            DueSummaryHeader(
+                                summary = summary,
+                                inlineStreak = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StartReviewButton(
+                                fullWidth = false,
+                                onClick = onStudyAllDue,
+                            )
+                        }
                     } else {
-                        "Nothing due right now. Open a deck for Custom Study or add new cards."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
-                )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                DueSummaryHeader(
+                                    summary = summary,
+                                    inlineStreak = false,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (summary.currentStreakDays > 0u) {
+                                    RemPillBadge(
+                                        text = "${summary.currentStreakDays}d streak",
+                                        tone = RemPillTone.Neutral,
+                                        modifier = Modifier
+                                            .semantics(mergeDescendants = true) {}
+                                            .testTag("today.streakBadge"),
+                                    )
+                                }
+                            }
+                            StartReviewButton(
+                                fullWidth = true,
+                                onClick = onStudyAllDue,
+                                modifier = Modifier.widthIn(max = RemLayout.compactActionMaxWidth),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DueBreakdownPill(
-    label: String,
-    color: Color,
+private fun DueSummaryHeader(
+    summary: TodaySummaryModel,
+    inlineStreak: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            modifier = Modifier.size(8.dp),
-            shape = CircleShape,
-            color = color,
-        ) {}
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-            color = RemThemeTokens.colors.muted,
-        )
-    }
-}
-
-@Composable
-private fun TodayMetricsRow(summary: TodaySummaryModel) {
-    val recallText = summary.recallTodayPercent?.let { "$it%" } ?: "—"
-    val streakText = "${summary.currentStreakDays}d"
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("today.metricsRow"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        RemMetricCard(
-            label = "Reviewed",
-            value = summary.reviewedToday.toString(),
-            supportingText = "today",
-            modifier = Modifier
-                .weight(1f)
-                .testTag("today.metric.reviewed"),
-        )
-        RemMetricCard(
-            label = "Recall",
-            value = recallText,
-            supportingText = "pass rate",
-            modifier = Modifier
-                .weight(1f)
-                .testTag("today.metric.recall"),
-        )
-        RemMetricCard(
-            label = "Streak",
-            value = streakText,
-            supportingText = if (summary.currentStreakDays == 1u) "day" else "days",
-            modifier = Modifier
-                .weight(1f)
-                .testTag("today.metric.streak"),
-        )
-    }
-}
-
-@Composable
-private fun TodayDeckRow(
-    deck: DeckSummaryModel,
-    onStudyOrOpen: () -> Unit,
-    onOpenDetail: () -> Unit,
-) {
     val colors = RemThemeTokens.colors
-    val masteredPercent = (deck.masteredRatio * 100.0).roundToInt().coerceIn(0, 100)
+    val breakdownText = buildString {
+        append("${summary.newDue} new · ${summary.reviewDue} review")
+        if (summary.estimatedMinutes > 0u) {
+            append(" · ~${summary.estimatedMinutes} min")
+        }
+    }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(RemLayout.radiusMd))
-            .clickable(onClick = onStudyOrOpen)
-            .testTag("today.deckRow.${deck.id}"),
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = summary.totalDue.toString(),
+            style = MaterialTheme.typography.displaySmall.copy(
+                fontSize = 38.sp,
+                lineHeight = 42.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-1.0).sp,
+            ).tabularNums(),
+            color = colors.text,
+            maxLines = 1,
+            modifier = Modifier.testTag("today.totalDue"),
+        )
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            RemDeckBadge(
-                colorHex = deck.color,
-                icon = deck.icon,
-                size = 38.dp,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = DeckTreeBuilder.displayPath(deck.name),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = if (summary.totalDue == 1u) "card due" else "cards due",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.text,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${deck.totalCards} ${if (deck.totalCards == 1u) "card" else "cards"} · $masteredPercent% mastered",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            if (deck.dueCount > 0u) {
-                Surface(
-                    shape = RoundedCornerShape(RemLayout.radiusSm),
-                    color = colors.accentTint,
-                ) {
-                    Text(
-                        text = "${deck.dueCount} due",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accent,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                if (inlineStreak && summary.currentStreakDays > 0u) {
+                    RemPillBadge(
+                        text = "${summary.currentStreakDays}d streak",
+                        tone = RemPillTone.Neutral,
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("today.streakBadge"),
                     )
                 }
-            } else {
-                Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.faint,
-                )
             }
-            IconButton(
-                onClick = onOpenDetail,
-                modifier = Modifier
-                    .size(32.dp)
-                    .testTag("today.deckDetailButton.${deck.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = "Open ${deck.name} details",
-                    tint = colors.faint,
-                )
-            }
+            Text(
+                text = breakdownText,
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
+                color = colors.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("today.dueBreakdown"),
+            )
         }
+    }
+}
+
+@Composable
+private fun StartReviewButton(
+    fullWidth: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = RemThemeTokens.colors
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = 48.dp)
+            .testTag("today.studyAllButton"),
+        shape = RoundedCornerShape(RemLayout.radiusMd),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.accent,
+            contentColor = colors.onAccent,
+        ),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = "Start review",
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -573,43 +729,134 @@ private fun SyncStatusBadge(
     val signedIn = syncState.status?.signedIn == true
     val pending = syncState.status?.pendingOutboxCount ?: 0uL
 
-    val (icon: ImageVector, label: String, tint: Color) = when {
-        syncState.isSyncing -> Triple(Icons.Outlined.CloudSync, "Syncing", colors.accent)
-        syncState.subscriptionRequired -> Triple(Icons.Outlined.ErrorOutline, "Upgrade", colors.hard)
-        syncState.lastError != null -> Triple(Icons.Outlined.ErrorOutline, "Sync error", colors.danger)
-        syncState.isOffline && signedIn -> Triple(Icons.Outlined.CloudOff, "Offline", colors.muted)
-        signedIn && pending > 0uL -> Triple(Icons.Outlined.CloudSync, "$pending pending", colors.accent)
-        signedIn -> Triple(Icons.Outlined.CloudDone, "Synced", colors.good)
-        else -> Triple(Icons.Outlined.CloudQueue, "Local", colors.muted)
+    val needsAttention = !syncState.isSyncing && (
+        syncState.subscriptionRequired || syncState.lastError != null
+    )
+
+    val label: String
+    val dotColor: Color
+    val textColor: Color
+    val bgColor: Color
+    val borderColor: Color
+
+    when {
+        syncState.isSyncing -> {
+            label = "Syncing…"
+            dotColor = colors.accent
+            textColor = colors.muted
+            bgColor = Color.Transparent
+            borderColor = Color.Transparent
+        }
+
+        syncState.subscriptionRequired -> {
+            label = "Upgrade"
+            dotColor = colors.hard
+            textColor = colors.hard
+            bgColor = colors.hardBg
+            borderColor = colors.hard.copy(alpha = 0.3f)
+        }
+
+        syncState.lastError != null -> {
+            label = if (pending > 0uL) "Offline · $pending pending" else "Sync error"
+            dotColor = if (pending > 0uL) colors.hard else colors.again
+            textColor = if (pending > 0uL) colors.hard else colors.again
+            bgColor = if (pending > 0uL) colors.hardBg else colors.againBg
+            borderColor = dotColor.copy(alpha = 0.3f)
+        }
+
+        syncState.isOffline && signedIn -> {
+            label = "Offline"
+            dotColor = colors.faint
+            textColor = colors.muted
+            bgColor = Color.Transparent
+            borderColor = Color.Transparent
+        }
+
+        signedIn && pending > 0uL -> {
+            label = "$pending pending"
+            dotColor = colors.hard
+            textColor = colors.muted
+            bgColor = Color.Transparent
+            borderColor = Color.Transparent
+        }
+
+        signedIn -> {
+            label = "Synced"
+            dotColor = colors.good
+            textColor = colors.muted
+            bgColor = Color.Transparent
+            borderColor = Color.Transparent
+        }
+
+        else -> {
+            label = "Local only"
+            dotColor = colors.faint
+            textColor = colors.muted
+            bgColor = Color.Transparent
+            borderColor = Color.Transparent
+        }
     }
 
-    Surface(
-        modifier = Modifier
-            .padding(end = 4.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = "Sync status: $label" }
-            .testTag("today.syncBadge"),
-        shape = RoundedCornerShape(999.dp),
-        color = colors.surfaceInset,
-        border = BorderStroke(1.dp, colors.border),
-    ) {
+    val badgeContent: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(
+                horizontal = if (needsAttention) 10.dp else 4.dp,
+                vertical = if (needsAttention) 4.dp else 4.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(15.dp),
-            )
+            if (syncState.isSyncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.75.dp,
+                    color = colors.accent,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.text,
+                style = if (needsAttention) {
+                    MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                } else {
+                    MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                },
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
             )
+        }
+    }
+
+    if (needsAttention) {
+        Surface(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "Sync status: $label" }
+                .testTag("today.syncBadge"),
+            shape = CircleShape,
+            color = bgColor,
+            border = BorderStroke(RemLayout.hairline, borderColor),
+        ) {
+            badgeContent()
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "Sync status: $label" }
+                .testTag("today.syncBadge"),
+            contentAlignment = Alignment.Center,
+        ) {
+            badgeContent()
         }
     }
 }
@@ -624,7 +871,7 @@ private fun TodayErrorBanner(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(RemLayout.radiusMd),
         color = colors.againBg,
-        border = BorderStroke(1.dp, colors.again.copy(alpha = 0.35f)),
+        border = BorderStroke(RemLayout.hairline, colors.again.copy(alpha = 0.35f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -648,4 +895,9 @@ private fun TodayErrorBanner(
             }
         }
     }
+}
+
+private fun formatTodayDate(): String {
+    val formatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())
+    return LocalDate.now().format(formatter)
 }

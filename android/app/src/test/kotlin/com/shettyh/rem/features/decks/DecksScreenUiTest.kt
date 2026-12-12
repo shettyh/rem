@@ -26,6 +26,7 @@ import com.shettyh.rem.ffi.FakeRemEngine
 import com.shettyh.rem.ffi.GradeModel
 import com.shettyh.rem.ffi.InsertionOrderModel
 import com.shettyh.rem.ffi.LeechActionModel
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -259,13 +260,143 @@ class DecksScreenUiTest {
         // Navigate Back to parent deck -> verify parent's card reloads and is shown again
         composeRule.onNodeWithTag("deckDetail.backButton").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("CARDS (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("Cards in this deck").assertIsDisplayed()
         composeRule.onNodeWithText("What is the scientific method?").assertIsDisplayed()
 
         // Navigate Back again -> returns to the Decks list pane
         composeRule.onNodeWithTag("deckDetail.backButton").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("decks.list").assertIsDisplayed()
+    }
+
+    @Test
+    fun deckDetailSupportsAncestorBreadcrumbsInlineSearchTagFiltersAndSingleOptionsMenu() {
+        val now = 1_700_000_000_000L
+        val engine = FakeRemEngine()
+        val (parentDeckId, childDeckId) = runBlocking {
+            val parent = engine.createDeck("Science", "#5a47e8", "🔬", now)
+            val child = engine.createDeck("Science::Biology", "#1e9b5e", "🧬", now)
+            engine.createCardOrCloze(
+                child.id,
+                "Powerhouse of the cell?",
+                "Mitochondria",
+                listOf("cell", "organelle"),
+                now,
+            )
+            val dnaCard = engine.createCardOrCloze(
+                child.id,
+                "What does DNA stand for?",
+                "Deoxyribonucleic acid",
+                listOf("genetics"),
+                now,
+            ).single()
+            engine.updateCard(
+                id = dnaCard.id,
+                deckId = null,
+                front = null,
+                back = null,
+                tags = null,
+                suspended = true,
+                nowMs = now,
+            )
+            parent.id to child.id
+        }
+        val services = createServices(engine)
+        val viewModel = DecksViewModel(engine, services.syncCoordinator, services.widgetRefreshTrigger, clock = { now })
+        var navigatedDeckId: String? = null
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalRemAppServices provides services) {
+                RemTheme {
+                    DeckDetailScreen(
+                        deckId = childDeckId,
+                        onBack = {},
+                        onStartStudy = { _, _, _ -> },
+                        onOpenSubdeck = { navigatedDeckId = it },
+                        onAddCard = {},
+                        onEditCard = { _, _ -> },
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // No duplicate TopAppBar Deck Options button; Deck Options lives cleanly inside overflow menu
+        composeRule.onNodeWithTag("deckDetail.optionsButton").assertDoesNotExist()
+        composeRule.onNodeWithTag("deckDetail.overflowButton").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("deckDetail.menu.options").assertIsDisplayed()
+        composeRule.onNodeWithTag("deckDetail.menu.customStudy").assertIsDisplayed()
+        // Dismiss overflow menu by clicking Deck Options and verifying it opens, or just press back/cancel
+        composeRule.onNodeWithTag("deckDetail.menu.options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("deckOptions.saveButton").assertExists()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+
+        // Ancestor breadcrumb renders for nested Science::Biology and navigates to parent
+        composeRule.onNodeWithTag("deckDetail.breadcrumbs").assertIsDisplayed()
+        composeRule.onNodeWithTag("deckDetail.breadcrumb.$parentDeckId").performClick()
+        assertEquals(parentDeckId, navigatedDeckId)
+
+        // Both cards visible initially
+        composeRule.onNodeWithText("Powerhouse of the cell?").assertIsDisplayed()
+        composeRule.onNodeWithText("What does DNA stand for?").assertIsDisplayed()
+
+        // Inline search filters cards by query
+        composeRule.onNodeWithTag("deckDetail.searchField").performTextInput("Mitochondria")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Powerhouse of the cell?").assertIsDisplayed()
+        composeRule.onNodeWithText("What does DNA stand for?").assertDoesNotExist()
+        composeRule.onNodeWithTag("deckDetail.searchClear").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("What does DNA stand for?").assertIsDisplayed()
+
+        // Tag filter chip filters cards by tag
+        composeRule.onNodeWithTag("deckDetail.tag.genetics").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("What does DNA stand for?").assertIsDisplayed()
+        composeRule.onNodeWithText("Powerhouse of the cell?").assertDoesNotExist()
+        composeRule.onNodeWithTag("deckDetail.tag.all").performClick()
+        composeRule.waitForIdle()
+
+        // Suspended filter isolates suspended card
+        composeRule.onNodeWithTag("deckDetail.filter.Suspended").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("What does DNA stand for?").assertIsDisplayed()
+        composeRule.onNodeWithText("Powerhouse of the cell?").assertDoesNotExist()
+    }
+
+    @Test
+    fun decksScreenSuppressesSettingsButtonWhenRailNavigationIsActive() {
+        val engine = FakeRemEngine()
+        val services = createServices(engine)
+        val viewModel = DecksViewModel(engine, services.syncCoordinator, services.widgetRefreshTrigger)
+
+        composeRule.setContent {
+            CompositionLocalProvider(
+                LocalRemAppServices provides services,
+                LocalShowRailNavigation provides true,
+            ) {
+                RemTheme {
+                    DecksScreen(
+                        onStartStudy = { _, _, _ -> },
+                        onAddCard = {},
+                        onEditCard = { _, _ -> },
+                        onImportApkg = {},
+                        onOpenSettings = {},
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("decks.settingsButton").assertDoesNotExist()
     }
 
     @Test

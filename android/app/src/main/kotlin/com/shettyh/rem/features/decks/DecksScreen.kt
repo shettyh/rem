@@ -1,12 +1,10 @@
 package com.shettyh.rem.features.decks
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,18 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
@@ -41,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -62,10 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,9 +64,11 @@ import com.shettyh.rem.contracts.RemAppServices
 import com.shettyh.rem.ffi.CustomStudyModeModel
 import com.shettyh.rem.ffi.DeckModel
 import com.shettyh.rem.ui.components.RemConfirmDialog
-import com.shettyh.rem.ui.components.RemDeckBadge
 import com.shettyh.rem.ui.components.RemEmptyState
-import com.shettyh.rem.ui.theme.RemLayout
+import com.shettyh.rem.ui.components.RemGroupedDivider
+import com.shettyh.rem.ui.components.RemGroupedSection
+import com.shettyh.rem.ui.components.RemReadableContainer
+import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemThemeTokens
 import kotlinx.coroutines.launch
 
@@ -101,6 +93,7 @@ fun DecksScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = RemThemeTokens.colors
+    val showRailNavigation = LocalShowRailNavigation.current
     val scope = rememberCoroutineScope()
     val navigator = rememberListDetailPaneScaffoldNavigator<String>()
 
@@ -131,6 +124,10 @@ fun DecksScreen(
             .sortedBy { it.lowercase() }
     }
 
+    val showTreeGutter = remember(uiState.roots) {
+        uiState.roots.any { it.children.isNotEmpty() }
+    }
+
     ListDetailPaneScaffold(
         modifier = modifier
             .fillMaxSize()
@@ -140,7 +137,7 @@ fun DecksScreen(
         listPane = {
             AnimatedPane {
                 Scaffold(
-                    containerColor = colors.bg,
+                    containerColor = colors.groupedBg,
                     topBar = {
                         TopAppBar(
                             title = {
@@ -158,7 +155,7 @@ fun DecksScreen(
                                     Icon(
                                         imageVector = Icons.Outlined.Download,
                                         contentDescription = "Import .apkg deck",
-                                        tint = colors.muted,
+                                        tint = colors.text,
                                     )
                                 }
                                 IconButton(
@@ -172,22 +169,24 @@ fun DecksScreen(
                                     Icon(
                                         imageVector = Icons.Outlined.Add,
                                         contentDescription = "Create deck",
-                                        tint = colors.accent,
+                                        tint = colors.text,
                                     )
                                 }
-                                IconButton(
-                                    onClick = onOpenSettings,
-                                    modifier = Modifier.testTag("decks.settingsButton"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Settings,
-                                        contentDescription = "Settings",
-                                        tint = colors.muted,
-                                    )
+                                if (!showRailNavigation) {
+                                    IconButton(
+                                        onClick = onOpenSettings,
+                                        modifier = Modifier.testTag("decks.settingsButton"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Settings,
+                                            contentDescription = "Settings",
+                                            tint = colors.text,
+                                        )
+                                    }
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = colors.bg,
+                                containerColor = colors.groupedBg,
                                 scrolledContainerColor = colors.chrome,
                             ),
                         )
@@ -229,58 +228,116 @@ fun DecksScreen(
                         }
 
                         else -> {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(innerPadding)
-                                    .testTag("decks.list"),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(
-                                    items = uiState.visibleNodes,
-                                    key = { it.id },
-                                ) { node ->
-                                    val isCollapsed = node.path in uiState.collapsedPaths
-                                    val isSelected = isDualPane &&
-                                        node.deck != null &&
-                                        node.deck.id == uiState.selectedDeckId
+                            val listContent: @Composable () -> Unit = {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("decks.list"),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 8.dp,
+                                        bottom = 28.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    item(key = "decks_section") {
+                                        RemGroupedSection(
+                                            modifier = Modifier.testTag("decks.treeSection"),
+                                        ) {
+                                            uiState.visibleNodes.forEachIndexed { index, node ->
+                                                val isCollapsed = node.path in uiState.collapsedPaths
+                                                val isSelected = isDualPane &&
+                                                    node.deck != null &&
+                                                    node.deck.id == uiState.selectedDeckId
 
-                                    DeckTreeRow(
-                                        node = node,
-                                        isCollapsed = isCollapsed,
-                                        isSelected = isSelected,
-                                        onToggleCollapse = { viewModel.toggleCollapse(node.path) },
-                                        onClick = {
-                                            val deck = node.deck
-                                            if (deck != null) {
-                                                openDeck(deck.id)
-                                            } else {
-                                                viewModel.toggleCollapse(node.path)
+                                                DecksTreeItemRow(
+                                                    node = node,
+                                                    showTreeGutter = showTreeGutter,
+                                                    isCollapsed = isCollapsed,
+                                                    isSelected = isSelected,
+                                                    showChevron = !isDualPane,
+                                                    onToggleCollapse = { viewModel.toggleCollapse(node.path) },
+                                                    onClick = {
+                                                        val deck = node.deck
+                                                        if (deck != null) {
+                                                            openDeck(deck.id)
+                                                        } else {
+                                                            viewModel.toggleCollapse(node.path)
+                                                        }
+                                                    },
+                                                    onStudy = {
+                                                        node.deck?.let { onStartStudy(it.id, null, null) }
+                                                    },
+                                                    onCustomStudy = {
+                                                        node.deck?.let { customStudyTarget = it.id to it.name }
+                                                    },
+                                                    onOptions = {
+                                                        node.deck?.let { optionsDeckId = it.id }
+                                                    },
+                                                    onEdit = {
+                                                        node.deck?.let { summary ->
+                                                            editingDeck = uiState.decksById[summary.id]
+                                                            showCreateSheet = true
+                                                        }
+                                                    },
+                                                    onNewSubdeck = {
+                                                        editingDeck = null
+                                                        createParentPath = node.path
+                                                        showCreateSheet = true
+                                                    },
+                                                    onDelete = { nodePendingDelete = node },
+                                                )
+
+                                                if (index < uiState.visibleNodes.lastIndex) {
+                                                    val nextNode = uiState.visibleNodes[index + 1]
+                                                    RemGroupedDivider(
+                                                        startIndent = deckTreeDividerIndent(nextNode, showTreeGutter),
+                                                    )
+                                                }
                                             }
-                                        },
-                                        onStudy = {
-                                            node.deck?.let { onStartStudy(it.id, null, null) }
-                                        },
-                                        onCustomStudy = {
-                                            node.deck?.let { customStudyTarget = it.id to it.name }
-                                        },
-                                        onOptions = {
-                                            node.deck?.let { optionsDeckId = it.id }
-                                        },
-                                        onEdit = {
-                                            node.deck?.let { summary ->
-                                                editingDeck = uiState.decksById[summary.id]
-                                                showCreateSheet = true
-                                            }
-                                        },
-                                        onNewSubdeck = {
-                                            editingDeck = null
-                                            createParentPath = node.path
-                                            showCreateSheet = true
-                                        },
-                                        onDelete = { nodePendingDelete = node },
-                                    )
+                                        }
+                                    }
+
+                                    item(key = "actions_section") {
+                                        RemGroupedSection {
+                                            DeckListActionRow(
+                                                icon = Icons.Outlined.Add,
+                                                label = "New Deck",
+                                                onClick = {
+                                                    createParentPath = null
+                                                    editingDeck = null
+                                                    showCreateSheet = true
+                                                },
+                                                testTag = "decks.action.newDeck",
+                                            )
+                                            RemGroupedDivider(startIndent = 50.dp)
+                                            DeckListActionRow(
+                                                icon = Icons.Outlined.Download,
+                                                label = "Import .apkg",
+                                                onClick = onImportApkg,
+                                                testTag = "decks.action.importApkg",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isDualPane) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding),
+                                ) {
+                                    listContent()
+                                }
+                            } else {
+                                RemReadableContainer(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding),
+                                ) {
+                                    listContent()
                                 }
                             }
                         }
@@ -343,7 +400,7 @@ fun DecksScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(colors.bg),
+                            .background(colors.groupedBg),
                         contentAlignment = Alignment.Center,
                     ) {
                         RemEmptyState(
@@ -442,10 +499,12 @@ fun DecksScreen(
 }
 
 @Composable
-private fun DeckTreeRow(
+private fun DecksTreeItemRow(
     node: DeckTreeNode,
+    showTreeGutter: Boolean,
     isCollapsed: Boolean,
     isSelected: Boolean,
+    showChevron: Boolean,
     onToggleCollapse: () -> Unit,
     onClick: () -> Unit,
     onStudy: () -> Unit,
@@ -457,117 +516,21 @@ private fun DeckTreeRow(
 ) {
     val colors = RemThemeTokens.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    val indent = (node.depth.coerceAtMost(4) * 16).dp
     val isVirtual = node.deck == null
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = indent)
-            .clip(RoundedCornerShape(RemLayout.radiusMd))
-            .clickable(onClick = onClick)
-            .testTag("decks.row.${node.id}"),
-        shape = RoundedCornerShape(RemLayout.radiusMd),
-        color = if (isSelected) colors.accentTint else colors.surface,
-        border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) colors.accent else colors.border,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (node.children.isNotEmpty()) {
-                IconButton(
-                    onClick = onToggleCollapse,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("decks.toggle.${node.path}"),
-                ) {
-                    Icon(
-                        imageVector = if (isCollapsed) {
-                            Icons.Outlined.ExpandMore
-                        } else {
-                            Icons.Outlined.ExpandLess
-                        },
-                        contentDescription = if (isCollapsed) "Expand ${node.label}" else "Collapse ${node.label}",
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-
-            if (isVirtual) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(colors.surfaceInset),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            } else {
-                RemDeckBadge(
-                    colorHex = node.deck?.color,
-                    icon = node.deck?.icon,
-                    size = 34.dp,
-                )
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = node.label,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = buildString {
-                    append("${node.totalCards} ${if (node.totalCards == 1u) "card" else "cards"}")
-                    if (node.subdeckCount > 0) {
-                        append(" · ${node.subdeckCount} ${if (node.subdeckCount == 1) "subdeck" else "subdecks"}")
-                    }
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (node.dueCount > 0u) {
-                Surface(
-                    shape = RoundedCornerShape(RemLayout.radiusSm),
-                    color = colors.accentTint,
-                ) {
-                    Text(
-                        text = "${node.dueCount}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-
+    QuietDeckTreeRow(
+        node = node,
+        showTreeGutter = showTreeGutter,
+        isCollapsed = isCollapsed,
+        onToggleCollapse = onToggleCollapse,
+        onClick = onClick,
+        rowTestTag = "decks.row.${node.id}",
+        toggleTestTag = "decks.toggle.${node.path}",
+        studyTestTag = node.deck?.let { "decks.study.${it.id}" },
+        isSelected = isSelected,
+        onStudyDue = if (!isVirtual && node.dueCount > 0u) onStudy else null,
+        showChevron = showChevron,
+        trailingContent = {
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -649,15 +612,38 @@ private fun DeckTreeRow(
                     )
                 }
             }
+        },
+    )
+}
 
-            if (!isVirtual) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.faint,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+@Composable
+private fun DeckListActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = RemThemeTokens.colors
+    val actionTint = if (colors.isDark) colors.easy else colors.accent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = actionTint,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            color = actionTint,
+        )
     }
 }

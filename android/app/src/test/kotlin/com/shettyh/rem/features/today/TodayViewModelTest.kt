@@ -171,4 +171,17 @@ class TodayViewModelTest {
         vm.clearError()
         assertNull(vm.uiState.value.errorMessage)
     }
+
+    @Test
+    fun togglesDeckTreeCollapseState() = runTest {
+        val engine = FakeRemEngine()
+        val sync = RecordingSyncCoordinator(signedIn = false)
+        val vm = TodayViewModel(engine, sync, NoOpWidgetRefreshTrigger(), autoLoad = false)
+
+        assertTrue(vm.uiState.value.collapsedPaths.isEmpty())
+        vm.toggleCollapse("Languages")
+        assertEquals(setOf("Languages"), vm.uiState.value.collapsedPaths)
+        vm.toggleCollapse("Languages")
+        assertTrue(vm.uiState.value.collapsedPaths.isEmpty())
+    }
 }
