@@ -17,6 +17,7 @@ import {
   getUpgradeUrl,
   isSubscriptionRequired,
 } from './entitlements'
+import { cancelGooglePlaySubscriptionByToken } from './googleBilling'
 import {
   BodyTooLargeError,
   InvalidContentTypeError,
@@ -1377,6 +1378,7 @@ function shouldBackfillTrialFromEntitlement(row: {
     (row.trial_started_at !== undefined && row.trial_started_at !== null) ||
     row.provider === 'apple' ||
     row.provider === 'polar' ||
+    row.provider === 'google_play' ||
     row.provider === 'trial'
   )
 }
@@ -1393,6 +1395,22 @@ function extractRevocablePolarSubId(
   if (!subId) return null
   if (row.status === 'active' || row.status === 'past_due' || row.status === 'trialing') {
     return subId
+  }
+  return null
+}
+
+function extractRevocableGooglePurchaseToken(
+  row: {
+    provider: string | null
+    status: string
+    provider_subscription_id: string | null
+  } | null,
+): string | null {
+  if (!row || row.provider !== 'google_play') return null
+  const token = row.provider_subscription_id?.trim() ?? ''
+  if (!token) return null
+  if (row.status === 'active' || row.status === 'past_due' || row.status === 'trialing') {
+    return token
   }
   return null
 }
@@ -1524,39 +1542,72 @@ async function updatePendingAccountDeletionRow(
     r2Deleted: boolean
     appleRevoked: boolean
     polarRevoked: boolean
+    googleRevoked: boolean
   },
   nextAttempts: number,
   nowMs: number,
 ): Promise<void> {
   if (!env.DB) return
   try {
-    if (flags.doDeleted && flags.r2Deleted && flags.appleRevoked && flags.polarRevoked) {
+    if (
+      flags.doDeleted &&
+      flags.r2Deleted &&
+      flags.appleRevoked &&
+      flags.polarRevoked &&
+      flags.googleRevoked
+    ) {
       await env.DB.prepare('DELETE FROM pending_account_deletions WHERE user_id = ?1')
         .bind(userId)
         .run()
       return
     }
     const nextRetryAt = nowMs + computeDeletionRetryDelayMs(nextAttempts)
-    await env.DB.prepare(
-      `UPDATE pending_account_deletions
-       SET do_deleted = ?1,
-           r2_deleted = ?2,
-           apple_revoked = ?3,
-           polar_revoked = ?4,
-           attempts = ?5,
-           next_retry_at = ?6
-       WHERE user_id = ?7`,
-    )
-      .bind(
-        flags.doDeleted ? 1 : 0,
-        flags.r2Deleted ? 1 : 0,
-        flags.appleRevoked ? 1 : 0,
-        flags.polarRevoked ? 1 : 0,
-        nextAttempts,
-        nextRetryAt,
-        userId,
+    try {
+      await env.DB.prepare(
+        `UPDATE pending_account_deletions
+         SET do_deleted = ?1,
+             r2_deleted = ?2,
+             apple_revoked = ?3,
+             polar_revoked = ?4,
+             google_revoked = ?5,
+             attempts = ?6,
+             next_retry_at = ?7
+         WHERE user_id = ?8`,
       )
-      .run()
+        .bind(
+          flags.doDeleted ? 1 : 0,
+          flags.r2Deleted ? 1 : 0,
+          flags.appleRevoked ? 1 : 0,
+          flags.polarRevoked ? 1 : 0,
+          flags.googleRevoked ? 1 : 0,
+          nextAttempts,
+          nextRetryAt,
+          userId,
+        )
+        .run()
+    } catch (innerErr) {
+      if (!isSchemaMissingError(innerErr)) throw innerErr
+      await env.DB.prepare(
+        `UPDATE pending_account_deletions
+         SET do_deleted = ?1,
+             r2_deleted = ?2,
+             apple_revoked = ?3,
+             polar_revoked = ?4,
+             attempts = ?5,
+             next_retry_at = ?6
+         WHERE user_id = ?7`,
+      )
+        .bind(
+          flags.doDeleted ? 1 : 0,
+          flags.r2Deleted ? 1 : 0,
+          flags.appleRevoked ? 1 : 0,
+          flags.polarRevoked ? 1 : 0,
+          nextAttempts,
+          nextRetryAt,
+          userId,
+        )
+        .run()
+    }
     if (nextAttempts >= MAX_PENDING_DELETION_ATTEMPTS) {
       console.error(
         `[oauth] pending account deletion exhausted retries (${nextAttempts}) for user=${userId}`,
@@ -1575,13 +1626,15 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
   let storedAppleTokens: StoredAppleRefreshToken[] = []
   let ephemeralApplePlaintext: string[] = []
   let polarSubscriptionId: string | null = null
+  let googlePurchaseToken: string | null = null
   let verifiedEmail: string | null = null
   let pendingRowInserted = false
 
   // 1 & 2. Capture revocation info, atomically backfill `trial_claims`, delete D1 account rows
-  //        (preserving persistent anti-abuse tables `trial_claims` and `revoked_apple_transactions`),
-  //        and enqueue a `pending_account_deletions` row (with encrypted Apple tokens only) so any
-  //        partial DO/R2/external revocation failure is retried by scheduled maintenance.
+  //        (preserving persistent anti-abuse tables `trial_claims`, `revoked_apple_transactions`,
+  //        and `revoked_google_purchases`), and enqueue a `pending_account_deletions` row
+  //        (with encrypted Apple tokens only) so any partial DO/R2/external revocation failure
+  //        is retried by scheduled maintenance.
   if (env.DB) {
     let preUser: { email: string | null; email_verified?: number } | null = null
     try {
@@ -1669,6 +1722,7 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
     storedAppleTokens = prePrepared.stored
     ephemeralApplePlaintext = prePrepared.ephemeralPlaintext
     polarSubscriptionId = extractRevocablePolarSubId(preEntitlement)
+    googlePurchaseToken = extractRevocableGooglePurchaseToken(preEntitlement)
 
     const preTrialHmacs = await computeBackfillTrialHmacs(env, preIdentities, verifiedEmail)
     const preTokensJson =
@@ -1683,7 +1737,7 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
            WHERE EXISTS (
              SELECT 1 FROM user_entitlements
              WHERE user_id = ?3
-               AND (trial_started_at IS NOT NULL OR provider IN ('apple', 'polar', 'trial'))
+               AND (trial_started_at IS NOT NULL OR provider IN ('apple', 'polar', 'google_play', 'trial'))
            )`,
         ).bind(hmac, now, userId),
       )
@@ -1713,16 +1767,18 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
         ).bind(userId),
         env.DB.prepare(
           `INSERT OR REPLACE INTO pending_account_deletions(
-             user_id, apple_refresh_tokens_json, polar_subscription_id,
-             do_deleted, r2_deleted, apple_revoked, polar_revoked,
+             user_id, apple_refresh_tokens_json, polar_subscription_id, google_purchase_token,
+             do_deleted, r2_deleted, apple_revoked, polar_revoked, google_revoked,
              attempts, created_at, next_retry_at
-           ) VALUES (?1, ?2, ?3, 0, 0, ?4, ?5, 0, ?6, ?7)`,
+           ) VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, 0, ?8, ?9)`,
         ).bind(
           userId,
           preTokensJson,
           polarSubscriptionId,
+          googlePurchaseToken,
           storedAppleTokens.length === 0 && ephemeralApplePlaintext.length === 0 ? 1 : 0,
           polarSubscriptionId === null ? 1 : 0,
+          googlePurchaseToken === null ? 1 : 0,
           now,
           initialRetryAt,
         ),
@@ -1763,26 +1819,35 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
       if (returnedPolarSub) {
         polarSubscriptionId = returnedPolarSub
       }
+      const returnedGoogleToken = extractRevocableGooglePurchaseToken(deletedEnt)
+      if (returnedGoogleToken) {
+        googlePurchaseToken = returnedGoogleToken
+      }
 
       const finalTokensJson =
         storedAppleTokens.length > 0 ? JSON.stringify(storedAppleTokens) : null
       if (
         finalTokensJson !== preTokensJson ||
-        polarSubscriptionId !== extractRevocablePolarSubId(preEntitlement)
+        polarSubscriptionId !== extractRevocablePolarSubId(preEntitlement) ||
+        googlePurchaseToken !== extractRevocableGooglePurchaseToken(preEntitlement)
       ) {
         await env.DB.prepare(
           `UPDATE pending_account_deletions
            SET apple_refresh_tokens_json = ?1,
                polar_subscription_id = ?2,
-               apple_revoked = ?3,
-               polar_revoked = ?4
-           WHERE user_id = ?5`,
+               google_purchase_token = ?3,
+               apple_revoked = ?4,
+               polar_revoked = ?5,
+               google_revoked = ?6
+           WHERE user_id = ?7`,
         )
           .bind(
             finalTokensJson,
             polarSubscriptionId,
+            googlePurchaseToken,
             storedAppleTokens.length === 0 && ephemeralApplePlaintext.length === 0 ? 1 : 0,
             polarSubscriptionId === null ? 1 : 0,
+            googlePurchaseToken === null ? 1 : 0,
             userId,
           )
           .run()
@@ -1807,7 +1872,7 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
       if (!isSchemaMissingError(err)) {
         throw err
       }
-      // Graceful fallback for unit tests running partial pre-0008 migration schemas.
+      // Graceful fallback for unit tests running partial pre-0010 migration schemas.
       if (shouldBackfillTrialFromEntitlement(preEntitlement) && preTrialHmacs.length > 0) {
         try {
           await env.DB.batch(
@@ -1859,12 +1924,13 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
     await deleteVerifiedEarlyAccessRow(env, verifiedEmail)
   }
 
-  // 3-6. Run DO deletion, R2 prefix purge, Apple revocation, and Polar revocation in separate
-  //      try/catch blocks so no single failure skips any remaining cleanup step.
+  // 3-7. Run DO deletion, R2 prefix purge, Apple revocation, Polar revocation, and Google Play
+  //      cancellation in separate try/catch blocks so no single failure skips any remaining step.
   let doDeleted = false
   let r2Deleted = false
   let appleRevoked = false
   let polarRevoked = false
+  let googleRevoked = false
   let doError: unknown = null
   let r2Error: unknown = null
 
@@ -1910,11 +1976,21 @@ export async function deleteAccountData(env: Env, userId: string): Promise<void>
     polarRevoked = false
   }
 
+  try {
+    googleRevoked = await cancelGooglePlaySubscriptionByToken(env, googlePurchaseToken)
+  } catch (err) {
+    console.error(
+      '[oauth] google play subscription cancellation failed during account deletion:',
+      err,
+    )
+    googleRevoked = false
+  }
+
   if (pendingRowInserted) {
     await updatePendingAccountDeletionRow(
       env,
       userId,
-      { doDeleted, r2Deleted, appleRevoked, polarRevoked },
+      { doDeleted, r2Deleted, appleRevoked, polarRevoked, googleRevoked },
       1,
       Date.now(),
     )
@@ -1943,16 +2019,18 @@ export async function processPendingAccountDeletions(
     user_id: string
     apple_refresh_tokens_json: string | null
     polar_subscription_id: string | null
+    google_purchase_token: string | null
     do_deleted: number
     r2_deleted: number
     apple_revoked: number
     polar_revoked: number
+    google_revoked: number
     attempts: number
   }> = []
   try {
     const res = await env.DB.prepare(
-      `SELECT user_id, apple_refresh_tokens_json, polar_subscription_id,
-              do_deleted, r2_deleted, apple_revoked, polar_revoked, attempts
+      `SELECT user_id, apple_refresh_tokens_json, polar_subscription_id, google_purchase_token,
+              do_deleted, r2_deleted, apple_revoked, polar_revoked, google_revoked, attempts
        FROM pending_account_deletions
        WHERE next_retry_at <= ?1 AND attempts < ?2
        ORDER BY next_retry_at ASC
@@ -1963,18 +2041,50 @@ export async function processPendingAccountDeletions(
         user_id: string
         apple_refresh_tokens_json: string | null
         polar_subscription_id: string | null
+        google_purchase_token: string | null
         do_deleted: number
         r2_deleted: number
         apple_revoked: number
         polar_revoked: number
+        google_revoked: number
         attempts: number
       }>()
     rows = res.results ?? []
   } catch (err) {
-    if (isSchemaMissingError(err)) {
-      return 0
+    if (!isSchemaMissingError(err)) {
+      throw err
     }
-    throw err
+    try {
+      const legacyRes = await env.DB.prepare(
+        `SELECT user_id, apple_refresh_tokens_json, polar_subscription_id,
+                do_deleted, r2_deleted, apple_revoked, polar_revoked, attempts
+         FROM pending_account_deletions
+         WHERE next_retry_at <= ?1 AND attempts < ?2
+         ORDER BY next_retry_at ASC
+         LIMIT ?3`,
+      )
+        .bind(now, MAX_PENDING_DELETION_ATTEMPTS, PENDING_DELETION_BATCH_SIZE)
+        .all<{
+          user_id: string
+          apple_refresh_tokens_json: string | null
+          polar_subscription_id: string | null
+          do_deleted: number
+          r2_deleted: number
+          apple_revoked: number
+          polar_revoked: number
+          attempts: number
+        }>()
+      rows = (legacyRes.results ?? []).map((r) => ({
+        ...r,
+        google_purchase_token: null,
+        google_revoked: 1,
+      }))
+    } catch (innerErr) {
+      if (isSchemaMissingError(innerErr)) {
+        return 0
+      }
+      throw innerErr
+    }
   }
 
   let completed = 0
@@ -1983,6 +2093,7 @@ export async function processPendingAccountDeletions(
     let r2Deleted = row.r2_deleted === 1
     let appleRevoked = row.apple_revoked === 1
     let polarRevoked = row.polar_revoked === 1
+    let googleRevoked = row.google_revoked === 1
 
     if (!doDeleted) {
       try {
@@ -2034,14 +2145,23 @@ export async function processPendingAccountDeletions(
       }
     }
 
+    if (!googleRevoked) {
+      try {
+        googleRevoked = await cancelGooglePlaySubscriptionByToken(env, row.google_purchase_token)
+      } catch (err) {
+        console.error(`[oauth] retry google play cancellation failed for user=${row.user_id}:`, err)
+        googleRevoked = false
+      }
+    }
+
     await updatePendingAccountDeletionRow(
       env,
       row.user_id,
-      { doDeleted, r2Deleted, appleRevoked, polarRevoked },
+      { doDeleted, r2Deleted, appleRevoked, polarRevoked, googleRevoked },
       row.attempts + 1,
       now,
     )
-    if (doDeleted && r2Deleted && appleRevoked && polarRevoked) {
+    if (doDeleted && r2Deleted && appleRevoked && polarRevoked && googleRevoked) {
       completed += 1
     }
   }

@@ -310,6 +310,17 @@ export async function handleCreatePolarCheckout(
     )
   }
 
+  if (ent.provider === 'google_play' && (ent.state === 'active' || ent.state === 'past_due')) {
+    return noStoreJson(
+      {
+        error: 'already_subscribed_google_play',
+        message:
+          'Your rem Premium subscription is already active via Google Play. Manage it in Google Play Subscriptions.',
+      },
+      409,
+    )
+  }
+
   if (ent.state === 'active') {
     return noStoreJson(
       {
@@ -703,12 +714,25 @@ export async function handlePolarWebhook(
     return noStoreJson({ received: true, ignored: true, reason: 'active_apple_subscription' })
   }
 
+  // Never let ANY unsolicited Polar webhook overwrite an active/trialing/past_due-in-grace Google Play subscription.
+  if (
+    existing?.provider === 'google_play' &&
+    (existing.status === 'active' ||
+      existing.status === 'trialing' ||
+      existing.status === 'past_due') &&
+    existingPaidPeriodValid
+  ) {
+    await recordIgnoredEvent()
+    return noStoreJson({ received: true, ignored: true, reason: 'active_google_play_subscription' })
+  }
+
   // Never let ANY Polar webhook overwrite an active complimentary/manual grant (including provider IS NULL).
   if (
     existing &&
     (existing.provider === null ||
       (existing.provider !== 'apple' &&
         existing.provider !== 'polar' &&
+        existing.provider !== 'google_play' &&
         existing.provider !== 'trial')) &&
     existing.status === 'active' &&
     (existing.current_period_end === null || existing.current_period_end > nowMs)
@@ -830,7 +854,7 @@ export async function handlePolarWebhook(
            END
          WHERE (
            (
-             (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
+             (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'google_play', 'trial'))
              AND (
                user_entitlements.status != 'active'
                OR (
@@ -855,7 +879,7 @@ export async function handlePolarWebhook(
              )
            )
            OR (
-             user_entitlements.provider = 'apple'
+             user_entitlements.provider IN ('apple', 'google_play')
              AND NOT (
                user_entitlements.status IN ('active', 'trialing', 'past_due')
                AND user_entitlements.current_period_end IS NOT NULL

@@ -76,6 +76,16 @@ export interface Env {
   /** Optional base64 DER root CA override for deterministic JWS unit tests (defaults strictly to pinned Apple Root CA - G3). */
   APPLE_ROOT_CA_DER_B64?: string
 
+  /** Google Play Billing Library / Android Publisher API v3 & RTDN configuration. */
+  GOOGLE_PLAY_PACKAGE_NAME?: string
+  GOOGLE_PLAY_PRODUCT_ID?: string
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?: string
+  GOOGLE_RTDN_AUDIENCE?: string
+  GOOGLE_RTDN_SERVICE_ACCOUNT_EMAIL?: string
+  GOOGLE_PLAY_API_BASE?: string
+  GOOGLE_OIDC_JWKS_URL?: string
+  GOOGLE_OAUTH_TOKEN_URL?: string
+
   /** Google OAuth 2.0 credentials. */
   GOOGLE_CLIENT_ID?: string
   GOOGLE_CLIENT_SECRET?: string
@@ -236,6 +246,11 @@ export interface PolarPortalResponse {
 
 export interface AppleVerifyRequest {
   signedTransactionInfo: string
+}
+
+export interface GoogleVerifyRequest {
+  purchaseToken: string
+  productId: string
 }
 
 export interface AuthTokenResponse {
