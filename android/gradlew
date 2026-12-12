@@ -249,4 +249,20 @@ eval "set -- $(
         tr '\n' ' '
     )" '"$@"'
 
+# Fallback to standard Android SDK locations when no explicit SDK env var or local.properties exists.
+if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ] && [ ! -f "$APP_HOME/local.properties" ] ; then
+    for android_sdk_candidate in \
+        "${HOME:-}/Library/Android/sdk" \
+        "${HOME:-}/Android/Sdk" \
+        "/usr/local/share/android-sdk" \
+        "/opt/android-sdk"
+    do
+        if [ -d "$android_sdk_candidate/platforms" ] ; then
+            ANDROID_HOME=$android_sdk_candidate
+            export ANDROID_HOME
+            break
+        fi
+    done
+fi
+
 exec "$JAVACMD" "$@"
