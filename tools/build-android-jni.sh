@@ -178,8 +178,14 @@ generate_kotlin_bindings() {
 
   (
     cd "$ROOT_DIR/src-tauri"
-    cargo run --release -p uniffi-bindgen --bin uniffi-bindgen -- \
-      generate --no-format --library "$bindgen_lib" --language kotlin --out-dir "$TMP_BINDINGS"
+    if [ -f "$ROOT_DIR/android/core-ffi/uniffi-kotlin.toml" ]; then
+      cargo run --release -p uniffi-bindgen --bin uniffi-bindgen -- \
+        generate --no-format --config "$ROOT_DIR/android/core-ffi/uniffi-kotlin.toml" \
+        --library "$bindgen_lib" --language kotlin --out-dir "$TMP_BINDINGS"
+    else
+      cargo run --release -p uniffi-bindgen --bin uniffi-bindgen -- \
+        generate --no-format --library "$bindgen_lib" --language kotlin --out-dir "$TMP_BINDINGS"
+    fi
   )
 
   if [ ! -f "$TMP_BINDINGS/uniffi/rem_ffi/rem_ffi.kt" ]; then
