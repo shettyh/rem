@@ -381,3 +381,191 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
   console.log('ok   - Tauri NPM and Rust crate major.minor versions match')
 }
+
+// 8. Android Release Please version sync, deterministic 32-bit VERSION_CODE & Play Store invariants
+{
+  const packageJson = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'),
+  )
+  const releasePleaseConfig = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'release-please-config.json'), 'utf8'),
+  )
+  const extraFiles = releasePleaseConfig.packages?.['.']?.['extra-files'] ?? []
+  const androidExtraFile = extraFiles.find(
+    (entry) => entry && entry.path === 'android/version.properties',
+  )
+  assert.ok(
+    androidExtraFile,
+    'release-please-config.json must register android/version.properties under extra-files',
+  )
+  assert.equal(
+    androidExtraFile.type,
+    'generic',
+    'android/version.properties must use Release Please "generic" updater',
+  )
+
+  const versionProps = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/version.properties'),
+    'utf8',
+  )
+  const markedVersionMatch =
+    /#\s*x-release-please-start-version\r?\nVERSION_NAME=(\d+\.\d+\.\d+)\r?\n#\s*x-release-please-end/.exec(
+      versionProps,
+    )
+  assert.ok(
+    markedVersionMatch,
+    'android/version.properties must wrap VERSION_NAME=<major>.<minor>.<patch> in Release Please generic markers',
+  )
+  const androidVersionName = markedVersionMatch[1]
+  assert.equal(
+    androidVersionName,
+    packageJson.version,
+    `android/version.properties (${androidVersionName}) must match package.json (${packageJson.version})`,
+  )
+
+  const MAX_PLAY_VERSION_CODE = 2_100_000_000
+  const computeAndroidVersionCode = (versionName, buildOffset = 0) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:-.+)?$/.exec(versionName)
+    assert.ok(match, `Invalid Android VERSION_NAME semver: ${versionName}`)
+    const major = Number(match[1])
+    const minor = Number(match[2])
+    const patch = Number(match[3])
+    assert.ok(
+      Number.isInteger(major) && major >= 0 && major <= 209,
+      `major version out of Play bounds (0..209): ${major}`,
+    )
+    assert.ok(
+      Number.isInteger(minor) && minor >= 0 && minor <= 99,
+      `minor version out of bounds (0..99): ${minor}`,
+    )
+    assert.ok(
+      Number.isInteger(patch) && patch >= 0 && patch <= 99,
+      `patch version out of bounds (0..99): ${patch}`,
+    )
+    assert.ok(
+      Number.isInteger(buildOffset) && buildOffset >= 0 && buildOffset <= 999,
+      `buildOffset out of bounds (0..999): ${buildOffset}`,
+    )
+    const code = major * 10_000_000 + minor * 100_000 + patch * 1_000 + buildOffset
+    assert.ok(
+      code >= 1 && code <= MAX_PLAY_VERSION_CODE,
+      `Computed VERSION_CODE ${code} must be in 1..${MAX_PLAY_VERSION_CODE}`,
+    )
+    return code
+  }
+
+  const currentCode = computeAndroidVersionCode(androidVersionName, 0)
+  const currentMaxOffsetCode = computeAndroidVersionCode(androidVersionName, 999)
+  assert.ok(currentCode >= 1 && currentCode <= MAX_PLAY_VERSION_CODE)
+  assert.ok(currentMaxOffsetCode > currentCode && currentMaxOffsetCode <= MAX_PLAY_VERSION_CODE)
+
+  // Strict monotonicity across semver and buildOffset progressions
+  const sequence = [
+    computeAndroidVersionCode('0.0.1', 0),
+    computeAndroidVersionCode('0.1.0', 0),
+    computeAndroidVersionCode('1.5.5', 0),
+    computeAndroidVersionCode('1.5.5', 1),
+    computeAndroidVersionCode('1.5.5', 999),
+    computeAndroidVersionCode('1.5.6', 0),
+    computeAndroidVersionCode('1.6.0', 0),
+    computeAndroidVersionCode('2.0.0', 0),
+    computeAndroidVersionCode('209.99.99', 0),
+    computeAndroidVersionCode('209.99.99', 999),
+  ]
+  for (let i = 1; i < sequence.length; i += 1) {
+    assert.ok(
+      sequence[i] > sequence[i - 1],
+      `Expected strictly monotonic VERSION_CODE: ${sequence[i - 1]} < ${sequence[i]}`,
+    )
+  }
+  assert.equal(sequence[sequence.length - 1], 2_099_999_999)
+  assert.ok(sequence[sequence.length - 1] <= MAX_PLAY_VERSION_CODE)
+
+  // Bounds enforcement
+  assert.throws(() => computeAndroidVersionCode('210.0.0', 0), /major version out of Play bounds/)
+  assert.throws(() => computeAndroidVersionCode('1.100.0', 0), /minor version out of bounds/)
+  assert.throws(() => computeAndroidVersionCode('1.0.100', 0), /patch version out of bounds/)
+  assert.throws(() => computeAndroidVersionCode('1.5.5', -1), /buildOffset out of bounds/)
+  assert.throws(() => computeAndroidVersionCode('1.5.5', 1000), /buildOffset out of bounds/)
+  assert.throws(() => computeAndroidVersionCode('0.0.0', 0), /must be in 1\.\./)
+
+  // Verify Gradle build script implements the same formula, SDK levels, 64-bit ABIs & 16 KB packaging
+  const appBuildGradle = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/build.gradle.kts'),
+    'utf8',
+  )
+  assert.match(appBuildGradle, /applicationId\s*=\s*"com\.shettyh\.rem"/)
+  assert.match(appBuildGradle, /minSdk\s*=\s*34/)
+  assert.match(appBuildGradle, /targetSdk\s*=\s*35/)
+  assert.match(appBuildGradle, /compileSdk\s*=\s*35/)
+  assert.match(appBuildGradle, /semverMajor \* 10_000_000/)
+  assert.match(appBuildGradle, /semverMinor \* 100_000/)
+  assert.match(appBuildGradle, /semverPatch \* 1_000/)
+  assert.match(appBuildGradle, /2_100_000_000/)
+  assert.match(appBuildGradle, /abiFilters \+= listOf\("arm64-v8a", "x86_64"\)/)
+  assert.match(appBuildGradle, /useLegacyPackaging\s*=\s*false/)
+
+  // Verify JNA >= 5.17.0 (16 KB ELF page-aligned libjnidispatch.so)
+  const libsVersionsToml = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/gradle/libs.versions.toml'),
+    'utf8',
+  )
+  const jnaMatch = /^jna\s*=\s*"(\d+)\.(\d+)\.(\d+)"/m.exec(libsVersionsToml)
+  assert.ok(jnaMatch, 'android/gradle/libs.versions.toml must pin jna version')
+  const jnaMajor = Number(jnaMatch[1])
+  const jnaMinor = Number(jnaMatch[2])
+  assert.ok(
+    jnaMajor > 5 || (jnaMajor === 5 && jnaMinor >= 17),
+    `JNA must be >= 5.17.0 for 16 KB ELF page alignment (found ${jnaMatch[1]}.${jnaMatch[2]}.${jnaMatch[3]})`,
+  )
+
+  // Verify Auto Backup / Device Transfer exclusions and Network Security Config
+  const dataExtractionRules = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
+    'utf8',
+  )
+  for (const section of ['cloud-backup', 'device-transfer']) {
+    const sectionMatch = new RegExp(`<${section}>([\\s\\S]*?)</${section}>`).exec(
+      dataExtractionRules,
+    )
+    assert.ok(sectionMatch, `data_extraction_rules.xml must define <${section}>`)
+    assert.match(sectionMatch[1], /<exclude\s+domain="file"\s+path="rem"\s*\/>/)
+    assert.match(sectionMatch[1], /<exclude\s+domain="file"\s+path="datastore"\s*\/>/)
+  }
+
+  const backupRules = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/src/main/res/xml/backup_rules.xml'),
+    'utf8',
+  )
+  assert.match(backupRules, /<exclude\s+domain="file"\s+path="rem"\s*\/>/)
+  assert.match(backupRules, /<exclude\s+domain="file"\s+path="datastore"\s*\/>/)
+
+  const networkSecurityConfig = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/src/main/res/xml/network_security_config.xml'),
+    'utf8',
+  )
+  assert.match(
+    networkSecurityConfig,
+    /<domain-config\s+cleartextTrafficPermitted="false">[\s\S]*rem-sync\.shettyh\.fyi[\s\S]*<certificates\s+src="system"\s*\/>[\s\S]*<\/domain-config>/,
+    'Release network_security_config.xml must pin rem-sync.shettyh.fyi to system CAs without cleartext',
+  )
+
+  // Verify R8 keep rules for JNA, UniFFI & rustls-platform-verifier
+  for (const rulesRel of [
+    'android/core-ffi/consumer-rules.pro',
+    'android/app/proguard-rules.pro',
+  ]) {
+    const rules = fs.readFileSync(path.join(ROOT_DIR, rulesRel), 'utf8')
+    assert.match(rules, /-keep class com\.sun\.jna\.\*\*/, `${rulesRel} must keep com.sun.jna.**`)
+    assert.match(rules, /-keep class uniffi\.rem_ffi\.\*\*/, `${rulesRel} must keep uniffi.rem_ffi.**`)
+    assert.match(
+      rules,
+      /-keep class org\.rustls\.platformverifier\.\*\*/,
+      `${rulesRel} must keep org.rustls.platformverifier.**`,
+    )
+  }
+
+  console.log(
+    `ok   - Android version.properties (${androidVersionName} -> VERSION_CODE ${currentCode}), Release Please sync, 16 KB packaging & Play Store invariants`,
+  )
+}

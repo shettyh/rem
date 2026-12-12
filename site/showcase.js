@@ -96,13 +96,16 @@
     function detectPlatform() {
       const ua = navigator.userAgent || '';
       const uaPlatform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+      if (/Android/i.test(ua)) {
+        return 'android';
+      }
       if (/iPhone|iPad|iPod/i.test(ua) || (uaPlatform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
         return 'ios';
       }
       if (/Win/i.test(uaPlatform) || /Windows/i.test(ua)) {
         return 'windows';
       }
-      if ((/Linux/i.test(uaPlatform) || /Linux/i.test(ua)) && !/Android/i.test(ua)) {
+      if (/Linux/i.test(uaPlatform) || /Linux/i.test(ua)) {
         return 'linux';
       }
       return 'macos';

@@ -834,6 +834,14 @@ impl AuthClient for MockRefreshAuthClient {
     fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
         unimplemented!()
     }
+    fn verify_google_purchase(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<AccountProfile, SyncError> {
+        unimplemented!()
+    }
     fn delete_account(&self, _: &str) -> Result<(), SyncError> {
         Ok(())
     }

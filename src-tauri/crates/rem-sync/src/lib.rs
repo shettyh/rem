@@ -46,6 +46,7 @@ pub use protocol::{
     EntitlementInfo, EntitlementState, LogoutRequest, MissingAssetsRequest, MissingAssetsResponse,
     OAuthProvider, PolarCheckoutResponse, PolarPortalResponse, SyncRequest, SyncRequestOp,
     SyncResponse, TokenExchangeRequest, TokenRefreshRequest, VerifyAppleTransactionRequest,
+    VerifyGooglePurchaseRequest,
 };
 pub use session::{
     connect_collection, create_polar_checkout_authenticated, create_polar_checkout_with_client,
@@ -55,6 +56,7 @@ pub use session::{
     prepare_poke_auth_with_client, sign_out, sign_out_with_client, start_trial_authenticated,
     start_trial_with_client, sync_authenticated, sync_with_credentials,
     verify_apple_transaction_authenticated, verify_apple_transaction_with_client, verify_dev_token,
-    verify_dev_token_with_client, ConnectResult, PokeAuth,
+    verify_dev_token_with_client, verify_google_purchase_authenticated,
+    verify_google_purchase_with_client, ConnectResult, PokeAuth,
 };
 pub use transport::{HttpTransport, SyncTransport, GZIP_REQUEST_THRESHOLD_BYTES};

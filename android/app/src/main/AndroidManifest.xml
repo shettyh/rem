@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Network access for optional Cloud Sync & OAuth -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Opt-in daily study reminders (requested at runtime only when enabled in Settings) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Reschedule permissionless inexact reminder & midnight widget rollover alarms after reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Note: Never declare USE_EXACT_ALARM or SCHEDULE_EXACT_ALARM. -->
+
+    <queries>
+        <!-- Chrome Custom Tabs provider discovery for OAuth PKCE -->
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <!-- Standard browser fallback for OAuth & legal/manage links -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".RemApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Rem">
+
+        <!-- Main edge-to-edge Compose host -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Rem"
+            android:windowSoftInputMode="adjustResize">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Deep links strictly scoped to rem://today and rem://review (never rem://auth) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rem" />
+                <data android:host="today" />
+                <data android:host="review" />
+            </intent-filter>
+
+            <!-- OS file handoff filter 1: explicit Anki MIME types (supports opaque content:// URIs) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/apkg" />
+                <data android:mimeType="application/colpkg" />
+                <data android:mimeType="application/vnd.anki" />
+                <data android:mimeType="application/x-apkg" />
+                <data android:mimeType="application/x-colpkg" />
+            </intent-filter>
+
+            <!-- OS file handoff filter 2: .apkg / .colpkg suffix fallback (Android 12+ pathSuffix) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathSuffix=".apkg" />
+                <data android:pathSuffix=".colpkg" />
+            </intent-filter>
+        </activity>
+
+        <!-- Dedicated OAuth PKCE redirect trampoline: strictly owns rem://auth/callback & /callback/ -->
+        <activity
+            android:name=".sync.OAuthRedirectActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/oauth_redirect_label"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:theme="@style/Theme.Rem.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rem" />
+                <data android:host="auth" />
+                <data android:path="/callback" />
+                <data android:path="/callback/" />
+            </intent-filter>
+        </activity>
+
+        <!-- Interactive Share Target (Save to rem) -->
+        <activity
+            android:name=".share.ShareCaptureActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_capture_label"
+            android:theme="@style/Theme.Rem.Translucent"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Jetpack Glance Home Screen Widgets -->
+        <receiver
+            android:name=".widget.GlanceDueWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_due_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/rem_due_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.GlanceDecksWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_decks_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/rem_decks_widget_info" />
+        </receiver>
+
+        <!-- Midnight widget rollover & boot/time/update reschedule receiver -->
+        <receiver
+            android:name=".widget.MidnightRolloverReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shettyh.rem.widget.ACTION_MIDNIGHT_ROLLOVER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Permissionless daily study reminder alarm & boot/time/update reschedule receiver -->
+        <receiver
+            android:name=".reminders.ReminderNotificationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shettyh.rem.reminders.ACTION_DAILY_REMINDER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+</manifest>
