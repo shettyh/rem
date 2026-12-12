@@ -1609,7 +1609,7 @@ h2 em,
 
 .platform-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
   padding: 5px;
   border: 1px solid #3a3733;
@@ -2325,6 +2325,10 @@ h2 em,
 
   .platform-tabs {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .platform-tab:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   .download-card {
