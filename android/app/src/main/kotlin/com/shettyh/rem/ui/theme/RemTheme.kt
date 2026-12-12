@@ -154,5 +154,5 @@ fun RemTheme(
 
 fun Modifier.remReadableMeasure(maxWidth: Dp = RemLayout.contentMeasure): Modifier =
     this
-        .fillMaxWidth()
         .widthIn(max = maxWidth)
+        .fillMaxWidth()
