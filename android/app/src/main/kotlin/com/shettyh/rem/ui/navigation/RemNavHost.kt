@@ -1,6 +1,7 @@
 package com.shettyh.rem.ui.navigation
 
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -10,8 +11,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Search
@@ -23,7 +25,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +60,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -816,10 +818,10 @@ private fun RemNavigationBar(
                             dueBadgeText = if (destination == RemTopLevelDestination.Today) dueBadgeText else null,
                         )
                     },
-                    label = { Text(destination.label, maxLines = 1) },
+                    label = { NavDestinationLabel(destination.label, selected) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = colors.accent,
-                        selectedTextColor = colors.accent,
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         indicatorColor = colors.accentTint,
                         unselectedIconColor = colors.muted,
                         unselectedTextColor = colors.muted,
@@ -859,10 +861,10 @@ private fun RemNavigationRail(
                         dueBadgeText = if (destination == RemTopLevelDestination.Today) dueBadgeText else null,
                     )
                 },
-                label = { Text(destination.label, maxLines = 1) },
+                label = { NavDestinationLabel(destination.label, selected) },
                 colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = colors.accent,
-                    selectedTextColor = colors.accent,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     indicatorColor = colors.accentTint,
                     unselectedIconColor = colors.muted,
                     unselectedTextColor = colors.muted,
@@ -888,6 +890,15 @@ private fun RemNavigationRail(
 }
 
 @Composable
+private fun NavDestinationLabel(label: String, selected: Boolean) {
+    Text(
+        text = label,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        maxLines = 1,
+    )
+}
+
+@Composable
 private fun NavDestinationIcon(
     destination: RemTopLevelDestination,
     selected: Boolean,
@@ -901,26 +912,27 @@ private fun NavDestinationIcon(
         RemTopLevelDestination.Search -> if (selected) Icons.Filled.Search else Icons.Outlined.Search
     }
 
-    if (dueBadgeText != null) {
-        BadgedBox(
-            badge = {
-                Badge(
-                    containerColor = colors.accent,
-                    contentColor = colors.onAccent,
-                    modifier = Modifier
-                        .offset(x = 4.dp)
-                        .testTag("nav.todayDueBadge"),
-                ) {
-                    Text(
-                        text = dueBadgeText,
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                    )
-                }
-            },
-        ) {
-            Icon(imageVector = icon, contentDescription = destination.label)
-        }
-    } else {
+    // Material adds horizontal padding to the measured icon slot for its indicator.
+    // Keep the pill inside an 80dp tab while letting the centered badge grow with text.
+    val slot = if (dueBadgeText == null) Modifier else Modifier.width(32.dp).wrapContentWidth(unbounded = true)
+    Row(
+        modifier = slot,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         Icon(imageVector = icon, contentDescription = destination.label)
+        if (dueBadgeText != null) {
+            Badge(
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                modifier = Modifier.testTag("nav.todayDueBadge"),
+            ) {
+                Text(
+                    text = dueBadgeText,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -134,6 +135,7 @@ fun TodayScreenContent(
     onImportApkg: (() -> Unit)? = null,
 ) {
     val colors = RemThemeTokens.colors
+    val compact = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.35f
     val showRailNavigation = LocalShowRailNavigation.current
     var showAddMenu by remember { mutableStateOf(false) }
 
@@ -152,7 +154,7 @@ fun TodayScreenContent(
                 title = {
                     Text(
                         text = "Today",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
                         color = colors.text,
                     )
                 },
@@ -293,7 +295,7 @@ fun TodayScreenContent(
                                 top = 4.dp,
                                 bottom = 28.dp,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
                         ) {
                             if (uiState.errorMessage != null) {
                                 item(key = "error_banner") {
@@ -314,6 +316,7 @@ fun TodayScreenContent(
 
                             item(key = "hero") {
                                 TodayHeroCard(
+                                    compact = compact,
                                     summary = summary,
                                     onStudyAllDue = { onStartStudy(null) },
                                     onCreateDeck = onCreateDeck ?: { onQuickCapture(null) },
@@ -333,6 +336,7 @@ fun TodayScreenContent(
                                         visibleNodes.forEachIndexed { index, node ->
                                             val isCollapsed = node.path in effectiveCollapsed
                                             QuietDeckTreeRow(
+                                                modifier = Modifier.heightIn(min = if (compact) 56.dp else 72.dp),
                                                 node = node,
                                                 showTreeGutter = showTreeGutter,
                                                 isCollapsed = isCollapsed,
@@ -404,8 +408,8 @@ private fun TodayDateHeaderRow(
         ) {
             Text(
                 text = dateLabel,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                color = colors.text,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("today.dateHeader"),
@@ -429,6 +433,7 @@ private fun TodayDateHeaderRow(
 
 @Composable
 private fun TodayHeroCard(
+    compact: Boolean,
     summary: TodaySummaryModel,
     onStudyAllDue: () -> Unit,
     onCreateDeck: () -> Unit,
@@ -442,8 +447,8 @@ private fun TodayHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("today.heroCard"),
-        contentPadding = PaddingValues(18.dp),
-        elevated = true,
+        contentPadding = PaddingValues(if (compact) 16.dp else 24.dp),
+        elevated = false,
     ) {
         when {
             summary.decks.isEmpty() -> {
@@ -456,7 +461,7 @@ private fun TodayHeroCard(
                 ) {
                     Text(
                         text = "No decks yet",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.headlineSmall,
                         color = colors.text,
                         textAlign = TextAlign.Center,
                     )
@@ -469,8 +474,8 @@ private fun TodayHeroCard(
                     )
                     Column(
                         modifier = Modifier
-                            .padding(top = 4.dp)
-                            .widthIn(max = 300.dp)
+                            .padding(top = if (compact) 4.dp else 12.dp)
+                            .widthIn(max = RemLayout.compactActionMaxWidth)
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -478,9 +483,9 @@ private fun TodayHeroCard(
                             onClick = onCreateDeck,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 54.dp)
                                 .testTag("today.createFirstDeckButton"),
-                            shape = RoundedCornerShape(RemLayout.radiusMd),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.accent,
                                 contentColor = colors.onAccent,
@@ -488,7 +493,7 @@ private fun TodayHeroCard(
                         ) {
                             Text(
                                 text = createDeckLabel,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -497,9 +502,9 @@ private fun TodayHeroCard(
                                 onClick = onImportApkg,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("today.importApkgButton"),
-                                shape = RoundedCornerShape(RemLayout.radiusMd),
+                                shape = CircleShape,
                                 border = BorderStroke(RemLayout.hairline, colors.borderStrong),
                             ) {
                                 Text(
@@ -585,7 +590,8 @@ private fun TodayHeroCard(
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 20.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -627,6 +633,7 @@ private fun DueSummaryHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
+    val countSize = if (LocalDensity.current.fontScale >= 1.35f || summary.totalDue >= 100u) 38.sp else 48.sp
     val breakdownText = buildString {
         append("${summary.newDue} new · ${summary.reviewDue} review")
         if (summary.estimatedMinutes > 0u) {
@@ -642,8 +649,8 @@ private fun DueSummaryHeader(
         Text(
             text = summary.totalDue.toString(),
             style = MaterialTheme.typography.displaySmall.copy(
-                fontSize = 38.sp,
-                lineHeight = 42.sp,
+                fontSize = countSize,
+                lineHeight = countSize * 1.12f,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-1.0).sp,
             ).tabularNums(),
@@ -661,7 +668,7 @@ private fun DueSummaryHeader(
             ) {
                 Text(
                     text = if (summary.totalDue == 1u) "card due" else "cards due",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.text,
                     maxLines = 1,
                 )
@@ -698,9 +705,9 @@ private fun StartReviewButton(
         onClick = onClick,
         modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
-            .heightIn(min = 48.dp)
+            .heightIn(min = 54.dp)
             .testTag("today.studyAllButton"),
-        shape = RoundedCornerShape(RemLayout.radiusMd),
+        shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.accent,
             contentColor = colors.onAccent,
@@ -709,7 +716,7 @@ private fun StartReviewButton(
     ) {
         Text(
             text = "Start review",
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
         )
         Spacer(modifier = Modifier.width(8.dp))
         Icon(
@@ -801,7 +808,7 @@ private fun SyncStatusBadge(
         Row(
             modifier = Modifier.padding(
                 horizontal = if (needsAttention) 10.dp else 4.dp,
-                vertical = if (needsAttention) 4.dp else 4.dp,
+                vertical = 4.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -837,6 +844,7 @@ private fun SyncStatusBadge(
     if (needsAttention) {
         Surface(
             modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = "Sync status: $label" }
@@ -850,6 +858,7 @@ private fun SyncStatusBadge(
     } else {
         Box(
             modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = "Sync status: $label" }
