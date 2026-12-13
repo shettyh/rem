@@ -653,7 +653,57 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
     'RemNavHost must provide LocalShowRailNavigation to suppress duplicate Settings icons in rail mode',
   )
 
+  // Verify GitHub Actions CI, build, release, and Play upload workflows are stitched for Android
+  const ciWorkflowSrc = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/ci.yml'), 'utf8')
+  assert.match(ciWorkflowSrc, /android:\s*\$\{\{\s*steps\.filter\.outputs\.android\s*\}\}/)
+  assert.match(ciWorkflowSrc, /android_matrix:\s*\$\{\{\s*steps\.filter\.outputs\.android_matrix\s*\}\}/)
+  assert.match(ciWorkflowSrc, /docs\/fixtures\/markdown_parity\.json/)
+  assert.match(ciWorkflowSrc, /bash tools\/ci-android\.sh --fast/)
+  assert.match(ciWorkflowSrc, /bash tools\/ci-android\.sh --jni-release-only/)
+  assert.match(ciWorkflowSrc, /bash tools\/ci-android\.sh --full/)
+  const androidJobMatch = /\n  android:\n([\s\S]*)$/.exec(ciWorkflowSrc)
+  assert.ok(androidJobMatch, '.github/workflows/ci.yml must define the android job')
+  assert.doesNotMatch(
+    androidJobMatch[1],
+    /dtolnay\/rust-toolchain@stable\n\s+if:/,
+    'ci.yml android job must install Rust on all shards (including unit-and-lint) for cargo metadata resolution',
+  )
+  assert.doesNotMatch(
+    androidJobMatch[1],
+    /swatinem\/rust-cache@v2\n\s+if:/,
+    'ci.yml android job must cache Cargo on all shards (including unit-and-lint)',
+  )
+
+  const buildWorkflowSrc = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/build.yml'), 'utf8')
+  assert.match(buildWorkflowSrc, /'android\/\*\*'/)
+  assert.match(buildWorkflowSrc, /'tools\/\*android\*\.sh'/)
+
+  const releaseWorkflowSrc = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/release.yml'), 'utf8')
+  assert.match(releaseWorkflowSrc, /uses:\s*\.\/\.github\/workflows\/android-play\.yml/)
+
+  const androidPlayWorkflowSrc = fs.readFileSync(
+    path.join(ROOT_DIR, '.github/workflows/android-play.yml'),
+    'utf8',
+  )
+  assert.match(androidPlayWorkflowSrc, /base\/lib\/arm64-v8a\/librem_ffi\.so/)
+  assert.match(androidPlayWorkflowSrc, /base\/lib\/x86_64\/librem_ffi\.so/)
+  assert.match(androidPlayWorkflowSrc, /base\/lib\/arm64-v8a\/libjnidispatch\.so/)
+  assert.match(androidPlayWorkflowSrc, /base\/lib\/x86_64\/libjnidispatch\.so/)
+  assert.match(androidPlayWorkflowSrc, /16384/)
+  assert.doesNotMatch(
+    androidPlayWorkflowSrc,
+    /strtonum\(/,
+    'android-play.yml must not use GNU-awk-only strtonum() (Ubuntu ships mawk)',
+  )
+
+  const androidReadmeSrc = fs.readFileSync(path.join(ROOT_DIR, 'android/README.md'), 'utf8')
+  assert.doesNotMatch(
+    androidReadmeSrc,
+    /strtonum\(/,
+    'android/README.md must not use GNU-awk-only strtonum()',
+  )
+
   console.log(
-    'ok   - Android CI runner (tools/ci-android.sh), UX sweep suites (AndroidNativeUXSweepTest + AndroidUXFlowSweepTest) & NavigationRail chrome invariants',
+    'ok   - Android CI runner (tools/ci-android.sh), UX sweep suites, NavigationRail chrome & stitched GitHub Actions workflows',
   )
 }

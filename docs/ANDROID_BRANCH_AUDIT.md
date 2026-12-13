@@ -11,7 +11,7 @@ Every non-`android/` file modified on this branch (42 files total relative to `m
   - `docs/ANDROID_APP_PLAN.md` — **Removed** (branch-only engineering scratchpad superseded by the implementation, `android/README.md`, and `docs/CURRENT_STATE_AND_FUTURE_VISION.md`).
   - `site/index.html` — **Adjusted** because `.github/workflows/pages.yml` auto-deploys `site/` on merge to `main`; Android is now clearly framed as an **open-source preview (Google Play coming soon)** with honest source-build links instead of implying a live Play Store download.
   - `site/showcase.js` — **Adjusted** to detect Android consistently across both `navigator.userAgentData.platform` and `navigator.userAgent` without affecting platform tab switching or desktop GitHub Release asset resolution.
-- **Maintainer Follow-ups (Protected Paths & Deployment):** Documented below for `.gitignore`, `.github/workflows/*`, `sync-server` D1 migration/secrets, and Google Play Console provisioning.
+- **Repository CI / Ignore Wiring & External Provisioning:** Root `.gitignore`, `.github/workflows/{ci,build,release,android-play}.yml`, and `.github/dependabot.yml` have now been applied on this branch; remaining external provisioning steps (`sync-server` D1/secrets, GitHub Actions Android Play secrets, and Google Play Console setup) are tracked below.
 
 ---
 
@@ -22,7 +22,7 @@ Every non-`android/` file modified on this branch (42 files total relative to `m
 | **Necessary** | Required for Android runtime, FFI/TLS, Google Play billing, cross-platform entitlement parity, release automation, or automated tests. Preserved unchanged. |
 | **Cleaned / Removed** | Obsolete branch-only artifact removed so `main` stays clean. |
 | **Cleaned / Adjusted** | Retained, with scope/copy/behavior refined to match pre-Play-Store shipping reality on `main`. |
-| **Maintainer Follow-up** | Protected path (`.gitignore`, `.github/workflows/*`) or external provisioning step that cannot be modified inside automated swarm runs and must be applied by the maintainer. |
+| **Maintainer Follow-up** | External provisioning step (`sync-server` secrets, GitHub Actions Android Play secrets, Google Play Console setup) to complete outside git. |
 
 ---
 
@@ -98,22 +98,19 @@ Every non-`android/` file modified on this branch (42 files total relative to `m
 
 ---
 
-## Maintainer Follow-up Items (Protected Paths & External Provisioning)
+## Maintainer Follow-up Items (CI Wiring Status & External Provisioning)
 
-These items intentionally remain outside automated branch edits and should be applied by the maintainer during or immediately after merge to `main`:
-
-1. **Root `.gitignore` (Protected Path):**
-   - Subproject `android/.gitignore` already prevents untracked Gradle/build/cache/signing/JNI outputs inside `android/` while keeping currently tracked `android/core-ffi/src/main/generated/uniffi/rem_ffi/rem_ffi.kt` intact.
-   - Apply the root `.gitignore` patch documented in `android/README.md` (and optionally run `git rm --cached android/core-ffi/src/main/generated/uniffi/rem_ffi/rem_ffi.kt` once CI always regenerates Kotlin bindings prior to Gradle).
-2. **GitHub Actions Workflows (Protected Paths):**
-   - Apply the exact patches in `android/README.md` for:
-     - `.github/workflows/ci.yml` (Android unit tests, UX sweep checks, Lint, JNI build)
-     - `.github/workflows/build.yml`
-     - `.github/workflows/release.yml` (adds `android_play` job gated on Play secrets)
-     - `.github/workflows/android-play.yml` (signed `.aab` upload to Google Play)
-3. **`sync-server` Production Rollout:**
-   - Apply `sync-server/migrations/0010_google_play_billing.sql` to production D1 (`wrangler d1 migrations apply`).
+1. **Root `.gitignore` — Applied:**
+   - Android ignore rules (`android/.gradle/`, `android/.kotlin/`, `android/**/build/`, `android/local.properties`, `android/core-ffi/src/main/jniLibs/`, `android/core-ffi/src/main/generated/`, `*.jks`, `*.keystore`, `keystore.properties`) are now added to root `.gitignore` alongside `android/.gitignore`, while keeping currently tracked `android/core-ffi/src/main/generated/uniffi/rem_ffi/rem_ffi.kt` intact (optionally run `git rm --cached android/core-ffi/src/main/generated/uniffi/rem_ffi/rem_ffi.kt` if CI later regenerates Kotlin bindings unconditionally before unit tests).
+2. **GitHub Actions Workflows & Dependabot — Applied:**
+   - `.github/workflows/ci.yml`: sharded Android CI (`unit-and-lint` + `jni-and-release`, or `full` on shared Rust changes), `docs/fixtures/markdown_parity.json` scope trigger, expanded `release_tools_patterns`, and `dtolnay/rust-toolchain@stable` + `swatinem/rust-cache@v2` across all Android shards (so `android/settings.gradle.kts` resolves `rustls-platform-verifier` cleanly via `cargo metadata`).
+   - `.github/workflows/build.yml`: ignores `android/**` and `tools/*android*.sh` in `paths-ignore`.
+   - `.github/workflows/release.yml` & `.github/workflows/android-play.yml`: wires `android_play` alongside `ios_testflight`, with portable bash 16 KB ELF alignment verification (no GNU-only `awk` `strtonum()`) and graceful skipping when Play secrets are unset.
+   - `.github/dependabot.yml`: adds weekly `gradle` updates for `/android`.
+3. **`sync-server` Production Rollout (External Provisioning):**
+   - `.github/workflows/sync-server-deploy.yml` will auto-apply `sync-server/migrations/0010_google_play_billing.sql` on merge to `main` (or run `wrangler d1 migrations apply rem-sync-auth --remote` manually).
    - Configure `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_PRODUCT_ID`, `GOOGLE_RTDN_AUDIENCE`, `GOOGLE_RTDN_SERVICE_ACCOUNT_EMAIL`, and secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` per `sync-server/README.md` and `android/README.md`.
-4. **Google Play Console & Post-Launch Website Update:**
+4. **Google Play Console, GitHub Actions Play Secrets & Post-Launch Website Update (External Provisioning):**
    - Create app `com.shettyh.rem` in Play Console, complete the first manual signed `.aab` upload, configure `rem_premium_yearly` (`yearly` base plan, Pause disabled) and Cloud Pub/Sub RTDN push subscription.
+   - Add GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`) to activate automated Play uploads in `.github/workflows/android-play.yml`.
    - Once the Google Play Store listing is live, update the Android panel in `site/index.html` from **open-source preview / Build preview from source** to the live Google Play Store URL.
