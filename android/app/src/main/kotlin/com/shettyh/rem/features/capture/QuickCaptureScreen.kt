@@ -595,6 +595,7 @@ private fun EditorWritePane(
     modifier: Modifier = Modifier,
 ) {
     val colors = RemThemeTokens.colors
+    val elevateFields = uiState.isEditing || uiState.isOcclusionNote
     var frontFocused by remember { mutableStateOf(false) }
     var backFocused by remember { mutableStateOf(false) }
     var tagFocused by remember { mutableStateOf(false) }
@@ -703,6 +704,7 @@ private fun EditorWritePane(
 
                 // Quiet Paper FRONT card surface with uppercase eyebrow
                 PaperEditorFieldCard(
+                    elevated = elevateFields,
                     eyebrow = "FRONT",
                     eyebrowTag = "capture.frontEyebrow",
                     trailingBadgeText = when {
@@ -726,6 +728,7 @@ private fun EditorWritePane(
 
                 // Quiet Paper BACK card surface with uppercase eyebrow
                 PaperEditorFieldCard(
+                    elevated = elevateFields,
                     eyebrow = "BACK",
                     eyebrowTag = "capture.backEyebrow",
                     trailingMutedLabel = if (uiState.isClozeNote || uiState.isOcclusionNote) "OPTIONAL" else null,
@@ -1031,6 +1034,7 @@ private fun EditorWritePane(
 
 @Composable
 private fun PaperEditorFieldCard(
+    elevated: Boolean,
     eyebrow: String,
     eyebrowTag: String,
     isFocused: Boolean,
@@ -1050,7 +1054,11 @@ private fun PaperEditorFieldCard(
         shape = RoundedCornerShape(RemLayout.radiusLg),
         color = colors.surface,
         tonalElevation = 0.dp,
-        shadowElevation = if (colors.isDark) 2.dp else 1.dp,
+        shadowElevation = when {
+            !elevated -> 0.dp
+            colors.isDark -> 2.dp
+            else -> 1.dp
+        },
         border = BorderStroke(
             width = if (isFocused) 1.dp else RemLayout.hairline,
             color = if (isFocused) {
