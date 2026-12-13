@@ -1,6 +1,7 @@
 package com.shettyh.rem.features.review
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.lifecycle.SavedStateHandle
@@ -55,7 +57,13 @@ class ReviewScreenUiTest {
 
     @Test
     @Config(qualifiers = "w390dp-h844dp")
-    fun compactReviewFlowStartRevealGradeUndoComplete() {
+    fun compactReviewFlowStartRevealGradeUndoComplete() = reviewFlow()
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun largeTextReviewKeepsGradesBelowUndoFeedback() = reviewFlow(largeText = true)
+
+    private fun reviewFlow(largeText: Boolean = false) {
         val now = 1_700_000_000_000L
         val engine = FakeRemEngine()
         val deckId = runBlocking {
@@ -75,7 +83,11 @@ class ReviewScreenUiTest {
         var closed = false
 
         composeRule.setContent {
-            CompositionLocalProvider(LocalRemAppServices provides services) {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalRemAppServices provides services,
+                LocalDensity provides if (largeText) Density(density.density, 1.5f) else density,
+            ) {
                 RemTheme {
                     ReviewScreen(
                         onClose = { closed = true },
@@ -102,6 +114,16 @@ class ReviewScreenUiTest {
         composeRule.onNodeWithTag("review.undoButton").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
+        if (largeText) {
+            val toast = composeRule.onNodeWithText("Restored previous card")
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+            val grades = listOf("Again", "Hard", "Good", "Easy").map { label ->
+                composeRule.onNodeWithTag("review.grade.$label").assertIsDisplayed().getUnclippedBoundsInRoot()
+            }
+            assertTrue(grades.all { it.top >= toast.bottom && it.width >= 48.dp && it.bottom - it.top >= 48.dp })
+            assertTrue(grades[2].top >= grades[0].bottom)
+        }
+
         // Restored card 1 (revealed)
         composeRule.onNodeWithText("Capital of Japan?").assertIsDisplayed()
         composeRule.onNodeWithTag("review.grade.Good").performClick()
@@ -116,7 +138,7 @@ class ReviewScreenUiTest {
 
         composeRule.onNodeWithTag("review.sessionComplete").assertIsDisplayed()
         composeRule.onNodeWithText("Session Complete").assertIsDisplayed()
-        composeRule.onNodeWithTag("review.complete.doneButton").performClick()
+        composeRule.onNodeWithTag("review.complete.doneButton").assertIsDisplayed().performClick()
         assertTrue(closed)
     }
 

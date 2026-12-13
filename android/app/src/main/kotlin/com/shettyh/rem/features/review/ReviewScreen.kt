@@ -79,6 +79,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -502,6 +503,8 @@ fun ReviewScreen(
                     }
                 }
             },
+            // Scaffold positions feedback above the measured dock, including scaled grade rows.
+            snackbarHost = { RemToastHost(state = toastState) },
             bottomBar = {
                 val activeView = uiState.view
                 if (activeView?.current != null) {
@@ -575,15 +578,6 @@ fun ReviewScreen(
                 }
             }
         }
-
-        // Toast overlay positioned strictly above the bottom action dock (>= 92.dp).
-        RemToastHost(
-            state = toastState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = if (uiState.view?.current != null) 104.dp else 16.dp),
-        )
     }
 
     // Card Info & Provenance Bottom Sheet
@@ -812,6 +806,7 @@ private fun ReviewCardCanvas(
 
                     ReviewQuestionEyebrow(
                         card = card,
+                        isPrimary = !view.revealed || isCloze,
                         showTimer = view.showTimer,
                         elapsedSeconds = cardElapsedSeconds,
                         isTimerPaused = isTimerPaused,
@@ -840,11 +835,11 @@ private fun ReviewCardCanvas(
 
                             Text(
                                 text = if (isCloze) "EXTRA" else "ANSWER",
-                                style = MaterialTheme.typography.labelSmall.copy(
+                                style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.9.sp,
                                 ),
-                                color = colors.faint,
+                                color = if (isCloze) colors.muted else colors.text,
                                 modifier = Modifier.testTag("review.answerEyebrow"),
                             )
 
@@ -902,6 +897,7 @@ private fun ReviewCardCanvas(
 @Composable
 private fun ReviewQuestionEyebrow(
     card: CardModel,
+    isPrimary: Boolean,
     showTimer: Boolean,
     elapsedSeconds: Int,
     isTimerPaused: Boolean,
@@ -910,9 +906,9 @@ private fun ReviewQuestionEyebrow(
     val spec = remember(card.id, card.front, card.clozeIndex, card.state) {
         buildReviewEyebrowSpec(card)
     }
-    val eyebrowText = remember(spec, colors) {
+    val eyebrowText = remember(spec, colors, isPrimary) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = colors.faint, letterSpacing = 0.9.sp)) {
+            withStyle(SpanStyle(color = if (isPrimary) colors.text else colors.muted, letterSpacing = 0.9.sp)) {
                 append(spec.kindLabel)
             }
             if (spec.indexSuffix != null) {
@@ -947,7 +943,7 @@ private fun ReviewQuestionEyebrow(
     ) {
         Text(
             text = eyebrowText,
-            style = MaterialTheme.typography.labelSmall.copy(
+            style = (if (isPrimary) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall).copy(
                 fontWeight = FontWeight.Bold,
             ),
             modifier = Modifier
@@ -1036,6 +1032,11 @@ private fun ReviewBottomDock(
             .background(colors.bg),
     ) {
         val isWideScreen = maxWidth >= 600.dp
+        // Reserve four em per grade plus internal padding. The row loses 28dp to the
+        // dock, 14dp to the bar and 18dp to the three gaps between actions.
+        val labelSize = MaterialTheme.typography.labelLarge.fontSize
+        val gradeWidth = with(LocalDensity.current) { labelSize.toDp() * 4 + 8.dp }
+        val stackGrades = maxWidth - 60.dp < gradeWidth * 4
         val dockMaxWidth = if (isSingleAction && isWideScreen) {
             RemLayout.compactActionMaxWidth
         } else {
@@ -1062,7 +1063,7 @@ private fun ReviewBottomDock(
                             enabled = !isMutating,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .heightIn(min = 54.dp)
                                 .testTag("review.showAnswerButton"),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
@@ -1105,6 +1106,7 @@ private fun ReviewBottomDock(
                     else -> {
                         GradeButtonBar(
                             intervals = view.intervals,
+                            stackGrades = stackGrades,
                             enabled = !isMutating,
                             onGrade = onGrade,
                         )
@@ -1115,8 +1117,10 @@ private fun ReviewBottomDock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GradeButtonBar(
+    stackGrades: Boolean,
     intervals: GradeIntervalsModel?,
     enabled: Boolean,
     onGrade: (GradeModel) -> Unit,
@@ -1135,7 +1139,9 @@ private fun GradeButtonBar(
             color = colors.borderStrong.copy(alpha = if (colors.isDark) 0.55f else 0.75f),
         ),
     ) {
-        Row(
+        FlowRow(
+            maxItemsInEachRow = if (stackGrades) 2 else 4,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(7.dp),
@@ -1219,7 +1225,7 @@ private fun GradeActionButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .semantics {
                 contentDescription = if (interval != null) "$label, next review in $interval" else label
             },
@@ -1229,7 +1235,7 @@ private fun GradeActionButton(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
