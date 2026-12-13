@@ -691,6 +691,16 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
   assert.match(androidPlayWorkflowSrc, /base\/lib\/x86_64\/libjnidispatch\.so/)
   assert.match(androidPlayWorkflowSrc, /16384/)
   assert.doesNotMatch(
+    ciWorkflowSrc,
+    /android-actions\/setup-android@v3/,
+    'ci.yml must not use android-actions/setup-android@v3 (invokes removed sdkmanager tools package)',
+  )
+  assert.doesNotMatch(
+    androidPlayWorkflowSrc,
+    /android-actions\/setup-android@v3/,
+    'android-play.yml must not use android-actions/setup-android@v3 (invokes removed sdkmanager tools package)',
+  )
+  assert.doesNotMatch(
     androidPlayWorkflowSrc,
     /strtonum\(/,
     'android-play.yml must not use GNU-awk-only strtonum() (Ubuntu ships mawk)',
