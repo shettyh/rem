@@ -371,7 +371,7 @@ fun DeckDetailPane(
                         top = 6.dp,
                         bottom = 28.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (ancestors.isNotEmpty()) {
                         item(key = "breadcrumbs") {
@@ -625,8 +625,8 @@ private fun DeckDetailHeaderCard(
 
     RemCardSurface(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(18.dp),
-        elevated = true,
+        contentPadding = PaddingValues(14.dp),
+        elevated = false,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
@@ -834,7 +834,7 @@ private fun DeckCardFilterBar(
         selectedBorderWidth = RemLayout.hairline,
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
@@ -975,7 +975,7 @@ private fun DeckCardRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onEdit)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
             .testTag("deckDetail.cardRow.${card.id}"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -989,7 +989,7 @@ private fun DeckCardRow(
             ) {
                 Text(
                     text = previewCardSnippet(card.front),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = if (card.suspended) colors.muted else colors.text,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1008,7 +1008,7 @@ private fun DeckCardRow(
                 IconButton(
                     onClick = { menuExpanded = true },
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .testTag("deckDetail.cardMenu.${card.id}"),
                 ) {
                     Icon(

@@ -4,14 +4,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.shettyh.rem.TestRemAppServices
 import com.shettyh.rem.contracts.InMemoryAppPreferencesStore
 import com.shettyh.rem.contracts.InMemoryImportHandoffQueue
@@ -26,6 +34,7 @@ import com.shettyh.rem.ffi.FakeRemEngine
 import com.shettyh.rem.ffi.GradeModel
 import com.shettyh.rem.ffi.InsertionOrderModel
 import com.shettyh.rem.ffi.LeechActionModel
+import com.shettyh.rem.ffi.RemEngine
 import com.shettyh.rem.ui.theme.LocalShowRailNavigation
 import com.shettyh.rem.ui.theme.RemTheme
 import kotlinx.coroutines.runBlocking
@@ -172,6 +181,112 @@ class DecksScreenUiTest {
         assertEquals(InsertionOrderModel.Random, updated.settings.insertionOrder)
         assertEquals(LeechActionModel.Suspend, updated.settings.leechAction)
         assertTrue(updated.settings.showTimer)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun compactNestedDeckKeepsDisclosureStudyAndMenuIndependentAtLargeText() {
+        val now = 1_700_000_000_000L
+        val engine = FakeRemEngine()
+        val childId = runBlocking {
+            engine.createDeck("Science", "#5a47e8", "🔬", now)
+            val child = engine.createDeck("Science::Molecular and cellular biology", "#1e9b5e", "🧬", now)
+            engine.createCardOrCloze(child.id, "Question", "Answer", emptyList(), now)
+            child.id
+        }
+        val services = createServices(engine)
+        val viewModel = DecksViewModel(engine, services.syncCoordinator, services.widgetRefreshTrigger, clock = { now })
+        val started = mutableListOf<String>()
+        composeRule.setContent {
+            CompositionLocalProvider(
+                LocalRemAppServices provides services,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.5f),
+            ) {
+                RemTheme {
+                    DecksScreen(
+                        onStartStudy = { id, _, _ -> started.add(id) },
+                        onAddCard = {},
+                        onEditCard = { _, _ -> },
+                        onImportApkg = {},
+                        onOpenSettings = {},
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        val toggle = composeRule.onNodeWithTag("decks.toggle.Science")
+        toggle.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithTag("decks.row.$childId").assertDoesNotExist()
+        toggle.performClick()
+        composeRule.onNodeWithText("Molecular and cellular biology").assertIsDisplayed()
+        composeRule.onNodeWithTag("decks.study.$childId").performScrollTo()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithTag("decks.menu.$childId").performScrollTo()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithText("New Subdeck").assertIsDisplayed()
+        assertEquals(listOf(childId), started)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun deepDeckReservesTextWidthForLargeCountsAndScaledType() {
+        val now = 1_700_000_000_000L
+        val name = "Molecular and cellular biology"
+        val path = "Science::Biology::Cells::Topics::$name"
+        val engine = FakeRemEngine()
+        val deck = runBlocking {
+            val parent = engine.createDeck(path, "#5a47e8", null, now)
+            engine.createDeck("$path::Membranes", "#5a47e8", null, now)
+            parent
+        }
+        val populated = object : RemEngine by engine {
+            override suspend fun getTodaySummary(nowMs: Long) = engine.getTodaySummary(nowMs).let { summary ->
+                summary.copy(decks = summary.decks.map {
+                    if (it.id == deck.id) it.copy(totalCards = 5678u, dueCount = 1234u, newDueCount = 1000u) else it
+                })
+            }
+        }
+        val services = createServices(engine)
+        val viewModel = DecksViewModel(populated, services.syncCoordinator, services.widgetRefreshTrigger, clock = { now })
+        composeRule.setContent {
+            CompositionLocalProvider(
+                LocalRemAppServices provides services,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.3f),
+            ) {
+                RemTheme {
+                    DecksScreen(
+                        onStartStudy = { _, _, _ -> },
+                        onAddCard = {},
+                        onEditCard = { _, _ -> },
+                        onImportApkg = {},
+                        onOpenSettings = {},
+                        services = services,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("decks.row.${deck.id}").performScrollTo()
+        // Host glyphs can be narrower than Android's. Check the actual layout constraints,
+        // not the width of the rendered string or the merged clickable row.
+        val subtitle = "1 subdeck · 5678 cards · 1000 new"
+        for (text in listOf(name, subtitle)) {
+            val results = mutableListOf<TextLayoutResult>()
+            composeRule.onNodeWithText(text, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val layout = results.single().layoutInput
+            val available = with(layout.density) { layout.constraints.maxWidth.toDp() }
+            assertTrue("$text has only $available", available >= 136.dp)
+        }
+        val counts = composeRule.onNodeWithText(subtitle, useUnmergedTree = true).fetchSemanticsNode()
+        val study = composeRule.onNodeWithTag("decks.study.${deck.id}").fetchSemanticsNode()
+        assertTrue(study.boundsInRoot.top >= counts.boundsInRoot.bottom)
+        for (tag in listOf("decks.toggle.$path", "decks.study.${deck.id}", "decks.menu.${deck.id}")) {
+            composeRule.onNodeWithTag(tag).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
     }
 
     @Test

@@ -54,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,7 @@ fun DecksScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = RemThemeTokens.colors
+    val compact = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.35f
     val showRailNavigation = LocalShowRailNavigation.current
     val scope = rememberCoroutineScope()
     val navigator = rememberListDetailPaneScaffoldNavigator<String>()
@@ -143,7 +146,7 @@ fun DecksScreen(
                             title = {
                                 Text(
                                     text = "Decks",
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
                                     color = colors.text,
                                 )
                             },
@@ -239,7 +242,7 @@ fun DecksScreen(
                                         top = 8.dp,
                                         bottom = 28.dp,
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp),
                                 ) {
                                     item(key = "decks_section") {
                                         RemGroupedSection(
@@ -535,7 +538,7 @@ private fun DecksTreeItemRow(
                 IconButton(
                     onClick = { menuExpanded = true },
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .testTag("decks.menu.${node.id}"),
                 ) {
                     Icon(
