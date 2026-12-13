@@ -170,6 +170,44 @@ class TodayScreenUiTest {
     }
 
     @Test
+    fun zeroDeckTodayOffersCreateAndImportActions() {
+        val actions = mutableListOf<String>()
+        val summary = TodaySummaryModel(
+            totalDue = 0u,
+            newDue = 0u,
+            reviewDue = 0u,
+            estimatedMinutes = 0u,
+            reviewedToday = 0u,
+            recallTodayPercent = null,
+            currentStreakDays = 0u,
+            decks = emptyList(),
+        )
+
+        composeRule.setContent {
+            RemTheme {
+                TodayScreenContent(
+                    uiState = TodayUiState(summary = summary, isLoading = false),
+                    onPullToRefresh = {},
+                    onRetry = {},
+                    onDismissError = {},
+                    onStartStudy = {},
+                    onOpenDeck = {},
+                    onQuickCapture = {},
+                    onOpenSettings = {},
+                    onCreateDeck = { actions += "create" },
+                    onImportApkg = { actions += "import" },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("No decks yet").assertIsDisplayed()
+        composeRule.onNodeWithTag("today.createFirstDeckButton").performScrollTo().performClick()
+        assertEquals(listOf("create"), actions)
+        composeRule.onNodeWithTag("today.importApkgButton").performScrollTo().performClick()
+        assertEquals(listOf("create", "import"), actions)
+    }
+
+    @Test
     fun rendersCaughtUpCalmStateAndSuppressesSettingsWhenRailNavigationActive() {
         val summary = TodaySummaryModel(
             totalDue = 0u,

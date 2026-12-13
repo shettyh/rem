@@ -152,7 +152,7 @@ fun TodayScreenContent(
                 title = {
                     Text(
                         text = "Today",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineMedium,
                         color = colors.text,
                     )
                 },
@@ -462,7 +462,7 @@ private fun TodayHeroCard(
                     )
                     Text(
                         text = "Create your first deck, import an Anki .apkg archive, or connect rem Cloud in Settings.",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.widthIn(max = 420.dp),

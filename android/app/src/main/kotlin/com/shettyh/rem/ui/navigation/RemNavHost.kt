@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
@@ -906,7 +907,9 @@ private fun NavDestinationIcon(
                 Badge(
                     containerColor = colors.accent,
                     contentColor = colors.onAccent,
-                    modifier = Modifier.testTag("nav.todayDueBadge"),
+                    modifier = Modifier
+                        .offset(x = 4.dp)
+                        .testTag("nav.todayDueBadge"),
                 ) {
                     Text(
                         text = dueBadgeText,
