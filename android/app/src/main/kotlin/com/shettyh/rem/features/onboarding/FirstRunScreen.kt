@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -411,7 +412,7 @@ private fun OnboardingActionButtons(
                 .fillMaxWidth()
                 .heightIn(min = 50.dp)
                 .testTag("onboarding.createFirstDeck"),
-            shape = RoundedCornerShape(RemLayout.radiusMd),
+            shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.accent,
                 contentColor = colors.onAccent,
@@ -425,7 +426,7 @@ private fun OnboardingActionButtons(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Create First Deck",
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 textAlign = TextAlign.Center,
             )
         }
