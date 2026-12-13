@@ -273,7 +273,10 @@ function makeEntitlementInfo(
     polarConfigured &&
     fields.state !== 'self_hosted' &&
     fields.state !== 'active' &&
-    !(fields.state === 'past_due' && fields.provider === 'apple')
+    !(
+      fields.state === 'past_due' &&
+      (fields.provider === 'apple' || fields.provider === 'google_play')
+    )
 
   return {
     state: fields.state,
@@ -452,8 +455,9 @@ export async function checkSyncEntitlement(
   const expiresAt = row.current_period_end ?? null
   const cancelAtPeriodEnd = Boolean(row.cancel_at_period_end)
   const hasPolarCustomer = provider === 'polar' && Boolean(row.provider_customer_id)
-  const isPaidProvider = provider === 'apple' || provider === 'polar'
-  // Paid providers (Apple/Polar) MUST have a finite, non-null future expiration timestamp.
+  const isPaidProvider =
+    provider === 'apple' || provider === 'polar' || provider === 'google_play'
+  // Paid providers (Apple/Polar/Google Play) MUST have a finite, non-null future expiration timestamp.
   const paidPeriodValid = expiresAt !== null && Number.isFinite(expiresAt) && expiresAt > now
   const manualPeriodValid = expiresAt === null || (Number.isFinite(expiresAt) && expiresAt > now)
 
@@ -645,7 +649,8 @@ export async function handleStartTrial(
   if (
     state === 'past_due' ||
     current.entitlement.provider === 'apple' ||
-    current.entitlement.provider === 'polar'
+    current.entitlement.provider === 'polar' ||
+    current.entitlement.provider === 'google_play'
   ) {
     return noStoreJson(
       {
@@ -675,6 +680,7 @@ export async function handleStartTrial(
     existing &&
     (existing.provider === 'apple' ||
       existing.provider === 'polar' ||
+      existing.provider === 'google_play' ||
       existing.status === 'past_due')
   ) {
     return noStoreJson(
@@ -705,7 +711,7 @@ export async function handleStartTrial(
        trial_started_at = COALESCE(user_entitlements.trial_started_at, excluded.trial_started_at),
        updated_at = excluded.updated_at
      WHERE user_entitlements.trial_started_at IS NULL
-       AND (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
+       AND (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'google_play', 'trial'))
        AND user_entitlements.status NOT IN ('past_due', 'trialing')
        AND (
          user_entitlements.status != 'active'
@@ -730,7 +736,7 @@ export async function handleStartTrial(
              WHERE user_id = ?3
                AND NOT (
                  trial_started_at IS NULL
-                 AND (provider IS NULL OR provider NOT IN ('apple', 'polar', 'trial'))
+                 AND (provider IS NULL OR provider NOT IN ('apple', 'polar', 'google_play', 'trial'))
                  AND status NOT IN ('past_due', 'trialing')
                  AND (
                    status != 'active'
@@ -766,7 +772,9 @@ export async function handleStartTrial(
     if (
       latest &&
       latest.status === 'active' &&
-      (latest.provider === 'apple' || latest.provider === 'polar'
+      (latest.provider === 'apple' ||
+      latest.provider === 'polar' ||
+      latest.provider === 'google_play'
         ? latest.current_period_end !== null && latest.current_period_end > now
         : latest.provider !== 'trial' &&
           (latest.current_period_end === null || latest.current_period_end > now))
@@ -775,7 +783,10 @@ export async function handleStartTrial(
     }
     if (
       latest &&
-      (latest.provider === 'apple' || latest.provider === 'polar' || latest.status === 'past_due')
+      (latest.provider === 'apple' ||
+        latest.provider === 'polar' ||
+        latest.provider === 'google_play' ||
+        latest.status === 'past_due')
     ) {
       return noStoreJson(
         {

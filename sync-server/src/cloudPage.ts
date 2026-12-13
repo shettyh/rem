@@ -77,7 +77,18 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
         const btnSubscribePolar = document.getElementById('btn-subscribe-polar')
         const btnManageBilling = document.getElementById('btn-manage-billing')
         const btnSignOut = document.getElementById('btn-sign-out')
+        const btnDeleteAccount = document.getElementById('btn-delete-account')
+        const deleteConfirmBox = document.getElementById('delete-confirm-box')
+        const deleteConfirmInput = document.getElementById('delete-confirm-input')
+        const btnConfirmDelete = document.getElementById('btn-confirm-delete')
+        const btnCancelDelete = document.getElementById('btn-cancel-delete')
         const feedback = document.getElementById('account-feedback')
+
+        function resetDeleteConfirm() {
+          deleteConfirmBox.classList.add('hidden')
+          deleteConfirmInput.value = ''
+          btnConfirmDelete.disabled = true
+        }
 
         function setFeedback(text, kind) {
           feedback.textContent = text || ''
@@ -232,14 +243,17 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
         }
 
         function renderSignedOut() {
+          resetDeleteConfirm()
           signedInPanel.classList.add('hidden')
           signedOutPanel.classList.remove('hidden')
         }
 
         function renderAccount(account) {
+          resetDeleteConfirm()
           signedOutPanel.classList.add('hidden')
           signedInPanel.classList.remove('hidden')
           accountEmail.textContent = account.email || account.id
+          btnDeleteAccount.classList.toggle('hidden', account.authMethod === 'dev_token')
 
           const ent = account.entitlement || {}
           const state = ent.state || 'none'
@@ -274,6 +288,20 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
             if (ent.provider === 'apple') {
               statusDetail.textContent =
                 'Active via Apple App Store. Manage renewal in iOS Subscriptions.'
+            } else if (ent.provider === 'google_play') {
+              const dateLabel = ent.expiresAt
+                ? new Date(ent.expiresAt).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })
+                : null
+              const renewalNote = dateLabel
+                ? (ent.cancelAtPeriodEnd ? ' Ends ' : ' Renews ') + dateLabel + '.'
+                : ''
+              statusDetail.textContent =
+                'Active via Google Play. Manage renewal in Google Play Subscriptions.' +
+                renewalNote
             } else if (ent.provider === 'allowlist') {
               statusDetail.textContent =
                 'Cloud Sync is active for your account across all your devices.'
@@ -294,8 +322,16 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
           } else if (state === 'past_due') {
             statusBadge.textContent = 'Payment issue'
             statusBadge.className = 'badge is-warn'
-            statusDetail.textContent =
-              'There was a renewal issue. Please update your payment method to keep syncing.'
+            if (ent.provider === 'google_play') {
+              statusDetail.textContent =
+                'There was a Google Play renewal issue. Please update your payment method in Google Play Subscriptions to keep syncing.'
+            } else if (ent.provider === 'apple') {
+              statusDetail.textContent =
+                'There was an App Store renewal issue. Please update your payment method in iOS Subscriptions to keep syncing.'
+            } else {
+              statusDetail.textContent =
+                'There was a renewal issue. Please update your payment method to keep syncing.'
+            }
           } else if (state === 'expired') {
             statusBadge.textContent = 'Sync paused'
             statusBadge.className = 'badge is-warn'
@@ -462,6 +498,53 @@ function buildCloudPageScript(trialDays: number, priceDisplay: string): string {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ refreshToken: session.refreshToken }),
             }).catch(() => {})
+          }
+        })
+
+        btnDeleteAccount.addEventListener('click', () => {
+          setFeedback('', '')
+          deleteConfirmBox.classList.remove('hidden')
+          deleteConfirmInput.value = ''
+          btnConfirmDelete.disabled = true
+          deleteConfirmInput.focus()
+        })
+
+        deleteConfirmInput.addEventListener('input', () => {
+          btnConfirmDelete.disabled = deleteConfirmInput.value.trim() !== 'DELETE'
+        })
+
+        btnCancelDelete.addEventListener('click', () => {
+          resetDeleteConfirm()
+          setFeedback('', '')
+        })
+
+        btnConfirmDelete.addEventListener('click', async () => {
+          if (deleteConfirmInput.value.trim() !== 'DELETE') return
+          btnConfirmDelete.disabled = true
+          btnCancelDelete.disabled = true
+          btnDeleteAccount.disabled = true
+          setFeedback('', '')
+          try {
+            const resp = await authedFetch('/v1/account', { method: 'DELETE' })
+            const data = await resp.json().catch(() => ({}))
+            if (!resp.ok) {
+              throw new Error(data.message || data.error || 'Could not delete cloud account.')
+            }
+            saveSession(null)
+            renderSignedOut()
+            setFeedback(
+              'Your cloud account and synced data have been permanently deleted. Your local cards remain untouched.',
+              'success',
+            )
+          } catch (err) {
+            setFeedback(
+              err instanceof Error ? err.message : 'Could not delete cloud account.',
+              'error',
+            )
+            btnConfirmDelete.disabled = deleteConfirmInput.value.trim() !== 'DELETE'
+          } finally {
+            btnCancelDelete.disabled = false
+            btnDeleteAccount.disabled = false
           }
         })
 
@@ -909,6 +992,64 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody:
         text-decoration: underline;
       }
 
+      .account-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .btn-danger-link {
+        color: var(--danger);
+      }
+
+      .btn-danger-link:hover {
+        color: var(--danger);
+      }
+
+      .danger-box {
+        display: grid;
+        gap: 10px;
+        padding: 14px;
+        border: 1px solid rgba(180, 35, 24, 0.3);
+        border-radius: 10px;
+        background: rgba(180, 35, 24, 0.04);
+      }
+
+      .danger-title {
+        margin: 0;
+        color: var(--danger);
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .danger-desc {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+
+      .danger-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      .btn-danger {
+        background: var(--danger);
+        color: #fff;
+        box-shadow: none;
+      }
+
+      .btn-danger:hover {
+        background: #912018;
+      }
+
+      .btn-danger:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
       .divider {
         height: 1px;
         background: var(--line-soft);
@@ -1087,8 +1228,9 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody:
           <h1>Sync everywhere.<br /><em>Keep owning your data.</em></h1>
           <p class="lede">
             All local study features and self-hosting stay free forever. rem Premium (${safePrice})
-            unlocks live Cloud Sync across Mac, Windows, Linux, and iPhone — with instant device
-            updates, fast new-device setup, and cloud media storage — while supporting development.
+            unlocks live Cloud Sync across Mac, Windows, Linux, iPhone, and Android — with instant
+            device updates, fast new-device setup, and cloud media storage — while supporting
+            development.
           </p>
           <ul class="highlights">
             <li><span>✓</span> Optional ${trialDays}-day free trial with no card required</li>
@@ -1138,15 +1280,47 @@ function buildCloudPageHtml(trialDays: number, priceDisplay: string, scriptBody:
             </button>
 
             <div class="divider"></div>
-            <button type="button" class="btn btn-link" id="btn-sign-out">Sign out</button>
+            <div class="account-actions">
+              <button type="button" class="btn btn-link" id="btn-sign-out">Sign out</button>
+              <button type="button" class="btn btn-link btn-danger-link" id="btn-delete-account">
+                Delete cloud account
+              </button>
+            </div>
+
+            <div id="delete-confirm-box" class="danger-box hidden">
+              <p class="danger-title">Permanently delete your cloud account?</p>
+              <p class="danger-desc">
+                This permanently deletes all synced decks, cards, review history, and cloud media
+                from the server and stops renewing any active web or Google Play subscription. Your
+                local cards on your devices remain untouched. Type <code>DELETE</code> to confirm.
+              </p>
+              <div class="field">
+                <label for="delete-confirm-input">Type DELETE to confirm</label>
+                <input
+                  type="text"
+                  id="delete-confirm-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="DELETE"
+                />
+              </div>
+              <div class="danger-actions">
+                <button type="button" class="btn btn-danger" id="btn-confirm-delete" disabled>
+                  Permanently delete account
+                </button>
+                <button type="button" class="btn btn-secondary btn-compact" id="btn-cancel-delete">
+                  Cancel
+                </button>
+              </div>
+            </div>
           </div>
 
           <p class="feedback" id="account-feedback" role="status" aria-live="polite"></p>
 
           <p class="footnote">
-            After starting a trial or subscribing here, return to <strong>rem</strong> on Desktop
-            or iPhone — sync activates automatically (or choose <strong>Check access</strong> in
-            Settings).
+            After starting a trial or subscribing here, return to <strong>rem</strong> on Desktop,
+            iPhone, or Android — sync activates automatically (or choose <strong>Check access</strong>
+            in Settings).
           </p>
         </div>
       </section>

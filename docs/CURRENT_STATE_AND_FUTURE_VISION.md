@@ -1,6 +1,6 @@
 # rem — Current State & Future Vision
 
-_Last reviewed: 2026-12-02 · post-`v1.2.0` (iOS 18+ universal iPhone/iPad native design language, 4-tab + iPad Split View navigation, desktop native chrome, and automated UX/WebKit/XCUITest coverage)_
+_Last reviewed: 2026-12-12 · post-`v1.5.5` (native Android 14+ Kotlin/Jetpack Compose companion app with Google Play Billing Library v7 & `sync-server` RTDN/account-deletion integration, universal iOS 18+ iPhone/Duo/iPad app, desktop native chrome, and cross-platform Markdown parity fixtures)_
 
 This document is the canonical product snapshot for post-1.0 planning.
 
@@ -19,14 +19,14 @@ human tries, inspects, edits, accepts, or rejects each draft
         ↓
 accepted or authored cards enter normal FSRS-7 scheduling
         ↓
-human studies across desktop, iOS, or terminal
+human studies across desktop, iOS, Android, or terminal
 ```
 
 The product makes five things especially easy:
 
-1. **Capture** a durable card from desktop, iOS, or terminal without interrupting flow.
+1. **Capture** a durable card from desktop, iOS, Android, or terminal without interrupting flow.
 2. **Turn agent work into learning opportunities** without silently scheduling generated content.
-3. **Review** the right cards in a calm, fast session across desktop, iOS, and terminal.
+3. **Review** the right cards in a calm, fast session across desktop, iOS, Android, and terminal.
 4. **Understand and tune** the study plan without requiring scheduling expertise.
 5. **Own and move the data** (including Anki `.apkg` decks and JSON backups) without depending on an
    account, hosted service, or model provider.
@@ -40,7 +40,7 @@ The product makes five things especially easy:
 - **Correct model for the job.** FSRS-7 schedules reviews; an LLM does not.
 - **Provider-neutral agent integration.** A versioned CLI is the public seam. rem does not require
   or embed an agent runtime or model provider.
-- **One review implementation.** Desktop, iOS, and terminal adapters use the same Rust
+- **One review implementation.** Desktop, iOS, Android, and terminal adapters use the same Rust
   `StudySession` so scheduling, caps, learning steps, leeches, and concurrency behavior cannot drift.
 - **Simple before clever.** Prefer calm Markdown primitives and dependable workflows over template
   scripting or speculative automation.
@@ -63,6 +63,12 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
   for iPhone, foldable iPhone Duo, and iPad, backed by `rem-core` and `rem-sync` via UniFFI
   (`src-tauri/crates/rem-ffi` packaged as `RemCore.xcframework`), with companion WidgetKit
   (`RemWidgets`) and Share Sheet (`RemShareExtension`) targets.
+- **Android app:** Native Kotlin 2.1+ & Jetpack Compose (Material 3) app (`android/`, `minSdk = 34`,
+  `targetSdk = 35`, `compileSdk = 35`, `com.shettyh.rem`, pure 64-bit `arm64-v8a` + `x86_64`) for
+  Android phones, foldables, and tablets, backed by the same `rem-core` and `rem-sync` crates via
+  UniFFI Kotlin bindings (`:core-ffi`, `librem_ffi.so` with 16 KB ELF page alignment,
+  `rustls-platform-verifier`), with Jetpack Glance Home Screen widgets, an interactive system Share
+  Target, permissionless daily reminders, and Google Play Billing Library v7.
 
 ### Agent-first capture and draft approval
 
@@ -81,36 +87,41 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
 
 ### Card editing and assets
 
-- Desktop TipTap WYSIWYG-Markdown editor and iOS paper-canvas Write/Preview editor; clean Markdown
-  remains the stored source of truth.
+- Desktop TipTap WYSIWYG-Markdown editor, iOS paper-canvas Write/Preview editor, and Android
+  Compose Write/Preview editor (with side-by-side Live Preview on tablets/foldables); clean Markdown
+  remains the stored source of truth, backed by shared cross-platform parity fixtures
+  (`docs/fixtures/markdown_parity.json`).
 - Supports headings, emphasis, lists, tables, links, syntax-highlighted code, Japanese
   `{base|reading}` furigana, `{{cN::answer::hint}}` cloze deletions, and LaTeX math (`$...$`,
-  `$$...$$`, `\(...\)`, `\[...\]` via local KaTeX on desktop and native SwiftUI math on iOS).
+  `$$...$$`, `\(...\)`, `\[...\]` via local KaTeX on desktop, native SwiftUI math on iOS, and
+  native Apache-2.0 Compose math on Android).
 - Content-addressed (`asset:<sha256>`) images, GIFs, and audio clips (`[Audio: label](asset:<hash>)`)
-  with inline playback, pinch/click lightbox zoom, backup round-trip, and R2 cloud sync.
+  with inline playback (Media3 ExoPlayer on Android), pinch/click lightbox zoom, backup round-trip,
+  and R2 cloud sync.
 - Markdown-native **Image Occlusion** (```` ```rem-occlusion ```` blocks with normalized `0..1`
-  rectangle/ellipse masks, *Hide All* and *Hide One* modes, multi-mask grouping, and spoiler-safe
-  lightbox zoom) authored via a custom SVG editor on desktop and native SwiftUI sheet on iOS.
+  rectangle/ellipse masks, *Hide All* and *Hide One* modes, multi-mask grouping via shared 1-based
+  `id`, and spoiler-safe lightbox zoom) authored via a custom SVG editor on desktop, native SwiftUI
+  sheet on iOS, and native Compose mask editor on Android.
 
 ### Decks, study, and insights
 
 - Nested `Parent::Child` (`::`) deck hierarchies with collapsible trees, rolled-up counts, and
-  ancestor-inclusive study and stats on Desktop and iOS.
+  ancestor-inclusive study and stats on Desktop, iOS, and Android.
 - Cloze and Image Occlusion sibling groups (`sibling_group_id`, `cloze_index`) with persisted
   `DeckSettings.bury_related` across sessions/days and automatic restoration on undo.
 - FSRS-7 calculation, per-deck weight optimization, and unified stats (`compute_stats`,
   `compute_today_summary`) live in `rem-core`.
-- Shared Rust `StudySession` drives Desktop review, iOS `ReviewScreen`, and `rem study` TUI with
-  atomic Undo, mid-session Suspend, learning/relearning steps, daily limits, Custom Study modes
-  (`study-ahead`, `increase-new`, `review-forgotten`, `preview-new`), leech handling, optional
-  answer timer (`show_timer`), and optimistic stale-card detection.
+- Shared Rust `StudySession` drives Desktop review, iOS `ReviewScreen`, Android `ReviewScreen`, and
+  `rem study` TUI with atomic Undo, mid-session Suspend, learning/relearning steps, daily limits,
+  Custom Study modes (`study-ahead`, `increase-new`, `review-forgotten`, `preview-new`), leech
+  handling, optional answer timer (`show_timer`), and optimistic stale-card detection.
 - Trigger-maintained SQLite FTS5 search (`cards_fts`) with furigana stripping and space-less CJK
   matching alongside `unicode61` (plus `LIKE` fallback for code punctuation) powers Desktop `⌘K`,
-  the dedicated iOS Search tab (with inline match highlighting), and `rem card search`. Desktop
-  typography pairs bundled `Instrument Serif` / `Space Mono` with clean non-Latin/CJK system font
-  fallbacks.
-- `StatsDto` exposes the `upcoming_7d` due-load forecast across `rem-core`, `rem-ffi`, Desktop, and
-  iOS `StatsView`.
+  the dedicated iOS and Android Search tabs (with inline match highlighting), and `rem card search`.
+  Desktop typography pairs bundled `Instrument Serif` / `Space Mono` with clean non-Latin/CJK system
+  font fallbacks.
+- `StatsDto` exposes the `upcoming_7d` due-load forecast across `rem-core`, `rem-ffi`, Desktop, iOS
+  `StatsView`, and Android `StatsScreen`.
 
 ### iOS & iPadOS app (`ios/`)
 
@@ -136,10 +147,35 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
   `com.shettyh.rem.widgets`) and the system **Share Sheet** capture extension (`RemShareExtension`,
   `com.shettyh.rem.share`) for saving selected text, URLs, or images from Safari, PDFs, or Notes.
 
+### Android app (`android/`)
+
+- Native Kotlin 2.1+ & Jetpack Compose + Material 3 app (`com.shettyh.rem`, `minSdk = 34`,
+  `targetSdk = 35`, `compileSdk = 35`, pure 64-bit `arm64-v8a` + `x86_64`, 16 KB ELF page-aligned
+  `librem_ffi.so` + JNA 5.17+ `libjnidispatch.so`) styled with Quiet Paper WCAG AA light/dark tokens
+  and adaptive navigation (`NavigationBar` on phones, `NavigationRail` + `ListDetailPaneScaffold` on
+  unfolded foldables/tablets, `760.dp` reading-measure cap, edge-to-edge + predictive back, and
+  hardware keyboard shortcuts).
+- Single-process architecture sharing one lazily initialized `NativeRemEngine` (`Dispatchers.IO`
+  coroutine `Mutex` + `rustls-platform-verifier` Android TLS bootstrap + Keystore AES-256-GCM
+  `AndroidCredentialStore` with DataStore corruption recovery), excluding `files/rem` and
+  `files/datastore` from both Auto Backup and Device Transfer.
+- Full study and authoring parity: Onboarding, Today, nested Decks, Deck Options + FSRS-7
+  optimization, Custom Study, `ReviewScreen` with `SavedStateHandle` continuity, Quick Capture with
+  in-app Image Occlusion mask editor, FTS5 Global Search, 7D/30D/90D Stats + 7-day due forecast,
+  JSON backup export/import via SAF, and streaming `.apkg` / `.colpkg` import + OS `ACTION_VIEW`
+  handoff with FD-level sandbox exfiltration guards.
+- Native OS integrations: Jetpack Glance Home Screen due/streak widgets with `calendarDay` midnight
+  rollover, interactive `ShareCaptureActivity` (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`),
+  permissionless `AlarmManager.setWindow` daily reminders, `rem://today` / `rem://review` deep links
+  strictly partitioned from `OAuthRedirectActivity` (`rem://auth/callback`), foreground-only OkHttp
+  WebSocket pokes, and Google Play Billing Library v7 (`rem_premium_yearly`) with Play Payments
+  policy compliance.
+
 ### Data, backup, sync, billing, and delivery
 
-- SQLite schema v6 via `rem-core` across Desktop, CLI, and iOS; React talks through a narrow
-  TypeScript `Storage` seam (backed by an in-memory double in browser tests).
+- SQLite schema v10 via `rem-core` across Desktop, CLI, iOS, and Android; React talks through a
+  narrow TypeScript `Storage` seam (backed by an in-memory double in browser tests), while Android
+  tests inject `FakeRemEngine` via `TestRemApplication`.
 - Pure-Rust Anki `.apkg` / `.colpkg` importer (`anki2`, `anki21`, zstd `anki21b`) converts HTML to
   Markdown while preserving nested `::` decks, cloze/reversed cards, built-in Image Occlusion and
   Image Occlusion Enhanced notes, LaTeX math, media assets, and FSRS-7 `revlog` replay.
@@ -148,20 +184,23 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
   Rust/WASM snapshot compaction (`rem-sync-reduce` → `/v1/bootstrap`), grace-period R2 orphan asset
   GC, and Hibernatable WebSocket pokes (`GET /v1/sync/ws`).
 - Hosted `rem Premium` supports a 30-day no-card trial, Polar checkout/webhooks on Desktop/Web
-  (`$5/year`), and Apple StoreKit 2 + ASN v2 webhooks on iOS (`$4.99/year`), alongside free
-  self-hosting.
+  (`$5/year`), Apple StoreKit 2 + ASN v2 webhooks on iOS (`$4.99/year`), and Google Play Billing
+  Library v7 (`POST /v1/billing/google/verify`) + Cloud Pub/Sub OIDC-pinned RTDN webhooks
+  (`POST /v1/webhooks/google-rtdn`) + durable Google subscription cancellation on `DELETE /v1/account`
+  (and `/premium` web account deletion) on Android (`$4.99/year`), alongside free self-hosting
+  (including `DEV_AUTH_TOKEN` support).
 - Release Please automates versioning across Desktop (`.dmg`, `.exe`/`.msi`, `.AppImage`/`.deb`/`.rpm`
-  with signed Tauri auto-updates, Homebrew cask, and bundled `rem` CLI) and cloud-signed iOS
-  TestFlight uploads.
+  with signed Tauri auto-updates, Homebrew cask, and bundled `rem` CLI), cloud-signed iOS
+  TestFlight uploads (`ios/Config/Version.xcconfig`), and Android Play Store releases
+  (`android/version.properties` with deterministic 32-bit `VERSION_CODE`).
 
 ## Known gaps and current limitations
 
 | Area | Current limitation |
 |---|---|
-| Deck onboarding & URL import | OS `.apkg` / `.colpkg` handoff is implemented on Desktop and iOS, but there is no built-in curated starter deck catalog or direct HTTPS URL import yet for cold-start users. |
-| UI localization | CJK/furigana search and non-Latin font fallbacks are implemented, but Desktop (`src/`) and iOS (`ios/`) UI chrome strings are still English-only. |
-| Android companion | No Android app yet for Windows/Linux desktop users or Android mobile learners. |
-| Manual signing & portal provisioning | Windows installers and CLI binaries still lack an Authenticode signature; Apple Developer Portal provisioning must register App Group `group.com.shettyh.rem` and extension App IDs (`com.shettyh.rem.widgets`, `com.shettyh.rem.share`) before shipping the updated TestFlight/App Store build. |
+| Deck onboarding & URL import | OS `.apkg` / `.colpkg` handoff is implemented on Desktop, iOS, and Android, but there is no built-in curated starter deck catalog or direct HTTPS URL import yet for cold-start users. |
+| UI localization | CJK/furigana search and non-Latin font fallbacks are implemented, but Desktop (`src/`), iOS (`ios/`), and Android (`android/`) UI chrome strings are still English-only. |
+| Manual signing, store & CI provisioning | Windows installers and CLI binaries still lack an Authenticode signature; Apple Developer Portal provisioning must register App Group `group.com.shettyh.rem` and extension App IDs (`com.shettyh.rem.widgets`, `com.shettyh.rem.share`); Google Play Console requires the one-time first manual signed `.aab` upload, `rem_premium_yearly` (`yearly` base plan, Pause disabled) + Pub/Sub RTDN setup, and maintainer application of the documented `.gitignore` / `.github/workflows/*` patches in `android/README.md`. |
 | Drafts & Anki Wave 2 | Pending drafts stay device-local without rejection-reason analytics; duplicate detection is exact rather than semantic; optional `.apkg` export and type-in-the-answer mode remain unbuilt. |
 
 ## Strategic positioning & engineering realities
@@ -171,6 +210,7 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
 - **Broad learner appeal with sharp wedges:** `rem` serves medicine, languages, exams, research, and
   software engineering. On Apple devices, offering 100% free offline study with `.apkg` import,
   Image Occlusion, LaTeX, and FSRS-7 against $24.99 AnkiMobile is a major adoption wedge; on
+  Android, `rem` competes on calm Quiet Paper UX and seamless Desktop/CLI/Agent Cloud Sync; on
   desktop and terminal, `rem` CLI + `rem-card-capture` owns the AI-agent-to-human-memory workflow.
 - **Practical Anki parity without template bloat:** Supporting `.apkg` import, nested decks, cloze,
   Image Occlusion, math, and audio captures what learners actually need while rejecting arbitrary
@@ -178,19 +218,22 @@ rem ships as a local-first spaced-repetition suite built around a shared Rust co
 
 ### 2. Solo-maintainer surface discipline
 
-`rem` already maintains five production surfaces (Desktop, CLI/TUI, iOS, `sync-server`, `site`) and
-two billing providers (Polar + StoreKit 2).
+`rem` now maintains six production surfaces (Desktop, CLI/TUI, iOS, Android, `sync-server`, `site`)
+and three billing providers (Polar + StoreKit 2 + Google Play Billing v7). Keeping all domain,
+scheduling, storage, import, and sync logic inside the single Rust core (`rem-core` / `rem-sync` /
+`rem-ffi`) and pinning rendering parity via `docs/fixtures/markdown_parity.json` keeps cross-surface
+maintenance bounded.
 
-- **Prioritize zero-infra multipliers first:** With universal **iPad + iPhone Duo** support, iOS
-  Widgets & Share Sheet, and OS `.apkg` handoff now implemented, a static open-license starter-deck
-  catalog and URL import are the next zero-infra multipliers that compound the existing apps
-  without adding new backend services or billing stacks.
-- **Gate permanent new surfaces on real pull:** Every cross-cutting feature multiplies across UI
-  surfaces and FFI. Adding Android (a 3rd full UI codebase and potentially a 3rd billing stack)
-  should wait until post-1.0 retention and inbound Windows/Linux demand justify the ongoing tax.
-- **`rem study` feature freeze:** Desktop and iOS are the primary rich study surfaces; `rem study`
-  remains frozen at lightweight text/Markdown terminal review (graceful placeholders for visual/audio
-  cards). Non-study CLI commands (`deck`, `card`, `draft`, `import`, `sync`) remain first-class.
+- **Prioritize zero-infra multipliers next:** With universal **iPad + iPhone Duo** support, iOS
+  Widgets & Share Sheet, the native **Android** companion app, and OS `.apkg` handoff implemented,
+  a static open-license starter-deck catalog and URL import are the next zero-infra multipliers that
+  compound all three consumer apps without adding new backend services or billing stacks.
+- **Keep Android distribution singular:** Stick to the single Google Play `.aab` path (no `direct` /
+  `play` flavor split) while honoring Polar/Apple/trial/self-hosted entitlements via `fetch_account`.
+- **`rem study` feature freeze:** Desktop, iOS, and Android are the primary rich study surfaces;
+  `rem study` remains frozen at lightweight text/Markdown terminal review (graceful placeholders for
+  visual/audio cards). Non-study CLI commands (`deck`, `card`, `draft`, `import`, `sync`) remain
+  first-class.
 
 ### 3. Deck sharing & AnkiWeb legal boundaries
 
@@ -252,13 +295,14 @@ two billing providers (Polar + StoreKit 2).
 **Outcome:** Cold-start learners can try rich FSRS-7 cards in 10 seconds or share decks via URLs/files
 with zero legal or infrastructure risk.
 
-### Phase 4 — UI Localization (Desktop & iOS)
+### Phase 4 — UI Localization (Desktop, iOS & Android)
 
-1. **Desktop & iOS UI localization:** Adopt Xcode String Catalogs (`Localizable.xcstrings`) in
-   `ios/` and lightweight React i18n (`Intl.PluralRules` / `Intl.DateTimeFormat`) in `src/`, plus
-   localized App Store listings, starting with high-adoption LTR spaced-repetition locales
-   (Japanese, German, Spanish, Brazilian Portuguese, Simplified Chinese, Korean). Audit CSS logical
-   properties before considering RTL locales.
+1. **Desktop, iOS & Android UI localization:** Adopt Xcode String Catalogs (`Localizable.xcstrings`)
+   in `ios/`, Android `values-<lang>/strings.xml` resources in `android/`, and lightweight React
+   i18n (`Intl.PluralRules` / `Intl.DateTimeFormat`) in `src/`, plus localized store listings,
+   starting with high-adoption LTR spaced-repetition locales (Japanese, German, Spanish, Brazilian
+   Portuguese, Simplified Chinese, Korean). Audit CSS logical properties and Compose `Start`/`End`
+   alignment before considering RTL locales.
 2. **English-frozen CLI & agent seams:** Keep `rem` CLI commands, `--output json` payloads,
    `rem-card-capture`, `rem study`, and `sync-server` API responses strictly English.
 
@@ -277,21 +321,28 @@ Only pursue when sustained user feedback justifies the complexity:
 
 **Outcome:** Deeper recall modes and local semantic assistance without weakening human authority.
 
-### Phase 6 — Android Companion (Demand-Gated Platform Expansion)
+### Phase 6 — Android Companion (Completed)
 
-1. **Validate pull first:** Measure concrete demand from Windows/Linux desktop users and Android
-   learners before committing to a 6th codebase (recognizing AnkiDroid is already free offline on
-   Android, so `rem` competes on calm UX and Desktop/CLI/Agent Cloud Sync).
-2. **Native Kotlin + Jetpack Compose over `rem-ffi`:** Generate Kotlin UniFFI bindings from
-   `rem-ffi` (`aarch64-linux-android` / `x86_64-linux-android`, reusing bundled `rusqlite` and
-   `rustls` in `rem-core` / `rem-sync`) paired with a native Jetpack Compose Quiet Paper UI rather
-   than stretching the desktop-first Tauri/React webview onto phones.
-3. **Staged distribution & billing:** Consider launching via signed GitHub Releases APK / Obtainium
-   (reusing existing Polar web checkout + OAuth PKCE) before adding Google Play Billing + Real-Time
-   Developer Notifications as a third billing state machine in `sync-server`.
+1. **Native Kotlin + Jetpack Compose over `rem-ffi`:** Implemented in `android/` (Kotlin 2.1+ &
+   Jetpack Compose + Material 3, `minSdk = 34`, `targetSdk = 35`, `compileSdk = 35`, pure 64-bit
+   `arm64-v8a` + `x86_64`, 16 KB ELF page alignment, `rustls-platform-verifier` Android TLS) sharing
+   100% of `rem-core` and `rem-sync` via UniFFI Kotlin bindings (`tools/build-android-jni.sh`), with
+   adaptive phone/foldable/tablet layouts, native Apache-2.0 LaTeX math, Image Occlusion editor,
+   Glance widgets, interactive Share Target, permissionless reminders, and streaming `.apkg` handoff.
+2. **Single Google Play distribution & day-1 Play Billing (superseding earlier APK-first note):**
+   This implementation explicitly **supersedes** the earlier Phase 6 item 3 proposal to launch via a
+   GitHub Releases APK + Polar web checkout before adding Google Play Billing. Instead, `rem` ships
+   a single Google Play Store `.aab` (`com.shettyh.rem`, no `direct`/`play` flavor split) with day-1
+   Google Play Billing Library v7 (`rem_premium_yearly`) and full `sync-server` `'google_play'`
+   verification, OIDC-pinned Cloud Pub/Sub RTDN webhooks, cross-provider guards, durable account
+   deletion cancellation, and `/premium` web account deletion — while automatically honoring existing
+   Polar, Apple StoreKit 2, 30-day trial, and free self-hosted entitlements via `fetch_account`.
+   *(Remaining manual items: one-time Play Console app creation, first manual `.aab` upload,
+   `rem_premium_yearly` + Pub/Sub RTDN setup, and maintainer application of `.gitignore` /
+   `.github/workflows/*` patches documented in `android/README.md`.)*
 
-**Outcome:** Full mobile parity for Windows/Linux/Android users when justified, built on the shared
-Rust core without compromising native feel.
+**Outcome:** Full mobile parity for Windows/Linux/Android users built on the shared Rust core
+without compromising native feel or fragmenting distribution.
 
 ## Explicit non-goals
 

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 14+ themed icon monochrome silhouette strictly inside 66dp/108dp safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-12"
+        android:translateX="-5.0"
+        android:translateY="2.0">
+        <path
+            android:fillColor="#66FFFFFF"
+            android:pathData="M42.0,34.0h24a5.5,5.5 0,0 1,5.5 5.5v29a5.5,5.5 0,0 1,-5.5 5.5h-24a5.5,5.5 0,0 1,-5.5 -5.5v-29a5.5,5.5 0,0 1,5.5 -5.5z" />
+    </group>
+    <!-- Front card with 'r' negative-space cutout (evenOdd) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M42.5,33.0h25a5.5,5.5 0,0 1,5.5 5.5v31a5.5,5.5 0,0 1,-5.5 5.5h-25a5.5,5.5 0,0 1,-5.5 -5.5v-31a5.5,5.5 0,0 1,5.5 -5.5z M49.0,47.2h4.1v2.9c1.1,-2.0 2.7,-3.3 4.8,-3.3c1.0,0 1.9,0.3 2.5,0.8l-1.2,3.4c-0.6,-0.3 -1.2,-0.5 -1.9,-0.5c-2.2,0 -3.9,1.7 -3.9,4.9v8.4h2.5v2.0h-9.2v-2.0h2.3v-14.6h-2.3v-2.0z" />
+</vector>

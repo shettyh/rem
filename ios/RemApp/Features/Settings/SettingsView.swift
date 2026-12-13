@@ -953,6 +953,9 @@ struct SettingsView: View {
             if provider == "apple" {
                 return "We couldn't renew your App Store subscription. Your cards stay safely on this device."
             }
+            if provider == "google_play" {
+                return "We couldn't renew your Google Play subscription. Your cards stay safely on this device."
+            }
             return "There is a billing issue with your rem Premium plan. Your cards stay safely on this device."
         case .expired:
             return "Your trial or rem Premium plan has ended. Your cards stay safely on this device, and you can keep studying offline anytime."
@@ -1296,6 +1299,7 @@ enum CloudSyncFormatter {
     static func billingProviderDisplayName(_ provider: String?) -> String? {
         switch provider?.lowercased() {
         case "apple": return "App Store"
+        case "google_play": return "Google Play"
         case "polar", "web", "stripe": return "Web"
         default: return nil
         }

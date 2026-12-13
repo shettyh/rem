@@ -54,6 +54,10 @@
           "path": "ios/Config/Version.xcconfig"
         },
         {
+          "type": "generic",
+          "path": "android/version.properties"
+        },
+        {
           "type": "toml",
           "path": "src-tauri/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value==\"app\")].version"

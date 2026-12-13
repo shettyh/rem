@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">rem</string>
+    <string name="share_capture_label">Save to rem</string>
+    <string name="oauth_redirect_label">rem Sign In</string>
+
+    <string name="widget_due_label">rem Due</string>
+    <string name="widget_due_description">Shows your due card count and study streak with one-tap review.</string>
+    <string name="widget_decks_label">rem Decks</string>
+    <string name="widget_decks_description">Shows your due cards and top due decks.</string>
+
+    <string name="reminder_channel_name">Daily Study Reminders</string>
+    <string name="reminder_channel_description">Gentle daily reminders when you have flashcards due for review.</string>
+</resources>

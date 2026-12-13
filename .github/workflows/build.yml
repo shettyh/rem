@@ -10,6 +10,8 @@ on:
       - 'docs/**'
       - 'site/**'
       - 'ios/**'
+      - 'android/**'
+      - 'tools/*android*.sh'
       - 'sync-server/**'
       - 'skills/**'
       - '**.md'

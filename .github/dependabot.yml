@@ -63,6 +63,24 @@ updates:
           - "minor"
           - "patch"
 
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      androidx:
+        patterns:
+          - "androidx.*"
+      gradle-minor-and-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "androidx.*"
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

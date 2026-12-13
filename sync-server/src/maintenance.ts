@@ -7,6 +7,8 @@ export const REVOKED_REFRESH_TOKEN_RETENTION_MS = 30 * 86_400_000
 export const POLAR_BILLING_EVENT_RETENTION_MS = 24 * 60 * 60 * 1000
 /** Keep Apple ASN v2 deduplication keys for 9 days (beyond the 8-day signedDate window). */
 export const APPLE_BILLING_EVENT_RETENTION_MS = 9 * 86_400_000
+/** Keep Google Play RTDN deduplication keys for 9 days (beyond Pub/Sub's 7-day retry retention). */
+export const GOOGLE_PLAY_BILLING_EVENT_RETENTION_MS = 9 * 86_400_000
 
 const DELETE_BATCH_SIZE = 5000
 const MAX_BATCHES_PER_TABLE = 100
@@ -124,6 +126,7 @@ export async function cleanupExpiredRecords(
 
   const polarCutoff = now - POLAR_BILLING_EVENT_RETENTION_MS
   const appleCutoff = now - APPLE_BILLING_EVENT_RETENTION_MS
+  const googleCutoff = now - GOOGLE_PLAY_BILLING_EVENT_RETENTION_MS
   const billingEvents = await deleteInBatches(
     env.DB,
     'billing_events',
@@ -132,9 +135,10 @@ export async function cleanupExpiredRecords(
        SELECT rowid FROM billing_events
        WHERE (provider = 'polar' AND processed_at <= ?1)
           OR (provider = 'apple' AND processed_at <= ?2)
-       LIMIT ?3
+          OR (provider = 'google_play' AND processed_at <= ?3)
+       LIMIT ?4
      )`,
-    [polarCutoff, appleCutoff],
+    [polarCutoff, appleCutoff, googleCutoff],
   )
 
   let pendingAccountDeletions = 0

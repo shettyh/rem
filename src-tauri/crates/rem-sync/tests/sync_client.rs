@@ -628,6 +628,14 @@ fn step4_get_asset_401_triggers_refresh_and_completes_pending_downloads() {
         fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
             unimplemented!()
         }
+        fn verify_google_purchase(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
         fn delete_account(&self, _: &str) -> Result<(), SyncError> {
             Ok(())
         }
@@ -975,6 +983,14 @@ fn sign_out_offline_edits_and_reviews_sync_on_reconnect() {
             unimplemented!()
         }
         fn verify_apple_transaction(&self, _: &str, _: &str) -> Result<AccountProfile, SyncError> {
+            unimplemented!()
+        }
+        fn verify_google_purchase(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AccountProfile, SyncError> {
             unimplemented!()
         }
         fn delete_account(&self, _: &str) -> Result<(), SyncError> {

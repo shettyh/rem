@@ -2,6 +2,7 @@ import { handleAppleWebhook, handleVerifyAppleTransaction } from './appleBilling
 import { authenticateRequest, sha256HexBytes, verifyJwtAccountExists } from './auth'
 import { renderCloudPage } from './cloudPage'
 import { checkSyncEntitlement, getAccountInfo, handleStartTrial } from './entitlements'
+import { handleGoogleRtdnWebhook, handleVerifyGooglePurchase } from './googleBilling'
 import {
   applySecurityHeaders,
   BodyTooLargeError,
@@ -544,6 +545,11 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
       return handleAppleWebhook(request, env)
     }
 
+    if (pathname === '/v1/webhooks/google-rtdn') {
+      if (request.method !== 'POST') return methodNotAllowedResponse('POST')
+      return handleGoogleRtdnWebhook(request, env)
+    }
+
     return jsonResponse({ error: 'not_found' }, 404)
   }
 
@@ -655,6 +661,10 @@ async function handleRequest(request: Request, env: Env, url: URL, pathname: str
 
   if (request.method === 'POST' && pathname === '/v1/billing/apple/verify') {
     return handleVerifyAppleTransaction(request, env, auth.userId, auth.authMethod)
+  }
+
+  if (request.method === 'POST' && pathname === '/v1/billing/google/verify') {
+    return handleVerifyGooglePurchase(request, env, auth.userId, auth.authMethod)
   }
 
   const entitlement = await checkSyncEntitlement(env, auth.userId, auth.authMethod)
