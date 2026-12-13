@@ -8,7 +8,7 @@ Inspected [light](file:///Users/shetty/Documents/RemUX-e8a100979bca/today/due-ph
 
 ## Device results · 13 Dec 2026, 13:20–13:26 IST
 
-**Review requested before rollout.** Phone strips are **iOS / Android before / redesigned**. The original pairs are `c9e4a24ae0f1`; empty dark was missing, so I captured iOS from the baseline simulator and Android from the integrated `a5ca0819d3e7` build before editing. Adaptive strips are Android before / redesigned. Each strip has unscaled originals beside it in the [new capture directory](file:///Users/shetty/Documents/RemUX-a5ca-redesign/today/). The images are real frames scaled to equal height, not renders.
+**Approved.** The user reviewed these redesigned populated, empty, light, dark and adaptive captures and replied “looks good”. This approves `06a8d71d90d5`, not the earlier badge-offset trial. Phone strips are **iOS / Android before / redesigned**. The original pairs are `c9e4a24ae0f1`; empty dark was missing, so I captured iOS from the baseline simulator and Android from the integrated `a5ca0819d3e7` build before editing. Adaptive strips are Android before / redesigned. Each strip has unscaled originals beside it in the [new capture directory](file:///Users/shetty/Documents/RemUX-a5ca-redesign/today/). The images are real frames scaled to equal height, not renders.
 
 | Screen | Observation and change |
 |---|---|
@@ -49,4 +49,42 @@ a install -r app/build/outputs/apk/debug/app-debug.apk
 
 [Capture functions](file:///Users/shetty/Documents/RemUX-a5ca-redesign/device.sh) use `adb -s emulator-5594`, `run-as`, `am start -W` and `exec-out screencap -p`. Before and after builds installed separately. Saved prior database as `files/preA5`; `fixture preA5 empty` copied skipped-onboarding `files/original`; `fixture emptyA5 ~/Documents/RemUX-c9e4a24/fixture.sqlite` loaded the iOS seven-card snapshot (Rust 3, Cardiology 4, all new). `fixture sevenA5 ~/Documents/RemUX-e8a100979bca/14.sqlite` loaded duplicated synthetic cards (6+8, badge stress only). Repeated with distinct backup names. Used `start; shot due-phone-light`, `s cmd uimode night yes` / `no`, `compact; pair due compact` (840×1680, 1.5×), `wide; pair due wide` (2100×2400, 1.0), `phone`, likewise empty and fourteen. `tap 105 1195` disclosure, `tap 490 840` / `420 790` / `1790 642` review, `s input swipe 400 1040 400 300 450`, `tap 540 878` Create, `tap 540 1020` Import, `back`. Crops via `sips -c ... --cropOffset ...`, strips via [AppKit](file:///Users/shetty/Documents/RemUX-a5ca-redesign/strip.swift). Restored prior database, phone size, light and 1.0, then `a emu kill`.
 
-**Pause here:** approve this Today and navigation treatment, or adjust it before any other screen? Track warm Create separately from the visual decision.
+## Integrated check · 13 Dec 2026, 16:18 IST
+
+Re-read the baseline and inspected all six Today comparison strips above. `git diff e8a1009 HEAD -- app/src | git hash-object --stdin` at `06a8d71d90d5` matches the recorded redesign patch hash. Relative to `c9e4a24`, only Today, its UI test and navigation changed under `app/src`. No theme, typography or component override was needed. This pass kept the approved UI unchanged.
+
+Rebuilt and installed the integrated APK on the same disposable Pixel 7, light, 420dpi, 1.0× text, seven-card baseline snapshot, no reviews. New phone comparisons below use the baseline iOS and Android originals followed by the integrated Android frame. The status bar occupies more space above the toolbar in this run; the content below moves together. No new overlap or missing controls observed.
+
+| Live check | Result |
+|---|---|
+| [Today](file:///Users/shetty/Documents/RemUX-06a8d71/today/due-phone-light/compare.png) → [Decks](file:///Users/shetty/Documents/RemUX-06a8d71/decks/tree-phone-light/compare.png) | The 7 sits clear of the calendar both selected and unselected. Selection moves to Decks. Four rows, 3/4 due counts, overflow, chevrons and both library actions remain visible. |
+| [Stats](file:///Users/shetty/Documents/RemUX-06a8d71/stats/history-phone-light/compare.png) → [Search](file:///Users/shetty/Documents/RemUX-06a8d71/search/pin-phone-light/compare.png) | 30D remains selected with the complete empty message. Tapping Search’s field and entering Pin shows one highlighted Rust result and filters above the keyboard. [Back](file:///Users/shetty/Documents/RemUX-06a8d71/search/dismiss-phone-light/android-after.png) dismisses the IME, retaining the query and restoring the bar with Search selected and Today’s 7 intact. |
+| [800dp Today](file:///Users/shetty/Documents/RemUX-06a8d71/today/due-wide-light/compare.png) → [Decks](file:///Users/shetty/Documents/RemUX-06a8d71/today/due-away-wide-light/android-after.png) → [Today](file:///Users/shetty/Documents/RemUX-06a8d71/today/return-wide-light/android-after.png) | Android before/after at 2100×2400. Rail selection follows taps; badge stays beside the calendar, Settings at the foot, review beside the count on return. |
+
+From `android/`, reused the matching generated sources and copied the same ignored JNI build (`cp -R ~/work/rem/android/core-ffi/src/main/jniLibs core-ffi/src/main/`). [Debug build](file:///Users/shetty/Documents/RemUX-06a8d71/build.log), [Today + UX](file:///Users/shetty/Documents/RemUX-06a8d71/tests.log) and [compile](file:///Users/shetty/Documents/RemUX-06a8d71/compile.log) passed. XML: 5 Today UI, 4 Today model, 11 native UX, 5 UX flow; 25 total, none skipped or failed. These are separate from device evidence.
+
+```sh
+source ~/Documents/RemUX-a5ca-redesign/device.sh
+D=~/Documents/RemUX-06a8d71
+"$ANDROID_HOME/emulator/emulator" -avd RemCompare_c9e4a24 -no-window -no-audio -no-snapshot -port 5594 &
+./gradlew :app:assembleDebug
+./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests 'com.shettyh.rem.features.today.*' --tests 'com.shettyh.rem.ux.*'
+./gradlew :app:compileDebugKotlin
+a install -r app/build/outputs/apk/debug/app-debug.apk
+# Disposable AVD only; use fresh backup names on repeat.
+fixture pre06a8 ~/Documents/RemUX-c9e4a24/fixture.sqlite
+start; T=$D/today; shot due-phone-light
+tap 405 2200; T=$D/decks; shot tree-phone-light
+tap 675 2200; T=$D/stats; shot history-phone-light
+tap 945 2200; T=$D/search; tap 205 389; s input text Pin; sleep 1; shot pin-phone-light
+back; sleep 1; shot dismiss-phone-light; tap 130 2200
+wide; T=$D/today; pair due wide; shot return-wide-light
+phone; s am force-stop $p; s run-as $p mv files/rem files/seven06a8 && s run-as $p mv files/pre06a8 files/rem
+a emu kill
+```
+
+### Handoff
+
+Proceed screen by screen, not with a global restyle. Inspect the matching pair and record the proposed change before editing. Reuse the distinction between strong title, quiet context and one filled action; keep secondary actions outlined or text where already clear. Use existing tokens and flat grouped surfaces. Today’s 72dp rows and 24dp gaps are examples for roomy lists, not defaults for filters, forms or study. Test Decks disclosure and overflow independently with 48dp targets; check wrapping at 320dp/1.5× before adding space. Keep native feedback, scrolling, insets and the 600dp rail switch.
+
+Leave the paired Pin result and empty Stats alone: both remain clear. No inference about populated charts, provider errors, saved edits, motion or other unmatched states. Obtain matching captures and resolve uncertainty first. Dark, empty, compact and multidigit evidence comes from the approved source-identical redesign run, not a second capture here. The warm Create issue remains separate and unfixed. Full JVM, lint and final integrated comparisons remain for final review.
