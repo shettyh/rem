@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.6 (2026-12-15)
+
+## What's Changed
+* build(deps-dev): bump vite from 8.4.1 to 8.4.2 in the npm-minor-and-patch group by @dependabot[bot] in https://github.com/shettyh/rem/pull/372
+* build(deps): bump the tiptap group with 7 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/371
+* build(deps): bump the github-actions group with 2 updates by @dependabot[bot] in https://github.com/shettyh/rem/pull/369
+
+
+**Full Changelog**: https://github.com/shettyh/rem/compare/v1.5.5...v1.5.6
+
 ## 1.5.5 (2026-12-10)
 
 ## What's Changed
