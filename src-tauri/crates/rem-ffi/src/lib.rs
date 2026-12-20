@@ -1,5 +1,7 @@
-//! UniFFI Swift bindings wrapping `rem-core` and `rem-sync` for the iOS companion app.
+//! UniFFI Swift and Kotlin bindings wrapping `rem-core` and `rem-sync` for the iOS and Android companion apps.
 
+#[cfg(target_os = "android")]
+mod android_tls;
 mod credentials;
 mod stats;
 mod types;
@@ -17,8 +19,8 @@ use rem_sync::{
     build_authorize_url, connect_collection, delete_cloud_account, fetch_account_authenticated,
     generate_oauth_state, generate_pkce_pair, load_collection_credentials, prepare_poke_auth,
     sign_out, start_trial_authenticated, sync_authenticated,
-    verify_apple_transaction_authenticated, AuthClient, HttpAuthClient, StoredCredentials,
-    DEFAULT_CLOUD_SERVER_URL,
+    verify_apple_transaction_authenticated, verify_dev_token, verify_google_purchase_authenticated,
+    AuthClient, HttpAuthClient, StoredCredentials, DEFAULT_CLOUD_SERVER_URL,
 };
 
 pub use credentials::FfiCredentialStore;
@@ -35,7 +37,7 @@ pub use types::{
 
 use credentials::CredentialStoreBridge;
 
-const IOS_OAUTH_REDIRECT_URI: &str = "rem://auth/callback";
+const MOBILE_OAUTH_REDIRECT_URI: &str = "rem://auth/callback";
 
 fn advance_wall_now_ms(base_now_ms: i64, start_wall: SystemTime) -> i64 {
     let elapsed_ms = SystemTime::now()
@@ -525,8 +527,11 @@ impl RemClient {
         let client = HttpAuthClient::new(server_url)?;
         let providers = client.fetch_providers()?;
         Ok(AuthProvidersDto {
-            apple: providers.apple,
             google: providers.google,
+            apple: providers.apple,
+            dev_token: providers.dev_token,
+            subscription_required: providers.subscription_required,
+            upgrade_url: providers.upgrade_url,
         })
     }
 
@@ -540,7 +545,7 @@ impl RemClient {
         let authorize_url = build_authorize_url(
             &server_url,
             provider.into(),
-            IOS_OAUTH_REDIRECT_URI,
+            MOBILE_OAUTH_REDIRECT_URI,
             &pkce.challenge,
             &state,
         )?;
@@ -548,7 +553,7 @@ impl RemClient {
             authorize_url,
             state,
             pkce_verifier: pkce.verifier,
-            redirect_uri: IOS_OAUTH_REDIRECT_URI.to_owned(),
+            redirect_uri: MOBILE_OAUTH_REDIRECT_URI.to_owned(),
         })
     }
 
@@ -566,12 +571,39 @@ impl RemClient {
         let token_response = auth_client.exchange_code(
             &code,
             &pkce_verifier,
-            IOS_OAUTH_REDIRECT_URI,
+            MOBILE_OAUTH_REDIRECT_URI,
             &state.device_id,
         )?;
         let effective_now = advance_wall_now_ms(now_ms, start_wall);
         let credentials = StoredCredentials::from_oauth_response(token_response, effective_now)
             .with_device_id(&state.device_id);
+        let result = connect_collection(
+            &self.collection,
+            self.credentials.as_ref(),
+            &server_url,
+            &credentials,
+            effective_now,
+            reset_existing_binding,
+        )?;
+        Ok(ConnectResultDto {
+            account_id: result.account_id,
+            email: result.email,
+            provider: result.provider,
+            server_url: result.server_url,
+            enqueued_bootstrap_ops: result.enqueued_bootstrap_ops as u32,
+        })
+    }
+
+    pub fn connect_dev_token(
+        &self,
+        server_url: String,
+        token: String,
+        reset_existing_binding: bool,
+        now_ms: i64,
+    ) -> Result<ConnectResultDto, RemFfiError> {
+        let start_wall = SystemTime::now();
+        let credentials = verify_dev_token(&server_url, &token)?;
+        let effective_now = advance_wall_now_ms(now_ms, start_wall);
         let result = connect_collection(
             &self.collection,
             self.credentials.as_ref(),
@@ -706,6 +738,22 @@ impl RemClient {
             &self.collection,
             self.credentials.as_ref(),
             &signed_transaction_info,
+            now_ms,
+        )?;
+        Ok(profile.into())
+    }
+
+    pub fn verify_google_purchase(
+        &self,
+        purchase_token: String,
+        product_id: String,
+        now_ms: i64,
+    ) -> Result<AccountProfileDto, RemFfiError> {
+        let profile = verify_google_purchase_authenticated(
+            &self.collection,
+            self.credentials.as_ref(),
+            &purchase_token,
+            &product_id,
             now_ms,
         )?;
         Ok(profile.into())
@@ -2490,5 +2538,195 @@ mod tests {
             session.current_view(now + 55).unwrap().deck_name.as_deref(),
             Some("Parent::Child")
         );
+    }
+
+    #[test]
+    fn ffi_auth_providers_dev_token_and_verify_google_purchase_round_trip() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+
+        let server_thread = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut header_end = None;
+                        let mut content_len = 0usize;
+                        while let Ok(n) = stream.read(&mut chunk) {
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if header_end.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    header_end = Some(pos + 4);
+                                    let head = String::from_utf8_lossy(&buf[..pos]);
+                                    for line in head.lines().skip(1) {
+                                        if let Some((k, v)) = line.split_once(':') {
+                                            if k.eq_ignore_ascii_case("content-length") {
+                                                content_len = v.trim().parse().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end {
+                                if buf.len() >= end + content_len {
+                                    break;
+                                }
+                            }
+                        }
+                        let end = header_end.unwrap_or(buf.len());
+                        let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                        let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+                        let first_line = head.lines().next().unwrap_or("");
+                        let mut parts = first_line.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let path = parts.next().unwrap_or("");
+                        let auth = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("authorization")
+                                    .then(|| v.trim().to_owned())
+                            })
+                            .unwrap_or_default();
+
+                        let (status, resp_body) = match (method, path) {
+                            ("GET", "/v1/auth/providers") => (
+                                "200 OK",
+                                r#"{"google":true,"apple":false,"devToken":true,"subscriptionRequired":true,"upgradeUrl":"https://rem-sync.shettyh.fyi/premium"}"#
+                                    .to_owned(),
+                            ),
+                            ("GET", "/v1/account") if auth == "Bearer dev-token-1" => (
+                                "200 OK",
+                                r#"{"id":"usr_dev_1","email":null,"providers":["dev_token"],"authMethod":"dev_token","syncEnabled":true}"#
+                                    .to_owned(),
+                            ),
+                            ("GET", "/v1/account") if auth == "Bearer dev-token-2" => (
+                                "200 OK",
+                                r#"{"id":"usr_dev_2","email":null,"providers":["dev_token"],"authMethod":"dev_token","syncEnabled":true}"#
+                                    .to_owned(),
+                            ),
+                            ("POST", "/v1/billing/google/verify") if auth == "Bearer dev-token-2" => {
+                                let parsed: serde_json::Value =
+                                    serde_json::from_str(&body).unwrap_or_default();
+                                if parsed["purchaseToken"] == "gp-valid-token"
+                                    && parsed["productId"] == "rem_premium_yearly"
+                                {
+                                    (
+                                        "200 OK",
+                                        r#"{"id":"usr_dev_2","email":"android@example.com","providers":["google"],"authMethod":"jwt","syncEnabled":true,"entitlement":{"state":"active","syncEnabled":true,"provider":"google_play","plan":"yearly","expiresAt":1800000000000,"cancelAtPeriodEnd":false,"canStartTrial":false,"trialDays":30,"priceDisplay":"$5/year","canSubscribePolar":false,"canManageBilling":false}}"#
+                                            .to_owned(),
+                                    )
+                                } else {
+                                    (
+                                        "403 Forbidden",
+                                        r#"{"error":"purchase_revoked","message":"Purchase was refunded."}"#
+                                            .to_owned(),
+                                    )
+                                }
+                            }
+                            _ => (
+                                "401 Unauthorized",
+                                r#"{"error":"unauthorized"}"#.to_owned(),
+                            ),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let (_dir, client) = open_test_client();
+        let now = 1_765_000_000_000_i64;
+
+        // 1. fetch_auth_providers exposes dev_token, subscription_required, upgrade_url
+        let providers = client.fetch_auth_providers(base_url.clone()).unwrap();
+        assert!(providers.google);
+        assert!(!providers.apple);
+        assert!(providers.dev_token);
+        assert!(providers.subscription_required);
+        assert_eq!(
+            providers.upgrade_url.as_deref(),
+            Some("https://rem-sync.shettyh.fyi/premium")
+        );
+
+        // 2. connect_dev_token binds account and stores credentials
+        let connected = client
+            .connect_dev_token(base_url.clone(), "dev-token-1".into(), false, now)
+            .unwrap();
+        assert_eq!(connected.account_id, "usr_dev_1");
+        assert_eq!(connected.provider, "dev_token");
+        let status = client.sync_status().unwrap();
+        assert!(status.signed_in);
+        assert_eq!(status.account_id.as_deref(), Some("usr_dev_1"));
+
+        // 3. Switching dev token account without reset_existing_binding yields AccountMismatch
+        assert!(matches!(
+            client.connect_dev_token(base_url.clone(), "dev-token-2".into(), false, now + 10),
+            Err(RemFfiError::AccountMismatch {
+                bound_account_id,
+                incoming_account_id,
+                ..
+            }) if bound_account_id == "usr_dev_1" && incoming_account_id == "usr_dev_2"
+        ));
+
+        // 4. Switching with reset_existing_binding = true succeeds
+        let switched = client
+            .connect_dev_token(base_url.clone(), "dev-token-2".into(), true, now + 20)
+            .unwrap();
+        assert_eq!(switched.account_id, "usr_dev_2");
+
+        // 5. verify_google_purchase succeeds and maps AccountProfileDto
+        let profile = client
+            .verify_google_purchase(
+                "gp-valid-token".into(),
+                "rem_premium_yearly".into(),
+                now + 30,
+            )
+            .unwrap();
+        assert_eq!(profile.id, "usr_dev_2");
+        assert!(profile.sync_enabled);
+        let ent = profile.entitlement.expect("entitlement present");
+        assert_eq!(ent.state, EntitlementStateDto::Active);
+        assert_eq!(ent.provider.as_deref(), Some("google_play"));
+
+        // 6. verify_google_purchase maps 403 purchase_revoked to RemFfiError::Sync with code preserved
+        assert!(matches!(
+            client.verify_google_purchase(
+                "gp-revoked".into(),
+                "rem_premium_yearly".into(),
+                now + 40,
+            ),
+            Err(RemFfiError::Sync { message })
+                if message.contains("HTTP 403") && message.contains("purchase_revoked")
+        ));
+
+        stop.store(true, Ordering::Relaxed);
+        server_thread.join().unwrap();
     }
 }

@@ -1,0 +1,13 @@
+# Kotlin-only UniFFI 0.33 config to avoid collision between
+# `RemFfiError.*.message` fields and `kotlin.Throwable.message`.
+[crates.rem_ffi.bindings.kotlin.rename]
+"RemFfiError.Storage.message" = "detail"
+"RemFfiError.InvalidInput.message" = "detail"
+"RemFfiError.NotFound.message" = "detail"
+"RemFfiError.Conflict.message" = "detail"
+"RemFfiError.NotConfigured.message" = "detail"
+"RemFfiError.NotAuthenticated.message" = "detail"
+"RemFfiError.SubscriptionRequired.message" = "detail"
+"RemFfiError.Network.message" = "detail"
+"RemFfiError.CredentialStore.message" = "detail"
+"RemFfiError.Sync.message" = "detail"

@@ -1579,7 +1579,7 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     })
   })
 
-  it('serves Privacy Policy (/privacy), Terms of Use (/terms), and Support (/support) pages for App Store compliance', async () => {
+  it('serves Privacy Policy (/privacy), Terms of Use (/terms), and Support (/support) pages for App Store & Google Play compliance', async () => {
     const appleEnv = makeAppleEnv(pki)
 
     const privacy = await callWorker('https://sync.example.com/privacy', undefined, appleEnv)
@@ -1588,8 +1588,9 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     const privacyHtml = await privacy.text()
     expect(privacyHtml).toContain('Privacy Policy')
     expect(privacyHtml).toContain('Cloud Sync &rarr; Account &rarr; Delete cloud account')
+    expect(privacyHtml).toContain('Android')
+    expect(privacyHtml).toContain('https://rem-sync.shettyh.fyi/premium')
     expect(privacyHtml).toContain('mailto:manjunathshetty@live.com')
-    expect(privacyHtml).not.toContain('/premium')
     expect(privacyHtml).not.toContain('/cloud')
     expect(privacyHtml).not.toMatch(/polar/i)
 
@@ -1599,8 +1600,9 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     const termsHtml = await terms.text()
     expect(termsHtml).toContain('Terms of Use')
     expect(termsHtml).toContain('stdeula')
+    expect(termsHtml).toContain('Google Play')
+    expect(termsHtml).toContain('https://rem-sync.shettyh.fyi/premium')
     expect(termsHtml).toContain('mailto:manjunathshetty@live.com')
-    expect(termsHtml).not.toContain('/premium')
     expect(termsHtml).not.toContain('/cloud')
     expect(termsHtml).not.toMatch(/polar/i)
 
@@ -1611,8 +1613,9 @@ describe('Apple StoreKit 2 JWS verification & App Store Server Notifications v2'
     expect(supportHtml).toContain('Support')
     expect(supportHtml).toContain('mailto:manjunathshetty@live.com')
     expect(supportHtml).toContain('Restore purchases')
+    expect(supportHtml).toContain('Google Play')
     expect(supportHtml).toContain('Delete cloud account')
-    expect(supportHtml).not.toContain('/premium')
+    expect(supportHtml).toContain('https://rem-sync.shettyh.fyi/premium')
     expect(supportHtml).not.toContain('/cloud')
     expect(supportHtml).not.toMatch(/polar/i)
   })

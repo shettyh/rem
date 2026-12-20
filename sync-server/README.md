@@ -9,8 +9,8 @@ Each authenticated user is physically isolated in their own SQLite-backed Durabl
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Liveness check |
-| `GET /premium`, `GET /cloud` | rem Premium overview & logged-in web portal (trial activation & billing) |
-| `GET /privacy`, `GET /terms`, `GET /support` | Privacy Policy, Terms of Use & Support pages (App Store Connect & iOS subscription sheet) |
+| `GET /premium`, `GET /cloud` | rem Premium overview & logged-in web portal (trial activation, billing & web cloud account deletion) |
+| `GET /privacy`, `GET /terms`, `GET /support` | Privacy Policy, Terms of Use & Support pages (App Store Connect, Google Play Console & in-app sheets) |
 | `GET /v1/auth/providers` | Reports enabled sign-in providers (`google`, `apple`, `devToken`) |
 | `GET /v1/auth/:provider/start` | Starts Google or Apple OAuth + PKCE login (`127.0.0.1` loopback, `rem://auth/callback`, or same-origin `/premium` & `/cloud`) |
 | `GET\|POST /v1/auth/:provider/callback` | Verifies OIDC ID token (JWKS), upserts D1 account, issues one-time PKCE code |
@@ -26,6 +26,8 @@ Each authenticated user is physically isolated in their own SQLite-backed Durabl
 | `POST /v1/webhooks/polar` | Receives Polar subscription webhooks (Standard Webhooks HMAC-SHA256 verified + idempotent via `billing_events`) |
 | `POST /v1/billing/apple/verify` | Verifies StoreKit 2 `signedTransactionInfo` JWS against Apple Root CA - G3 and activates `provider='apple'` entitlement |
 | `POST /v1/webhooks/apple` | Receives App Store Server Notifications v2 (`signedPayload` JWS verified + idempotent via `billing_events`) |
+| `POST /v1/billing/google/verify` | Verifies Google Play Billing `purchaseToken` + `productId` via `purchases.subscriptionsv2.get`, acknowledges pending purchases via v1 `:acknowledge`, and activates `provider='google_play'` entitlement |
+| `POST /v1/webhooks/google-rtdn` | Receives Google Play Real-Time Developer Notifications via Pub/Sub push (OIDC JWT verified with pinned `iss`/`aud`/`email_verified`/`email` + idempotent via `billing_events`) |
 | `GET /v1/sync/ws` | Upgrades to a Hibernatable WebSocket (`X-Rem-Device-Id` required) on `UserSyncDO` for real-time `{ type: "poke", latestSeq }` notifications to other devices (auto-responds `ping` → `pong` without waking the DO) |
 | `GET /v1/bootstrap` | Streams the user's latest gzipped compacted snapshot from R2 (`Content-Encoding: gzip`, `X-Rem-Snapshot-Seq`; returns `404 no_snapshot` if none exists yet) |
 | `POST /v1/sync` | Push local outbox ops (supports optional `Content-Encoding: gzip`) and pull remote ops after `sinceSeq` (returns `bootstrapRequired: true` + `snapshotSeq` when `sinceSeq` predates the pruned op tail) |
@@ -100,6 +102,13 @@ npx wrangler secret put POLAR_WEBHOOK_SECRET # Polar Standard Webhooks endpoint 
 #                                          # with "Sandbox"; during Apple App Review (which tests production binaries
 #                                          # against Sandbox), temporarily allow "Production,Sandbox" only as needed
 #                                          # rather than leaving Sandbox enabled permanently in production.
+# Optional: Google Play Billing Library v7 & RTDN ($4.99/year on Android)
+# Set in wrangler.toml [vars] or as secrets:
+#   GOOGLE_PLAY_PACKAGE_NAME=com.shettyh.rem
+#   GOOGLE_PLAY_PRODUCT_ID=rem_premium_yearly
+#   GOOGLE_RTDN_AUDIENCE=https://rem-sync.shettyh.fyi/v1/webhooks/google-rtdn
+#   GOOGLE_RTDN_SERVICE_ACCOUNT_EMAIL=play-rtdn-pusher@<gcp-project>.iam.gserviceaccount.com
+npx wrangler secret put GOOGLE_PLAY_SERVICE_ACCOUNT_JSON # GCP service account JSON with Android Publisher API access
 npm run deploy
 ```
 
@@ -113,6 +122,6 @@ npm run deploy
   ```
 - **Op pruning (`ENABLE_OP_PRUNING`):** Controlled by `[vars]` in `wrangler.toml` (`ENABLE_OP_PRUNING = "true"`; unset behaves as `"false"`). When enabled, compaction deletes ops with `seq <= min(snapshotSeq, latestSeq - RETAIN_TAIL_OPS)` that are also older than `RETAIN_TAIL_DAYS` (defaults: `RETAIN_TAIL_OPS = 2000`, `RETAIN_TAIL_DAYS = 30`) and advances `min_retained_seq`. Under DO SQLite storage pressure (>80% of `MAX_DO_STORAGE_BYTES` during compaction, or when an incoming push would exceed `MAX_DO_STORAGE_BYTES`), already-compacted ops (`seq <= snapshotSeq`) are reclaimed oldest-first down to 50% headroom even if newer than `RETAIN_TAIL_DAYS` so accounts never deadlock on `413 storage_quota_exceeded`. Devices whose `sinceSeq < min_retained_seq` receive `bootstrapRequired: true` from `POST /v1/sync` and catch up via `GET /v1/bootstrap`.
 - **Grace-period R2 orphan asset GC:** At the end of each compaction run, `UserSyncDO` unions asset hashes referenced by the compacted snapshot with any uncompacted tail ops (`seq > snapshotSeq`). Assets uploaded more than `ASSET_GC_GRACE_DAYS` ago (default `30` days) that are no longer referenced are batch-deleted from R2 and subtracted from `asset_usage`.
-- **Daily auth/table cleanup:** `wrangler.toml` registers a daily cron trigger (`0 3 * * *`) invoking `scheduled()`, which purges expired `oauth_codes`, `oauth_states`, `consumed_apple_tokens`, `rate_limits`, old `billing_events` deduplication rows (Polar > 24h, Apple > 9d), expired refresh tokens, and revoked refresh tokens past retention in bounded batches (preserving recent revocations for token-family reuse detection), and retries any incomplete `pending_account_deletions` entries with exponential backoff.
+- **Daily auth/table cleanup:** `wrangler.toml` registers a daily cron trigger (`0 3 * * *`) invoking `scheduled()`, which purges expired `oauth_codes`, `oauth_states`, `consumed_apple_tokens`, `rate_limits`, old `billing_events` deduplication rows (Polar > 24h, Apple > 9d, Google Play > 9d), expired refresh tokens, and revoked refresh tokens past retention in bounded batches (preserving recent revocations for token-family reuse detection), and retries any incomplete `pending_account_deletions` entries (including Polar and Google Play subscription cancellation) with exponential backoff.
 - **Keeping `wrangler.local.toml` in sync:** If you deploy with a gitignored `wrangler.local.toml` override, keep `[triggers]` (`crons = ["0 3 * * *"]`), `[vars]` (`ENABLE_OP_PRUNING`, `COMPACT_AFTER_OPS`, `RETAIN_TAIL_OPS`, `RETAIN_TAIL_DAYS`, `ASSET_GC_GRACE_DAYS`, `MAX_ASSET_BYTES`, `MAX_USER_QUOTA_BYTES`), and `workers_dev = false` / `preview_urls = false` aligned with `wrangler.toml` so scheduled cleanup, op pruning, and custom-domain isolation stay active in production.
 - **Automated deploys (`.github/workflows/sync-server-deploy.yml`):** Pushes to `main` touching `sync-server/` (or manual `workflow_dispatch`) run typecheck + `@cloudflare/vitest-plugin`, apply remote D1 migrations, and deploy the Worker when `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_D1_DATABASE_ID` secrets are configured (and optionally smoke-check `vars.SYNC_SERVER_HEALTH_URL`). Forks without those secrets skip deploy cleanly.

@@ -1,0 +1,482 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared cross-platform Markdown, Cloze, Furigana, LaTeX Math, Media, and Image Occlusion v1 rendering parity fixtures across Desktop, iOS, Rust rem-core, and Android.",
+  "sampleHashes": {
+    "imageA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "imageB": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "audioA": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "cases": [
+    {
+      "id": "blocks-headings-paragraph-divider",
+      "category": "blocks",
+      "description": "ATX headings (H1-H3), plain paragraph, and horizontal rule divider.",
+      "markdown": "# Main Heading\n\n## Section Heading\n\n### Subsection\n\nPlain body paragraph with normal text.\n\n---",
+      "expected": {
+        "blockKinds": ["heading", "heading", "heading", "paragraph", "divider"],
+        "blocks": [
+          { "kind": "heading", "level": 1, "text": "Main Heading" },
+          { "kind": "heading", "level": 2, "text": "Section Heading" },
+          { "kind": "heading", "level": 3, "text": "Subsection" },
+          { "kind": "paragraph", "text": "Plain body paragraph with normal text." },
+          { "kind": "divider" }
+        ]
+      }
+    },
+    {
+      "id": "blocks-blockquote-and-lists",
+      "category": "blocks",
+      "description": "Multi-line blockquote, unordered bullet list (-, *, +), and ordered list.",
+      "markdown": "> First quoted line\n> Second quoted line\n\n- Alpha\n* Beta\n+ Gamma\n\n1. Step one\n2. Step two\n3. Step three",
+      "expected": {
+        "blockKinds": ["blockquote", "bulletList", "orderedList"],
+        "blocks": [
+          { "kind": "blockquote", "text": "First quoted line\nSecond quoted line" },
+          { "kind": "bulletList", "items": ["Alpha", "Beta", "Gamma"] },
+          { "kind": "orderedList", "items": ["Step one", "Step two", "Step three"] }
+        ]
+      }
+    },
+    {
+      "id": "blocks-fenced-code-protects-syntax",
+      "category": "blocks",
+      "description": "Fenced code block preserves cloze, furigana, and math syntax literally without transformation.",
+      "markdown": "```rust\nlet cloze = \"{{c1::not_a_cloze}}\";\nlet ruby = \"{漢字|not_ruby}\";\nlet math = \"$E=mc^2$\";\n```",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "blockKinds": ["codeBlock"],
+        "blocks": [
+          {
+            "kind": "codeBlock",
+            "language": "rust",
+            "code": "let cloze = \"{{c1::not_a_cloze}}\";\nlet ruby = \"{漢字|not_ruby}\";\nlet math = \"$E=mc^2$\";"
+          }
+        ],
+        "clozeIndices": []
+      }
+    },
+    {
+      "id": "blocks-gfm-table-escaped-pipe",
+      "category": "blocks",
+      "description": "GFM pipe table with column alignments and escaped pipe inside a cell.",
+      "markdown": "| Symbol | Meaning | Notes |\n| :--- | :---: | ---: |\n| `O(1)` | Constant | Hash lookup |\n| `a \\| b` | Bitwise OR | Binary op |",
+      "expected": {
+        "blockKinds": ["table"],
+        "blocks": [
+          {
+            "kind": "table",
+            "headers": ["Symbol", "Meaning", "Notes"],
+            "rows": [
+              ["`O(1)`", "Constant", "Hash lookup"],
+              ["`a | b`", "Bitwise OR", "Binary op"]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "inline-rich-spans",
+      "category": "inline",
+      "description": "Paragraph containing bold, italic, bold-italic, strikethrough, inline code, and external link.",
+      "markdown": "Use **bold**, *italic*, ***both***, ~~old~~, `code()`, and [docs](https://example.com/rem).",
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "inlineSpans": [
+          { "kind": "text", "text": "Use " },
+          { "kind": "bold", "text": "bold" },
+          { "kind": "text", "text": ", " },
+          { "kind": "italic", "text": "italic" },
+          { "kind": "text", "text": ", " },
+          { "kind": "boldItalic", "text": "both" },
+          { "kind": "text", "text": ", " },
+          { "kind": "strikethrough", "text": "old" },
+          { "kind": "text", "text": ", " },
+          { "kind": "code", "text": "code()" },
+          { "kind": "text", "text": ", and " },
+          { "kind": "link", "text": "docs", "url": "https://example.com/rem" },
+          { "kind": "text", "text": "." }
+        ]
+      }
+    },
+    {
+      "id": "inline-code-protects-cloze-ruby-math",
+      "category": "inline",
+      "description": "Inline code spans prevent cloze, furigana, and math parsing inside backticks.",
+      "markdown": "Literal `{{c1::raw}}`, `{東京|とうきょう}`, and `$x^2$` stay untouched.",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [],
+        "rubyTokens": [],
+        "inlineSpans": [
+          { "kind": "text", "text": "Literal " },
+          { "kind": "code", "text": "{{c1::raw}}" },
+          { "kind": "text", "text": ", " },
+          { "kind": "code", "text": "{東京|とうきょう}" },
+          { "kind": "text", "text": ", and " },
+          { "kind": "code", "text": "$x^2$" },
+          { "kind": "text", "text": " stay untouched." }
+        ]
+      }
+    },
+    {
+      "id": "cloze-basic-unrevealed",
+      "category": "cloze",
+      "description": "Active cloze c1 renders as blank pill while inactive c2 renders as plain answer text.",
+      "markdown": "The {{c1::mitochondria}} is the powerhouse of the {{c2::cell}}.",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [1, 2],
+        "inlineSpans": [
+          { "kind": "text", "text": "The " },
+          { "kind": "clozeBlank", "index": 1, "placeholder": "[…]" },
+          { "kind": "text", "text": " is the powerhouse of the cell." }
+        ],
+        "plainTextPreview": "The mitochondria is the powerhouse of the cell."
+      }
+    },
+    {
+      "id": "cloze-hint-unrevealed",
+      "category": "cloze",
+      "description": "Active cloze with hint displays the hint text inside the blank pill when unrevealed.",
+      "markdown": "Water boils at {{c1::100°C::temperature}} at sea level.",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [1],
+        "inlineSpans": [
+          { "kind": "text", "text": "Water boils at " },
+          { "kind": "clozeBlank", "index": 1, "hint": "temperature", "placeholder": "[temperature]" },
+          { "kind": "text", "text": " at sea level." }
+        ]
+      }
+    },
+    {
+      "id": "cloze-revealed-nested-latex-braces",
+      "category": "cloze",
+      "description": "Cloze containing nested LaTeX braces parses cleanly and reveals active answer with inline math.",
+      "markdown": "Quadratic formula: {{c1::$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$::formula}}",
+      "clozeIndex": 1,
+      "isRevealed": true,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [1],
+        "inlineSpans": [
+          { "kind": "text", "text": "Quadratic formula: " },
+          {
+            "kind": "clozeReveal",
+            "index": 1,
+            "text": "$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$",
+            "containsInlineMath": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "cloze-multiple-same-index-and-uppercase",
+      "category": "cloze",
+      "description": "Multiple spans sharing the same index (including uppercase C) all blank together.",
+      "markdown": "{{c1::Adenine}} pairs with {{C1::Thymine}}, while {{c2::Cytosine}} pairs with {{c2::Guanine}}.",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [1, 2],
+        "inlineSpans": [
+          { "kind": "clozeBlank", "index": 1, "placeholder": "[…]" },
+          { "kind": "text", "text": " pairs with " },
+          { "kind": "clozeBlank", "index": 1, "placeholder": "[…]" },
+          { "kind": "text", "text": ", while Cytosine pairs with Guanine." }
+        ]
+      }
+    },
+    {
+      "id": "furigana-japanese-sentence",
+      "category": "furigana",
+      "description": "Multiple {base|reading} Japanese furigana pairs inside a sentence.",
+      "markdown": "{日本語|にほんご}を{勉強|べんきょう}しています。",
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "rubyTokens": [
+          { "base": "日本語", "reading": "にほんご" },
+          { "base": "を", "reading": null },
+          { "base": "勉強", "reading": "べんきょう" },
+          { "base": "しています。", "reading": null }
+        ],
+        "plainTextPreview": "日本語を勉強しています。"
+      }
+    },
+    {
+      "id": "furigana-invalid-syntax-preserved",
+      "category": "furigana",
+      "description": "Malformed ruby braces (empty reading, empty base, multiple pipes, nested braces) remain literal text.",
+      "markdown": "Keep {empty|} and {|reading} and {a|b|c} and {{nested|x}} literal.",
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "rubyTokens": [
+          { "base": "Keep {empty|} and {|reading} and {a|b|c} and {{nested|x}} literal.", "reading": null }
+        ]
+      }
+    },
+    {
+      "id": "furigana-inside-cloze-revealed",
+      "category": "furigana",
+      "description": "Furigana nested inside an active revealed cloze span parses and displays ruby reading.",
+      "markdown": "今日は{{c1::{東京|とうきょう}::city}}へ行きます。",
+      "clozeIndex": 1,
+      "isRevealed": true,
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "clozeIndices": [1],
+        "rubyTokens": [
+          { "base": "東京", "reading": "とうきょう" }
+        ],
+        "plainTextPreview": "今日は東京へ行きます。"
+      }
+    },
+    {
+      "id": "math-inline-dollar-and-anki-delimiters",
+      "category": "math",
+      "description": "Inline $...$ and Anki \\(...\\) math delimiters normalize and render inline.",
+      "markdown": "Euler's identity $e^{i\\pi} + 1 = 0$ and Anki style \\(\\alpha + \\beta = \\gamma\\).",
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "inlineSpans": [
+          { "kind": "text", "text": "Euler's identity " },
+          { "kind": "inlineMath", "latex": "e^{i\\pi} + 1 = 0" },
+          { "kind": "text", "text": " and Anki style " },
+          { "kind": "inlineMath", "latex": "\\alpha + \\beta = \\gamma" },
+          { "kind": "text", "text": "." }
+        ]
+      }
+    },
+    {
+      "id": "math-display-blocks-dollar-and-anki",
+      "category": "math",
+      "description": "Standalone multi-line $$...$$ and Anki \\[...\\] display math blocks.",
+      "markdown": "$$\n\\int_0^\\infty e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n\n\\[\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}\\]",
+      "expected": {
+        "blockKinds": ["mathBlock", "mathBlock"],
+        "blocks": [
+          { "kind": "mathBlock", "latex": "\\int_0^\\infty e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}" },
+          { "kind": "mathBlock", "latex": "\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}" }
+        ]
+      }
+    },
+    {
+      "id": "math-double-dollar-inline-text",
+      "category": "math",
+      "description": "$$E=mc^2$$ followed by trailing text on the same line stays a paragraph with inline math and never swallows subsequent lines.",
+      "markdown": "$$E=mc^2$$ inline text\n\nFollowing paragraph.",
+      "expected": {
+        "blockKinds": ["paragraph", "paragraph"],
+        "blocks": [
+          { "kind": "paragraph", "text": "$$E=mc^2$$ inline text" },
+          { "kind": "paragraph", "text": "Following paragraph." }
+        ],
+        "inlineSpans": [
+          { "kind": "inlineMath", "latex": "E=mc^2" },
+          { "kind": "text", "text": " inline text" }
+        ]
+      }
+    },
+    {
+      "id": "math-currency-dollars-not-math",
+      "category": "math",
+      "description": "Currency amounts like $5, $10, and $5-$10 are left as plain text, not parsed as math.",
+      "markdown": "The ticket costs $5 and snacks cost $10 (or $5-$10 total).",
+      "expected": {
+        "blockKinds": ["paragraph"],
+        "inlineSpans": [
+          { "kind": "text", "text": "The ticket costs $5 and snacks cost $10 (or $5-$10 total)." }
+        ]
+      }
+    },
+    {
+      "id": "audio-standalone-with-prefix",
+      "category": "audio",
+      "description": "Standalone [Audio: label](asset:<64-hex>) parses as an audio block with optional 'Audio:' prefix stripped.",
+      "markdown": "[Audio: Pronunciation](asset:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)",
+      "expected": {
+        "blockKinds": ["audio"],
+        "blocks": [
+          {
+            "kind": "audio",
+            "label": "Pronunciation",
+            "assetHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        ]
+      }
+    },
+    {
+      "id": "audio-standalone-custom-label",
+      "category": "audio",
+      "description": "Any standalone [label](asset:<64-hex>) without 'Audio:' prefix also parses as an audio link.",
+      "markdown": "[Listen to clip](asset:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)",
+      "expected": {
+        "blockKinds": ["audio"],
+        "blocks": [
+          {
+            "kind": "audio",
+            "label": "Listen to clip",
+            "assetHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        ]
+      }
+    },
+    {
+      "id": "audio-inline-inside-paragraph",
+      "category": "audio",
+      "description": "Inline [label](asset:<64-hex>) embedded inside a paragraph preserves surrounding text and audio target.",
+      "markdown": "Listen carefully: [Audio: Example sentence](asset:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef) then repeat.",
+      "expected": {
+        "blockKinds": ["paragraph", "audio", "paragraph"],
+        "blocks": [
+          { "kind": "paragraph", "text": "Listen carefully:" },
+          {
+            "kind": "audio",
+            "label": "Example sentence",
+            "assetHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          { "kind": "paragraph", "text": "then repeat." }
+        ]
+      }
+    },
+    {
+      "id": "image-alignment-fragments",
+      "category": "image",
+      "description": "Content-addressed images support default center alignment and explicit #left, #center, and #right fragments.",
+      "markdown": "![Default center](asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\n\n![Left aligned](asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#left)\n\n![Explicit center](asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#center)\n\n![Right aligned](asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#right)",
+      "expected": {
+        "blockKinds": ["image", "image", "image", "image"],
+        "blocks": [
+          {
+            "kind": "image",
+            "alt": "Default center",
+            "assetHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "align": "center"
+          },
+          {
+            "kind": "image",
+            "alt": "Left aligned",
+            "assetHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "align": "left"
+          },
+          {
+            "kind": "image",
+            "alt": "Explicit center",
+            "assetHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "align": "center"
+          },
+          {
+            "kind": "image",
+            "alt": "Right aligned",
+            "assetHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "align": "right"
+          }
+        ]
+      }
+    },
+    {
+      "id": "occlusion-v1-hide-all-shared-id-group",
+      "category": "occlusion",
+      "description": "rem-occlusion v1 block in hide-all mode with multi-shape grouping via shared 1-based id (rect + ellipse sharing id 1).",
+      "markdown": "Identify the highlighted chambers:\n\n```rem-occlusion\n{\"v\":1,\"image\":\"asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"hide-all\",\"alt\":\"Heart anatomy\",\"masks\":[{\"id\":1,\"type\":\"rect\",\"x\":0.125,\"y\":0.25,\"w\":0.3,\"h\":0.15,\"label\":\"Left atrium\"},{\"id\":1,\"type\":\"ellipse\",\"x\":0.15,\"y\":0.42,\"w\":0.22,\"h\":0.14},{\"id\":2,\"type\":\"rect\",\"x\":0.55,\"y\":0.3,\"w\":0.28,\"h\":0.2,\"label\":\"Right ventricle\"}]}\n```",
+      "clozeIndex": 1,
+      "isRevealed": false,
+      "expected": {
+        "valid": true,
+        "blockKinds": ["paragraph", "imageOcclusion"],
+        "blocks": [
+          { "kind": "paragraph", "text": "Identify the highlighted chambers:" },
+          {
+            "kind": "imageOcclusion",
+            "v": 1,
+            "image": "asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "mode": "hide-all",
+            "alt": "Heart anatomy",
+            "masks": [
+              { "id": 1, "type": "rect", "x": 0.125, "y": 0.25, "w": 0.3, "h": 0.15, "label": "Left atrium" },
+              { "id": 1, "type": "ellipse", "x": 0.15, "y": 0.42, "w": 0.22, "h": 0.14 },
+              { "id": 2, "type": "rect", "x": 0.55, "y": 0.3, "w": 0.28, "h": 0.2, "label": "Right ventricle" }
+            ],
+            "activeMaskIds": [1],
+            "hiddenMaskIdsWhenUnrevealed": [1, 2],
+            "hiddenMaskIdsWhenRevealed": [2]
+          }
+        ]
+      }
+    },
+    {
+      "id": "occlusion-v1-hide-one",
+      "category": "occlusion",
+      "description": "rem-occlusion v1 block in hide-one mode hides only the active id when unrevealed and reveals all when revealed.",
+      "markdown": "```rem-occlusion\n{\"v\":1,\"image\":\"asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"hide-one\",\"masks\":[{\"id\":1,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2},{\"id\":2,\"type\":\"ellipse\",\"x\":0.6,\"y\":0.5,\"w\":0.25,\"h\":0.25}]}\n```",
+      "clozeIndex": 2,
+      "isRevealed": false,
+      "expected": {
+        "valid": true,
+        "blockKinds": ["imageOcclusion"],
+        "blocks": [
+          {
+            "kind": "imageOcclusion",
+            "v": 1,
+            "image": "asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "mode": "hide-one",
+            "alt": null,
+            "masks": [
+              { "id": 1, "type": "rect", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2 },
+              { "id": 2, "type": "ellipse", "x": 0.6, "y": 0.5, "w": 0.25, "h": 0.25 }
+            ],
+            "activeMaskIds": [2],
+            "hiddenMaskIdsWhenUnrevealed": [2],
+            "hiddenMaskIdsWhenRevealed": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "occlusion-v1-sanitizes-invalid-masks",
+      "category": "occlusion",
+      "description": "Parser drops masks with id=0 or extent < MIN_MASK_EXTENT (0.002), defaults unknown type/mode, and preserves valid masks.",
+      "markdown": "```rem-occlusion\n{\"v\":1,\"image\":\"asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"unknown-mode\",\"masks\":[{\"id\":0,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2},{\"id\":1,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.001,\"h\":0.2},{\"id\":2,\"type\":\"polygon\",\"x\":0.25,\"y\":0.25,\"w\":0.2,\"h\":0.2}]}\n```",
+      "expected": {
+        "valid": true,
+        "blockKinds": ["imageOcclusion"],
+        "blocks": [
+          {
+            "kind": "imageOcclusion",
+            "v": 1,
+            "image": "asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "mode": "hide-all",
+            "alt": null,
+            "masks": [
+              { "id": 2, "type": "rect", "x": 0.25, "y": 0.25, "w": 0.2, "h": 0.2 }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "occlusion-unsupported-version-fallback",
+      "category": "occlusion",
+      "description": "rem-occlusion block with unsupported v != 1 fails occlusion parsing and falls back to a normal codeBlock.",
+      "markdown": "```rem-occlusion\n{\"v\":2,\"image\":\"asset:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"mode\":\"hide-all\",\"masks\":[{\"id\":1,\"type\":\"rect\",\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}]}\n```",
+      "expected": {
+        "valid": false,
+        "blockKinds": ["codeBlock"],
+        "blocks": [
+          {
+            "kind": "codeBlock",
+            "language": "rem-occlusion"
+          }
+        ]
+      }
+    }
+  ]
+}

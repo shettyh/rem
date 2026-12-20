@@ -18,7 +18,7 @@ use crate::error::SyncError;
 use crate::protocol::{
     AccountProfile, AppleNativeAuthRequest, AuthProviders, AuthTokenResponse, LogoutRequest,
     OAuthProvider, PolarCheckoutResponse, PolarPortalResponse, TokenExchangeRequest,
-    TokenRefreshRequest, VerifyAppleTransactionRequest,
+    TokenRefreshRequest, VerifyAppleTransactionRequest, VerifyGooglePurchaseRequest,
 };
 use crate::session::WallClockAnchor;
 
@@ -30,7 +30,7 @@ const MAX_CALLBACK_HEADER_DRAIN_BYTES: usize = 16 * 1024;
 const MAX_CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 
-pub trait AuthClient {
+pub trait AuthClient: Send + Sync {
     fn fetch_providers(&self) -> Result<AuthProviders, SyncError>;
     fn exchange_code(
         &self,
@@ -61,6 +61,12 @@ pub trait AuthClient {
         &self,
         bearer_token: &str,
         signed_transaction_info: &str,
+    ) -> Result<AccountProfile, SyncError>;
+    fn verify_google_purchase(
+        &self,
+        access_token: &str,
+        purchase_token: &str,
+        product_id: &str,
     ) -> Result<AccountProfile, SyncError>;
     fn delete_account(&self, bearer_token: &str) -> Result<(), SyncError>;
 }
@@ -289,6 +295,28 @@ impl AuthClient for HttpAuthClient {
             .send()
             .map_err(|err| SyncError::Transport(err.to_string()))?;
         let response = check_auth_status("/v1/billing/apple/verify", response)?;
+        response
+            .json::<AccountProfile>()
+            .map_err(|err| SyncError::InvalidResponse(err.to_string()))
+    }
+
+    fn verify_google_purchase(
+        &self,
+        access_token: &str,
+        purchase_token: &str,
+        product_id: &str,
+    ) -> Result<AccountProfile, SyncError> {
+        let response = self
+            .client
+            .post(self.endpoint("/v1/billing/google/verify"))
+            .header(AUTHORIZATION, format!("Bearer {}", access_token.trim()))
+            .json(&VerifyGooglePurchaseRequest {
+                purchase_token: purchase_token.to_owned(),
+                product_id: product_id.to_owned(),
+            })
+            .send()
+            .map_err(|err| SyncError::Transport(err.to_string()))?;
+        let response = check_auth_status("/v1/billing/google/verify", response)?;
         response
             .json::<AccountProfile>()
             .map_err(|err| SyncError::InvalidResponse(err.to_string()))

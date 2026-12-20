@@ -16,3 +16,14 @@ ios/Frameworks/
 ios/RemApp/Generated/
 ios/build/
 **/xcuserdata/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/local.properties
+android/core-ffi/src/main/jniLibs/
+android/core-ffi/src/main/generated/
+*.jks
+*.keystore
+keystore.properties

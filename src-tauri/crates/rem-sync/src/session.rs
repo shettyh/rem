@@ -751,6 +751,42 @@ pub fn verify_apple_transaction_with_client(
     })
 }
 
+/// Verify a Google Play subscription purchase (`POST /v1/billing/google/verify`), automatically refreshing expired OAuth JWTs.
+pub fn verify_google_purchase_authenticated(
+    collection: &Collection,
+    store: &dyn CredentialStore,
+    purchase_token: &str,
+    product_id: &str,
+    now_ms: i64,
+) -> Result<AccountProfile, SyncError> {
+    let state = collection.sync_state()?;
+    let server_url = state
+        .server_url
+        .ok_or_else(|| SyncError::NotConfigured("server_url is not set".into()))?;
+    let auth_client = HttpAuthClient::new(&server_url)?;
+    verify_google_purchase_with_client(
+        collection,
+        store,
+        &auth_client,
+        purchase_token,
+        product_id,
+        now_ms,
+    )
+}
+
+pub fn verify_google_purchase_with_client(
+    collection: &Collection,
+    store: &dyn CredentialStore,
+    auth_client: &dyn AuthClient,
+    purchase_token: &str,
+    product_id: &str,
+    now_ms: i64,
+) -> Result<AccountProfile, SyncError> {
+    with_authed_token(collection, store, auth_client, now_ms, |token| {
+        auth_client.verify_google_purchase(token, purchase_token, product_id)
+    })
+}
+
 fn with_authed_token<T, F>(
     collection: &Collection,
     store: &dyn CredentialStore,

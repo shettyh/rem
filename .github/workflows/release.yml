@@ -3,8 +3,9 @@ name: Release
 # Normal merges update a Release Please PR. Merging that PR creates a draft
 # release, builds every installer (with the `rem` CLI bundled inside), generates
 # the signed Tauri updater manifest (`latest.json`), publishes the release,
-# updates the `shettyh/homebrew-tap` Cask, and uploads the iOS companion build
-# to TestFlight.
+# updates the `shettyh/homebrew-tap` Cask, uploads the iOS companion build to
+# TestFlight, and uploads the Android companion build to Google Play (when
+# Play signing/upload secrets are configured).
 on:
   push:
     branches: [main]
@@ -427,6 +428,14 @@ jobs:
     if: needs.release_please.outputs.release_created == 'true'
     needs: release_please
     uses: ./.github/workflows/ios-testflight.yml
+    with:
+      tag_name: ${{ needs.release_please.outputs.tag_name }}
+    secrets: inherit
+
+  android_play:
+    if: needs.release_please.outputs.release_created == 'true'
+    needs: release_please
+    uses: ./.github/workflows/android-play.yml
     with:
       tag_name: ${{ needs.release_please.outputs.tag_name }}
     secrets: inherit

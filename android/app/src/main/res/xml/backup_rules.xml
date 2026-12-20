@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exact non-glob excludes: SQLite WAL + sync_meta.device_id and Keystore-encrypted DataStore -->
+    <exclude domain="file" path="rem" />
+    <exclude domain="file" path="datastore" />
+</full-backup-content>

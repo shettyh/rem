@@ -28,6 +28,8 @@ jobs:
       sync_e2e: ${{ steps.filter.outputs.sync_e2e }}
       ios: ${{ steps.filter.outputs.ios }}
       ios_matrix: ${{ steps.filter.outputs.ios_matrix }}
+      android: ${{ steps.filter.outputs.android }}
+      android_matrix: ${{ steps.filter.outputs.android_matrix }}
     steps:
       - name: Determine affected test scopes
         id: filter
@@ -53,7 +55,7 @@ jobs:
           before_sha = os.environ.get("BEFORE_SHA", "")
           head_sha = os.environ["HEAD_SHA"]
 
-          def emit(flags, ios_ui=True):
+          def emit(flags, ios_ui=True, android_ui=True):
               if ios_ui:
                   ios_targets = [
                       {"device": "iphone", "label": "iPhone", "shard": "iphone-split"},
@@ -64,7 +66,17 @@ jobs:
                   ios_targets = [
                       {"device": "iphone", "label": "iPhone", "shard": "iphone-full"},
                   ]
+              if android_ui:
+                  android_targets = [
+                      {"shard": "unit-and-lint", "label": "Unit · UX Sweep · Lint"},
+                      {"shard": "jni-and-release", "label": "JNI · R8 · 16KB ELF"},
+                  ]
+              else:
+                  android_targets = [
+                      {"shard": "full", "label": "JNI · Unit · Lint · R8 16KB"},
+                  ]
               matrix_json = json.dumps(ios_targets, separators=(",", ":"))
+              android_matrix_json = json.dumps(android_targets, separators=(",", ":"))
               with open(out_path, "a", encoding="utf-8") as f:
                   for k, v in flags.items():
                       val = "true" if v else "false"
@@ -72,6 +84,8 @@ jobs:
                       f.write(f"{k}={val}\n")
                   print(f"scope ios_matrix={matrix_json}")
                   f.write(f"ios_matrix={matrix_json}\n")
+                  print(f"scope android_matrix={android_matrix_json}")
+                  f.write(f"android_matrix={android_matrix_json}\n")
 
           all_true = {
               "web": True,
@@ -80,6 +94,7 @@ jobs:
               "sync_server": True,
               "sync_e2e": True,
               "ios": True,
+              "android": True,
           }
 
           if event == "workflow_dispatch":
@@ -139,6 +154,7 @@ jobs:
           ]
           release_tools_patterns = [
               "install.sh",
+              "release-please-config.json",
               "tools/*",
               "tools/**",
               "src-tauri/Cargo.toml",
@@ -147,8 +163,20 @@ jobs:
               "ios/project.yml",
               "ios/Rem.xcodeproj/**",
               "ios/*/Resources/**",
+              "android/version.properties",
+              "android/app/build.gradle.kts",
+              "android/gradle/libs.versions.toml",
+              "android/core-ffi/consumer-rules.pro",
+              "android/app/proguard-rules.pro",
+              "android/app/src/main/res/xml/**",
+              "android/app/src/test/kotlin/com/shettyh/rem/ux/**",
+              "android/app/src/main/kotlin/com/shettyh/rem/ui/navigation/RemNavHost.kt",
+              "android/README.md",
               ".github/workflows/ci.yml",
+              ".github/workflows/build.yml",
+              ".github/workflows/release.yml",
               ".github/workflows/ios-testflight.yml",
+              ".github/workflows/android-play.yml",
           ]
           rust_patterns = [
               "src-tauri/*",
@@ -180,7 +208,14 @@ jobs:
               "tools/select-latest-xcode.sh",
               ".github/workflows/ci.yml",
           ]
-          ios_core_patterns = [
+          android_tool_patterns = [
+              "tools/build-android-jni.sh",
+              "tools/check-android-env.sh",
+              "tools/ci-android.sh",
+              "docs/fixtures/markdown_parity.json",
+              ".github/workflows/ci.yml",
+          ]
+          mobile_core_patterns = [
               "src-tauri/Cargo.toml",
               "src-tauri/Cargo.lock",
               "src-tauri/crates/rem-core/**",
@@ -195,7 +230,14 @@ jobs:
               and path != "ios/Config/Version.xcconfig"
               for path in files
           ) or matches(ios_tool_patterns)
-          ios_changed = ios_ui_changed or matches(ios_core_patterns)
+          ios_changed = ios_ui_changed or matches(mobile_core_patterns)
+          android_ui_changed = any(
+              path.startswith("android/")
+              and not path.endswith(".md")
+              and path != "android/version.properties"
+              for path in files
+          ) or matches(android_tool_patterns)
+          android_changed = android_ui_changed or matches(mobile_core_patterns)
 
           flags = {
               "web": matches(web_patterns),
@@ -204,8 +246,9 @@ jobs:
               "sync_server": matches(sync_server_patterns),
               "sync_e2e": matches(sync_e2e_patterns),
               "ios": ios_changed,
+              "android": android_changed,
           }
-          emit(flags, ios_ui=ios_ui_changed)
+          emit(flags, ios_ui=ios_ui_changed, android_ui=android_ui_changed)
           PY
 
   web:
@@ -733,3 +776,111 @@ jobs:
             fi
           done
           find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -name '*rem*' -mmin -15 -print -exec head -n 120 {} + 2>/dev/null || true
+
+  android:
+    name: Android (${{ matrix.label }})
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      ANDROID_NDK_VERSION: '27.3.13750724'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.android_matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        if: matrix.shard != 'jni-and-release'
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure Android SDK 35 & build tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found at $SDK_ROOT"
+            exit 1
+          fi
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$(dirname "$SDKMANAGER")"
+            echo "$SDK_ROOT/platform-tools"
+          } >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Android NDK r27+, CMake & Ninja
+        if: matrix.shard != 'unit-and-lint'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+          sdkmanager --sdk_root="$ANDROID_HOME" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      # All Android shards need Rust stable (>= 1.92) + Cargo cache because
+      # `android/settings.gradle.kts` resolves the Cargo-bundled `rustls-platform-verifier`
+      # Maven repository via `cargo metadata` against `src-tauri/Cargo.toml` (Cargo.lock v4).
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.shard != 'unit-and-lint' && 'x86_64-linux-android' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-targets: ${{ matrix.shard != 'unit-and-lint' }}
+          key: ${{ matrix.shard == 'unit-and-lint' && 'android-cargo-metadata' || 'android-x86_64-debug-nodebug' }}
+
+      - name: Install cargo-ndk
+        if: matrix.shard != 'unit-and-lint'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android CI shard (${{ matrix.shard }})
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          case "$SHARD" in
+            unit-and-lint)
+              bash tools/ci-android.sh --fast
+              ;;
+            jni-and-release)
+              bash tools/ci-android.sh --jni-release-only --debug-jni --abis x86_64
+              ;;
+            full)
+              bash tools/ci-android.sh --full --debug-jni --abis x86_64
+              ;;
+            *)
+              echo "::error::Unknown Android CI shard: $SHARD"
+              exit 1
+              ;;
+          esac

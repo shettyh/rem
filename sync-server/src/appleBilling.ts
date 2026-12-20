@@ -1406,12 +1406,32 @@ export async function handleVerifyAppleTransaction(
     )
   }
 
+  // Protect active / trialing / past_due-in-grace Google Play subscriptions from being clobbered.
+  if (
+    userExisting?.provider === 'google_play' &&
+    (userExisting.status === 'active' ||
+      userExisting.status === 'trialing' ||
+      userExisting.status === 'past_due') &&
+    userExisting.current_period_end !== null &&
+    userExisting.current_period_end > nowMs
+  ) {
+    return noStoreJson(
+      {
+        error: 'already_subscribed_google_play',
+        message:
+          'Your rem Premium subscription is already active via Google Play. Manage it in Google Play Subscriptions.',
+      },
+      409,
+    )
+  }
+
   // Protect active complimentary/manual grants (including provider IS NULL).
   if (
     userExisting &&
     (userExisting.provider === null ||
       (userExisting.provider !== 'apple' &&
         userExisting.provider !== 'polar' &&
+        userExisting.provider !== 'google_play' &&
         userExisting.provider !== 'trial')) &&
     userExisting.status === 'active' &&
     (userExisting.current_period_end === null || userExisting.current_period_end > nowMs)
@@ -1493,7 +1513,7 @@ export async function handleVerifyAppleTransaction(
          updated_at = excluded.updated_at
        WHERE (
          (
-           (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
+           (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'google_play', 'trial'))
            AND (
              user_entitlements.status != 'active'
              OR (
@@ -1504,7 +1524,7 @@ export async function handleVerifyAppleTransaction(
          )
          OR user_entitlements.provider = 'trial'
          OR (
-           user_entitlements.provider = 'polar'
+           user_entitlements.provider IN ('polar', 'google_play')
            AND NOT (
              user_entitlements.status IN ('active', 'trialing', 'past_due')
              AND user_entitlements.current_period_end IS NOT NULL
@@ -1592,10 +1612,26 @@ export async function handleVerifyAppleTransaction(
       )
     }
     if (
+      latest?.provider === 'google_play' &&
+      (latest.status === 'active' || latest.status === 'trialing' || latest.status === 'past_due') &&
+      latest.current_period_end !== null &&
+      latest.current_period_end > nowMs
+    ) {
+      return noStoreJson(
+        {
+          error: 'already_subscribed_google_play',
+          message:
+            'Your rem Premium subscription is already active via Google Play. Manage it in Google Play Subscriptions.',
+        },
+        409,
+      )
+    }
+    if (
       latest &&
       (latest.provider === null ||
         (latest.provider !== 'apple' &&
           latest.provider !== 'polar' &&
+          latest.provider !== 'google_play' &&
           latest.provider !== 'trial')) &&
       latest.status === 'active' &&
       (latest.current_period_end === null || latest.current_period_end > nowMs)
@@ -2016,12 +2052,25 @@ export async function handleAppleWebhook(
     return noStoreJson({ received: true, ignored: true, reason: 'active_polar_subscription' })
   }
 
+  // Never let ANY unsolicited Apple webhook overwrite an active/trialing/past_due-in-grace Google Play subscription.
+  if (
+    existing?.provider === 'google_play' &&
+    (existing.status === 'active' ||
+      existing.status === 'trialing' ||
+      existing.status === 'past_due') &&
+    existingPaidPeriodValid
+  ) {
+    await recordIgnoredWithOptionalRevocation()
+    return noStoreJson({ received: true, ignored: true, reason: 'active_google_play_subscription' })
+  }
+
   // Never let ANY Apple webhook overwrite an active complimentary/manual grant (including provider IS NULL).
   if (
     existing &&
     (existing.provider === null ||
       (existing.provider !== 'apple' &&
         existing.provider !== 'polar' &&
+        existing.provider !== 'google_play' &&
         existing.provider !== 'trial')) &&
     existing.status === 'active' &&
     (existing.current_period_end === null || existing.current_period_end > nowMs)
@@ -2160,7 +2209,7 @@ export async function handleAppleWebhook(
          END
        WHERE (
          (
-           (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'trial'))
+           (user_entitlements.provider IS NULL OR user_entitlements.provider NOT IN ('apple', 'polar', 'google_play', 'trial'))
            AND (
              user_entitlements.status != 'active'
              OR (
@@ -2185,7 +2234,7 @@ export async function handleAppleWebhook(
            )
          )
          OR (
-           user_entitlements.provider = 'polar'
+           user_entitlements.provider IN ('polar', 'google_play')
            AND NOT (
              user_entitlements.status IN ('active', 'trialing', 'past_due')
              AND user_entitlements.current_period_end IS NOT NULL

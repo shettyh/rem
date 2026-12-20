@@ -177,6 +177,13 @@ pub struct VerifyAppleTransactionRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VerifyGooglePurchaseRequest {
+    pub purchase_token: String,
+    pub product_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenExchangeRequest {
     pub code: String,
     pub code_verifier: String,
